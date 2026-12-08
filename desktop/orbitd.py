@@ -831,7 +831,7 @@ class Awake:
     Battery rules: warn under 20%, switch off under 10% (only while discharging)."""
 
     def __init__(self, hub):
-        self.hub, self.proc, self.watch, self.warned = hub, None, None, False
+        self.hub, self.proc, self.watch, self.warned, self.cup = hub, None, None, False, None
 
     @property
     def on(self):
@@ -849,15 +849,30 @@ class Awake:
                 return False
             self.warned = False
             self.watch = asyncio.create_task(self.battery_watch())
+            await self.tray(True)
         elif not on and self.on:
             self.proc.terminate()
             await self.proc.wait()
             self.proc = None
             if self.watch:
                 self.watch.cancel()
+            await self.tray(False)
         write_json(AWAKE, {"on": bool(on)})
         await self.hub.broadcast({"t": "awake", "on": self.on})
         return True
+
+    async def tray(self, on):
+        """The coffee cup in the system tray while it's on (tray.py); no tray on this desktop is fine."""
+        if on and (self.cup is None or self.cup.returncode is not None):
+            try:
+                self.cup = await asyncio.create_subprocess_exec(
+                    sys.executable, "-I", os.path.join(os.path.dirname(os.path.abspath(__file__)), "tray.py"),
+                    env=ENV, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
+            except OSError:
+                self.cup = None
+        elif not on and self.cup is not None and self.cup.returncode is None:
+            self.cup.terminate()
+            await self.cup.wait()
 
     async def battery_watch(self):
         while self.on:

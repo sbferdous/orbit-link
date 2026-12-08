@@ -70,7 +70,7 @@ def sample_home():
     return d
 
 
-def laptop(record_dir=None):
+def laptop(record_dir=None, pages=False):
     """Runs in its own process (GTK): the real window from desktop/, sample data, no link to the daemon."""
     sys.path.insert(0, os.path.join(ROOT, "desktop"))
     sys.argv = sys.argv[:1]
@@ -81,6 +81,7 @@ def laptop(record_dir=None):
     orbit.save_settings = lambda s: None
     orbit.WALLPAPER = os.path.join(home, "wallpaper")
     orbit.DEVICES = os.path.join(home, "devices.json")
+    orbit.CONF = os.path.join(home, "settings.json")  # not your settings: dark/light is chosen per shot
     fake = {"t": 0.0}
 
     def still_clock(win):  # a fixed time, so recordings differ only where the app does
@@ -101,8 +102,39 @@ def laptop(record_dir=None):
             win.lap_wall = os.path.join(home, "desk.png")
             win.load_wallpaper()
             win.refresh_status()
-            if record_dir:
+            if record_dir and pages:
+                self.tour(win)
+            elif record_dir:
                 self.script(win)
+
+        def tour(self, win):
+            """Every page, in dark and in light: pages/<mode>-<page>.png."""
+            os.makedirs(record_dir, exist_ok=True)
+            todo = [(mode, page) for mode in ("dark", "light") for page, _t, _i in win.PAGES]
+
+            def next_page():
+                if not todo:
+                    self.quit()
+                    return False
+                mode, page = todo[0]
+                with open(orbit.CONF, "w") as f:
+                    json.dump({"mode": mode, "setup_done": True}, f)
+                self.apply_theme()
+                win.show_page(page)
+                GLib.timeout_add(900, shoot)
+                return False
+
+            def shoot():
+                mode, page = todo.pop(0)
+                snap = Gtk.Snapshot()
+                Gtk.WidgetPaintable(widget=win).snapshot(snap, win.get_width(), win.get_height())
+                node = snap.to_node()
+                if node:
+                    win.get_renderer().render_texture(node, None).save_to_png(os.path.join(record_dir, f"{mode}-{page}.png"))
+                GLib.idle_add(next_page)
+                return False
+
+            GLib.timeout_add(2500, next_page)
 
         def script(self, win):
             m = win.orbit_menu
@@ -156,6 +188,8 @@ def record_laptop(out):
     shutil.rmtree(frames, ignore_errors=True)
     sh(*capped(sys.executable, __file__, "_laptop", frames))
     video(frames, os.path.join(out, "laptop.mp4"), FPS)
+    shutil.rmtree(os.path.join(out, "pages"), ignore_errors=True)
+    sh(*capped(sys.executable, __file__, "_pages", os.path.join(out, "pages")))
     f = lambda s: os.path.join(frames, f"{round(s * FPS):04d}.png")  # noqa: E731
     # the menu opens at 1 s; it has settled by 3 s; by 7 s every planet has travelled visibly
     return [("Laptop: clicking the phone opens the orbit menu", moved(f(0.5), f(3.0)) > 8),
@@ -302,6 +336,9 @@ def page(out, checks):
     vids = "".join(f'<figure><video src="{v}" autoplay loop muted controls></video><figcaption>{c}</figcaption></figure>'
                    for v, c in (("laptop.mp4", "Laptop app"), ("phone.mp4", "Phone app"))
                    if os.path.exists(os.path.join(out, v)))
+    shots = sorted(os.listdir(os.path.join(out, "pages"))) if os.path.isdir(os.path.join(out, "pages")) else []
+    vids += "".join(f'<figure><img src="pages/{p}" style="max-width:640px;border:1px solid #2a2c30;border-radius:8px">'
+                    f'<figcaption>{p[:-4]}</figcaption></figure>' for p in shots)
     with open(os.path.join(out, "index.html"), "w") as f:
         f.write(f"""<!DOCTYPE html><meta charset="utf-8"><title>Orbit Link preview</title>
 <style>body{{background:#111214;color:#ececec;font:15px system-ui;margin:32px}}h1{{font-weight:600}}
@@ -316,6 +353,8 @@ def main():
     what = sys.argv[1] if len(sys.argv) > 1 else "record"
     if what == "_laptop":
         return laptop(sys.argv[2] if len(sys.argv) > 2 else None)
+    if what == "_pages":
+        return laptop(sys.argv[2], pages=True)
     if what == "laptop":
         return laptop()
     if what == "phone":

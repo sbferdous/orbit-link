@@ -446,7 +446,7 @@ button.thumbbtn { padding: 0; border-radius: 10px; min-height: 0; }
 button.listrow label { font-weight: 400; }
 .done { color: var(--o-faint); text-decoration-line: line-through; }
 .bad { color: var(--o-bad); }
-.camstage { background: #0b0b0c; border-radius: 12px; min-height: 360px; }
+.camstage { background: #0b0b0c; border-radius: 12px; min-height: 360px; color: #ecebe8; }  /* always dark, so its text stays light in light mode too */
 .hdot { min-width: 8px; min-height: 8px; border-radius: 4px; background: var(--o-faint); }
 .hdot.ok { background: var(--o-ok, #3fb950); }
 .hdot.bad { background: var(--o-bad); }
