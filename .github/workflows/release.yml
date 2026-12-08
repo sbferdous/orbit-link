@@ -20,7 +20,7 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         run: test "v$(sed -n 's/^VERSION *= *//p' Makefile)" = "${GITHUB_REF_NAME}"
       - run: sudo apt-get update -q && sudo apt-get install -y -q python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 python3-evdev python3-websockets python3-qrcode python3-pil
-      - run: make check
+      - run: make test
       - run: sh -n install.sh
 
   linux:
@@ -57,7 +57,7 @@ jobs:
           ORBIT_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ORBIT_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ORBIT_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: ./gradlew testReleaseUnitTest assembleRelease --no-daemon -q
+        run: ./gradlew testDebugUnitTest assembleRelease --no-daemon -q
       - run: |
           mkdir -p apk && cp android/app/build/outputs/apk/release/app-release.apk apk/orbit-link.apk  # fixed name: releases/latest/download/orbit-link.apk always works
       - uses: actions/upload-artifact@v4

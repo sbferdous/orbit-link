@@ -43,7 +43,7 @@ A debug build has a different signature from the released app, so uninstall the 
 
 ## Tests
 ```
-make check                                     # every laptop-side self-test
+make test                                      # every laptop-side self-test
 cd android && ./gradlew testDebugUnitTest      # phone app unit tests
 ```
 Both run on every release. Please run them before opening a pull request, and add a small test or self-test check when you add logic.

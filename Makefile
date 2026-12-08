@@ -13,7 +13,7 @@ SYSLIB   ?= $(PREFIX)/lib
 
 D = packaging/data
 
-.PHONY: all install install-user uninstall-user check
+.PHONY: all install install-user uninstall-user check test
 
 all:
 	@echo "Nothing to build. Try: make check, make install DESTDIR=… PREFIX=/usr, or make install-user"
@@ -21,6 +21,9 @@ all:
 check:
 	python3 -I desktop/system.py --selftest
 	python3 -I desktop/orbitd.py --selftest
+
+# everything, including the GTK window (needs GTK 4 and libadwaita; package builds only run check)
+test: check
 	python3 -I desktop/screen.py --selftest
 	python3 -I desktop/orbit.py --selftest
 
