@@ -48,6 +48,17 @@ cd android && ./gradlew testDebugUnitTest      # phone app unit tests
 ```
 Both run on every release. Please run them before opening a pull request, and add a small test or self-test check when you add logic.
 
+## See your change before it ships
+
+```sh
+make preview-laptop   # the laptop app from your checkout, with sample devices; click around
+make preview-phone    # the phone app from your checkout, in an Android emulator window (demo mode)
+make preview          # scripted runs of both, as videos with pass/fail checks: preview-out/index.html
+```
+
+Nothing here touches a real phone, a real pairing or the Orbit Link you have installed. The phone part
+needs the Android SDK emulator with one virtual device (create it in Android Studio's Device Manager).
+
 ## Pull requests
 - Keep each one to one change, with a short description of what and why.
 - Match the style of the surrounding code. Small and simple beats clever.

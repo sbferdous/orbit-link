@@ -107,7 +107,10 @@ class MainActivity : ComponentActivity() {
         // debug builds only: `am start -n local.orbit/.MainActivity --ez demo true` shows Home with a sample
         // laptop, for screenshots without pairing
         if (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0 &&
-            intent.getBooleanExtra("demo", false)) OrbitLink.demo()
+            intent.getBooleanExtra("demo", false)) {
+            OrbitLink.demo()
+            getSharedPreferences("orbit", MODE_PRIVATE).edit().putBoolean("toured", true).apply()  // no intro sheet
+        }
         setContent {
             val dark = Orbit.look.dark
             LaunchedEffect(dark) {

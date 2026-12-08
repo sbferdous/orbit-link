@@ -13,7 +13,7 @@ SYSLIB   ?= $(PREFIX)/lib
 
 D = packaging/data
 
-.PHONY: all install install-user uninstall-user check test
+.PHONY: all install install-user uninstall-user check test preview preview-laptop preview-phone
 
 all:
 	@echo "Nothing to build. Try: make check, make install DESTDIR=… PREFIX=/usr, or make install-user"
@@ -62,3 +62,13 @@ uninstall-user:
 		$(HOME)/.config/systemd/user/orbit-link.service \
 		$(HOME)/.local/share/applications/$(APPID).desktop $(HOME)/.local/share/metainfo/$(APPID).metainfo.xml \
 		$(HOME)/.local/share/icons/hicolor/scalable/apps/$(APPID).svg $(HOME)/.local/share/licenses/orbit-link
+
+# see this checkout's apps before releasing: videos + checks in preview-out/index.html (tools/preview/preview.py)
+preview:
+	python3 tools/preview/preview.py record
+
+preview-laptop:
+	python3 tools/preview/preview.py laptop
+
+preview-phone:
+	python3 tools/preview/preview.py phone

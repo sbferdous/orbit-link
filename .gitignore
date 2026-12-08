@@ -13,3 +13,4 @@ DISTRIBUTION.md
 *.jks
 *.keystore
 android/build-release.log
+preview-out/
