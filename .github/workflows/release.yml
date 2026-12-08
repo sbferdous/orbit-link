@@ -134,13 +134,14 @@ jobs:
           KEY=$(gpg --list-secret-keys --with-colons | awk -F: '/^sec/ {print $5; exit}')
           V=${GITHUB_REF_NAME#v}
           curl -fsSL -o "../orbit-link_$V.orig.tar.gz" "https://github.com/${GITHUB_REPOSITORY}/archive/v$V.tar.gz"
+          SRC=-sa  # the shared .orig.tar.gz goes up once; a second copy is refused by Launchpad
           for S in $PPA_SERIES; do
             rm -rf "/tmp/s" && mkdir /tmp/s && tar -xzf "../orbit-link_$V.orig.tar.gz" -C /tmp/s
             cp "../orbit-link_$V.orig.tar.gz" /tmp/s/  # debuild looks for it next to the source folder
             cd "/tmp/s/orbit-link-$V" && cp -r "$GITHUB_WORKSPACE/packaging/debian" debian
             DEBFULLNAME="sbferdous" DEBEMAIL="sbferdous@users.noreply.github.com" \
               dch -b -v "$V-1~${S}1" -D "$S" "Release $V for $S."
-            debuild -S -sa -k"$KEY" -d
+            debuild -S $SRC -k"$KEY" -d && SRC=-sd
             dput "ppa:sbferdous/orbit-link" "/tmp/s/orbit-link_$V-1~${S}1_source.changes"
             cd "$GITHUB_WORKSPACE"
           done
