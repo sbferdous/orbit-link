@@ -214,6 +214,8 @@ class OrbitMenu(Gtk.Widget):
         self.cam_t = t
         self.sel = 0           # the planet with its details shown (hover, arrows)
         self.chosen = None
+        self.can_switch = True  # False: a pick is only reported; the sun goes back instead of the pick taking its place
+        self.glide = False
         self.hits = []
         self.tick_id = 0
         self.dragging = False
@@ -309,6 +311,7 @@ class OrbitMenu(Gtk.Widget):
         if not self.is_open:
             return
         self.chosen = chosen
+        self.glide = chosen is not None and self.can_switch
         self.open_s = self.spring(self.open_s.value(self.now()), 0, w=15.0, z=0.92)
         self.animate()
 
@@ -413,7 +416,7 @@ class OrbitMenu(Gtk.Widget):
             near = max(0.0, min(1.0, 0.5 - z / (2 * orbit_radius(len(self.devices)))))  # 1 nearest, 0 far
             scale = 0.72 * s * (0.35 + 0.65 * max(0.0, min(1.0, pi_)))
             alpha = (0.45 + 0.55 * near) * max(0.0, min(1.0, pi_ * 1.4))
-            if d is self.chosen:  # the pick glides into the card while the system folds away
+            if d is self.chosen and self.glide:  # the pick glides into the card while the system folds away
                 q = 1 - a
                 ox, oy_, os_ = self.origin
                 x, y = x + (ox - x) * q, y + (oy_ - y) * q
@@ -504,7 +507,7 @@ class OrbitMenu(Gtk.Widget):
         x, y = ox + (cx - ox) * p, oy + (cy - oy) * p
         s = os_ + (SUN_SCALE - os_) * p
         snap.save()
-        snap.push_opacity(1.0 if self.chosen is None else q)  # gives way when a planet is picked
+        snap.push_opacity(q if self.glide else 1.0)  # gives way when a planet takes its place
         snap.translate(point(x, y))
         snap.scale(s, s)
         draw_device(snap, self.current["kind"], self.pal, self.current.get("screen"), lift=q)
@@ -546,11 +549,9 @@ SAMPLE = [
 ]
 
 
-def palette(dark):
-    here = os.path.dirname(os.path.realpath(__file__))
-    sys.path.insert(0, here)
-    from orbit import LOOK
-    p = dict(LOOK["dark" if dark else "light"], sans=LOOK["sans"], mono=LOOK["mono"])
+def palette(look, dark):
+    """The menu's colours from the app's LOOK palette."""
+    p = dict(look["dark" if dark else "light"], sans=look["sans"], mono=look["mono"])
     p.update(body="#2a2c30" if dark else "#c9c8c2", deck="#34363b" if dark else "#b9b8b2",
              screen="#0d0e10" if dark else "#17181a", rim="#3a3d42" if dark else "#a9a8a2")
     return p
@@ -564,7 +565,9 @@ def demo(record=None):
 
     def activate(app):
         dark = Adw.StyleManager.get_default().get_dark()
-        pal = palette(dark)
+        sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+        from orbit import LOOK  # demo only: the app passes its own palette in
+        pal = palette(LOOK, dark)
         win = Adw.ApplicationWindow(application=app, default_width=1200, default_height=780, title="Orbit menu")
         overlay = Gtk.Overlay()
         stage = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, valign=Gtk.Align.CENTER, halign=Gtk.Align.CENTER,

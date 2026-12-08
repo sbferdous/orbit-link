@@ -38,6 +38,7 @@ PAIRING = os.path.join(CONF_DIR, "pairing.json")
 HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, HERE)  # system.py and guide.py live next to this file (python -I leaves the script's folder out)
 import guide  # noqa: E402
+import orbitmenu  # noqa: E402
 import system  # noqa: E402
 system.use_local_tools()  # a scrcpy/adb the setup guide downloaded wins over an old system one
 ORBITD = os.path.join(HERE, "orbitd.py")
@@ -771,7 +772,13 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
         self.toasts = Adw.ToastOverlay()
         self.set_content(self.toasts)
         view = Adw.ToolbarView()
-        self.toasts.set_child(view)
+        over = Gtk.Overlay(child=view)
+        self.toasts.set_child(over)
+        # the orbit menu covers the whole window; clicking the drawn phone opens it
+        self.orbit_menu = orbitmenu.OrbitMenu(orbitmenu.palette(LOOK, True), self.orbit_chosen)
+        self.orbit_menu.can_switch = False  # shortcut: one phone per window until multi-device support lands
+        self.orbit_textures = {}
+        over.add_overlay(self.orbit_menu)
         self.stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE, transition_duration=120)
         builders = {"home": self.build_home, "messages": self.build_messages, "apps": self.build_apps,
                     "files": self.build_files, "webcam": self.build_webcam,
@@ -1285,15 +1292,84 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
                        valign=Gtk.Align.START)
         keys.append(Gtk.Box(css_classes=["phone-key"], height_request=round(width * 0.27)))
         keys.append(Gtk.Box(css_classes=["phone-key"], height_request=round(width * 0.13)))
-        phone = Gtk.Box(valign=Gtk.Align.CENTER, halign=Gtk.Align.CENTER)
+        phone = Gtk.Box(valign=Gtk.Align.CENTER, halign=Gtk.Align.CENTER, tooltip_text="Your devices")
         phone.append(body)
         phone.append(keys)
+        self.ph_body = body
+        tap = Gtk.GestureClick()  # notifications on the screen are buttons, so they still take their own clicks
+        tap.connect("released", lambda *_: self.open_orbit())
+        phone.add_controller(tap)
+        phone.set_cursor(Gdk.Cursor.new_from_name("pointer"))
         self.load_wallpaper()
         # the phone sends its wallpaper whenever it changes; orbitd writes it here
         self.wall_mon = Gio.File.new_for_path(WALLPAPER).monitor_file(Gio.FileMonitorFlags.WATCH_MOVES, None)
         self.wall_mon.connect("changed", lambda *_: self.later("wall", self.load_wallpaper, 400))
         self.tick_clock()
         return phone
+
+    def orbit_texture(self, path):
+        """A wallpaper as a texture for the orbit menu; decoded once per file version."""
+        try:
+            key = (path, os.stat(path).st_mtime)
+        except (OSError, TypeError):
+            return None
+        if key not in self.orbit_textures:
+            try:
+                pix = GdkPixbuf.Pixbuf.new_from_file_at_scale(path, 480, 480, True)  # the menu draws them small
+                self.orbit_textures = {key: Gdk.Texture.new_for_pixbuf(pix)} | {
+                    k: v for k, v in self.orbit_textures.items() if k[0] != path}
+            except GLib.Error:
+                return None
+        return self.orbit_textures[key]
+
+    def orbit_devices(self):
+        """The phone shown here, this computer, and the other phones paired before."""
+        ph = self.ph
+        me = tidy_name(ph["name"]) or "Phone"
+        current = {"name": me, "kind": "phone", "online": bool(ph["online"]),
+                   "status": self.h_state.get_label(), "screen": self.orbit_texture(WALLPAPER)}
+        try:
+            chassis = int(open("/sys/class/dmi/id/chassis_type").read())
+        except (OSError, ValueError):
+            chassis = 10
+        host = {"name": GLib.get_host_name(), "online": True, "status": "this computer",
+                "kind": "laptop" if chassis in (8, 9, 10, 14, 30, 31, 32) else "desktop",
+                "screen": self.orbit_texture(self.lap_wall) if self.lap_wall else None}
+        try:
+            with open(DEVICES) as f:
+                paired = json.load(f)
+        except (OSError, ValueError):
+            paired = {}
+        others = []
+        for d in sorted(paired.values(), key=lambda d: -d.get("last_seen", 0)):
+            name = tidy_name(d.get("name", "Phone"))
+            if name == me:
+                continue
+            seen = time.strftime("%d %b", time.localtime(d.get("last_seen", 0)))
+            others.append({"name": name, "kind": "phone", "online": False, "status": f"away · last seen {seen}"})
+        return current, [host] + others
+
+    def open_orbit(self):
+        if self.orbit_menu.is_open:
+            return
+        current, others = self.orbit_devices()
+        self.orbit_menu.pal = orbitmenu.palette(LOOK, Adw.StyleManager.get_default().get_dark())
+        ok, b = self.ph_body.compute_bounds(self.orbit_menu)
+        if not ok:
+            return
+        scale = b.get_width() / orbitmenu.SIZE["phone"][0]
+        self.ph_body.get_parent().set_opacity(0)  # the drawn phone lifts off the page into the menu
+        self.orbit_menu.open(others, current, (b.get_x() + b.get_width() / 2, b.get_y() + b.get_height() / 2, scale))
+
+    def orbit_chosen(self, d):
+        self.ph_body.get_parent().set_opacity(1)
+        if not d:
+            return
+        # shortcut: switching which device this window shows needs multi-device support (roadmap); say what it is
+        if d.get("status") == "this computer":
+            self.toast(f"{d['name']} is this computer")
+        else:
+            self.toast(f"{d['name']} isn't connected. Open Orbit Link on it to connect")
 
     def load_wallpaper(self):
         self.ph_wall.set_paintable(Cover(WALLPAPER, *self.wall_size))

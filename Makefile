@@ -31,7 +31,7 @@ test: check
 # the app itself, the launcher, the menu entry, the icon, the store listing and the user service
 install-app:
 	install -d $(DESTDIR)$(APPDIR)/desktop $(DESTDIR)$(BINDIR)
-	install -m 0644 desktop/orbit.py desktop/orbitd.py desktop/screen.py desktop/system.py desktop/guide.py \
+	install -m 0644 desktop/orbit.py desktop/orbitd.py desktop/screen.py desktop/system.py desktop/guide.py desktop/orbitmenu.py \
 		$(DESTDIR)$(APPDIR)/desktop/
 	cp -r assets $(DESTDIR)$(APPDIR)/
 	rm -rf $(DESTDIR)$(APPDIR)/desktop/__pycache__ $(DESTDIR)$(APPDIR)/assets/__pycache__
