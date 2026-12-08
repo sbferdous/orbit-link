@@ -1,0 +1,378 @@
+package local.orbit
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.drawable.BitmapDrawable
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.util.Base64
+import androidx.core.content.edit
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.InetAddress
+import java.security.MessageDigest
+import java.security.cert.CertificateException
+import java.security.cert.X509Certificate
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import javax.net.ssl.SSLContext
+import javax.net.ssl.X509TrustManager
+
+/** What the QR code on the laptop carries: orbit://pair?h=IP&p=PORT&f=SHA256&c=CODE&n=NAME */
+data class PairInfo(val host: String, val port: Int, val fp: String, val code: String, val name: String) {
+    companion object {
+        fun parse(text: String): PairInfo? {
+            val u = runCatching { Uri.parse(text.trim()) }.getOrNull() ?: return null
+            if (u.scheme != "orbit" || u.host != "pair") return null
+            val fp = u.getQueryParameter("f")?.lowercase() ?: return null
+            if (!Regex("[0-9a-f]{64}").matches(fp)) return null
+            return PairInfo(
+                host = u.getQueryParameter("h") ?: return null,
+                port = u.getQueryParameter("p")?.toIntOrNull() ?: return null,
+                fp = fp,
+                code = u.getQueryParameter("c") ?: return null,
+                name = u.getQueryParameter("n") ?: "Laptop",
+            )
+        }
+    }
+}
+
+enum class LinkState { Unpaired, Connecting, Online, Offline }
+
+/** Single connection to orbitd on the laptop. Lives as long as the app process. */
+object OrbitLink {
+    private const val PREFS = "orbit"
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private lateinit var app: Context
+    private var ws: WebSocket? = null
+    private var reconnect: Job? = null
+    private val ids = AtomicInteger(1)
+    private val pending = HashMap<Int, (JSONObject) -> Unit>()
+    var foreground = false
+        private set
+    /** True while LinkService runs: stay connected with the screen off. */
+    @Volatile var keepAlive = false
+    val online get() = state.value == LinkState.Online
+    val pointerSpeed = MutableStateFlow(1f)
+
+    val state = MutableStateFlow(LinkState.Unpaired)
+    val laptopName = MutableStateFlow("")
+    val stats = MutableStateFlow<JSONObject?>(null)
+    val apps = MutableStateFlow<List<JSONObject>>(emptyList())
+    val commands = MutableStateFlow<List<JSONObject>>(emptyList())
+    /** Notes shared with the laptop (the laptop keeps them). */
+    val notes = MutableStateFlow<List<JSONObject>>(emptyList())
+    val icons = MutableStateFlow<Map<String, Bitmap?>>(emptyMap())
+    val toast = MutableStateFlow<String?>(null)
+    /** The laptop's desktop wallpaper, drawn on the laptop on Home; refetched only when the laptop says it changed. */
+    val lapWall = MutableStateFlow<Bitmap?>(null)
+    /** Set when the phone put the laptop to sleep; cleared when the laptop says hello again. */
+    val sleeping = MutableStateFlow(false)
+    @Volatile private var wallAsked = ""
+
+    fun init(context: Context) {
+        if (::app.isInitialized) return
+        app = context.applicationContext
+        val p = prefs()
+        laptopName.value = p.getString("name", "") ?: ""
+        state.value = if (p.contains("token")) LinkState.Offline else LinkState.Unpaired
+        pointerSpeed.value = p.getFloat("pointer_speed", 1f)
+        scope.launch { lapWall.value = runCatching { android.graphics.BitmapFactory.decodeFile(wallFile().path) }.getOrNull() }
+    }
+
+    private fun wallFile() = java.io.File(app.filesDir, "lapwall.jpg")
+
+    private fun checkLapWall(id: String) {
+        if (id.isEmpty() || id == prefs().getString("lapwall_id", "") || id == wallAsked) return
+        wallAsked = id
+        request(JSONObject().put("t", "lapwall").put("have", prefs().getString("lapwall_id", ""))) { r ->
+            val data = r.optString("data")
+            if (data.isEmpty()) return@request
+            scope.launch {
+                val bytes = Base64.decode(data, Base64.NO_WRAP)
+                val bmp = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return@launch
+                wallFile().writeBytes(bytes)
+                prefs().edit { putString("lapwall_id", r.optString("id")) }
+                lapWall.value = bmp
+            }
+        }
+    }
+
+    fun setPointerSpeed(v: Float) {
+        pointerSpeed.value = v
+        prefs().edit { putFloat("pointer_speed", v) }
+    }
+
+    private fun prefs() = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+    fun onForeground(fg: Boolean) {
+        foreground = fg
+        if (fg) connect() else if (!keepAlive) disconnect() // without the service: no connection while closed
+    }
+
+    // ---------- TLS with a pinned certificate ----------
+    /** TLS that trusts only the paired laptop's certificate (the second screen reuses it). */
+
+    fun pinnedTls(): SSLContext? {
+        val fp = prefs().getString("fp", null) ?: return null
+        return SSLContext.getInstance("TLS").apply { init(null, arrayOf(pinned(fp)), null) }
+    }
+
+    private fun pinned(fp: String) = object : X509TrustManager {
+            override fun checkClientTrusted(chain: Array<X509Certificate>, authType: String) =
+                throw CertificateException("client certs not used")
+
+            override fun checkServerTrusted(chain: Array<X509Certificate>, authType: String) {
+                val got = MessageDigest.getInstance("SHA-256").digest(chain[0].encoded)
+                    .joinToString("") { "%02x".format(it) }
+                if (!MessageDigest.isEqual(got.toByteArray(), fp.toByteArray())) {
+                    throw CertificateException("laptop certificate changed")
+                }
+            }
+
+            override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
+        }
+
+    private fun client(fp: String): OkHttpClient {
+        val tm = pinned(fp)
+        val ssl = SSLContext.getInstance("TLS").apply { init(null, arrayOf(tm), null) }
+        return OkHttpClient.Builder()
+            .sslSocketFactory(ssl.socketFactory, tm)
+            .hostnameVerifier { _, _ -> true } // identity comes from the pinned fingerprint, not a hostname
+            .connectTimeout(4, TimeUnit.SECONDS)
+            .pingInterval(30, TimeUnit.SECONDS)
+            .build()
+    }
+
+    fun pair(info: PairInfo, done: (Boolean, String) -> Unit) {
+        state.value = LinkState.Connecting
+        val req = Request.Builder().url("wss://${info.host}:${info.port}/").build()
+        client(info.fp).newWebSocket(req, object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                webSocket.send(JSONObject().put("t", "pair").put("code", info.code)
+                    .put("name", "${Build.MANUFACTURER.replaceFirstChar { it.uppercase() }} ${Build.MODEL}").toString())
+            }
+
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                val m = JSONObject(text)
+                webSocket.close(1000, null)
+                if (m.optBoolean("ok") && m.optString("token").isNotEmpty()) {
+                    prefs().edit {
+                        putString("host", info.host); putInt("port", info.port); putString("fp", info.fp)
+                        putString("token", m.getString("token")); putString("name", m.optString("host", info.name))
+                    }
+                    laptopName.value = m.optString("host", info.name)
+                    done(true, "Paired with ${laptopName.value}")
+                    connect()
+                    LinkService.start(app)
+                } else {
+                    state.value = LinkState.Unpaired
+                    done(false, "The code was wrong or expired. Make a new one on the laptop.")
+                }
+            }
+
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                state.value = LinkState.Unpaired
+                done(false, "Couldn't reach the laptop: ${t.message ?: "network error"}")
+            }
+        })
+    }
+
+    fun host(): String = prefs().getString("host", "") ?: ""
+
+    fun forget() {
+        disconnect()
+        prefs().edit { listOf("host", "port", "fp", "token", "name", "wall_hash").forEach(::remove) } // keep theme and pointer speed
+        laptopName.value = ""
+        stats.value = null
+        state.value = LinkState.Unpaired
+    }
+
+    fun connect() {
+        val p = prefs()
+        val token = p.getString("token", null) ?: return
+        if (ws != null) return
+        state.value = LinkState.Connecting
+        val fp = p.getString("fp", "")!!
+        val req = Request.Builder().url("wss://${p.getString("host", "")}:${p.getInt("port", 47391)}/").build()
+        ws = client(fp).newWebSocket(req, object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                webSocket.send(JSONObject().put("t", "hello").put("token", token).toString())
+            }
+
+            override fun onMessage(webSocket: WebSocket, text: String) = handle(webSocket, JSONObject(text))
+
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) = dropped(webSocket, true)
+
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = dropped(webSocket, false)
+        })
+    }
+
+    private fun handle(socket: WebSocket, m: JSONObject) {
+        when (m.optString("t")) {
+            "hello" -> if (m.optBoolean("ok")) {
+                state.value = LinkState.Online
+                sleeping.value = false
+                wallAsked = "" // a fetch cut off by the last disconnect may be retried
+                PhoneSide.init(app)
+                PhoneSide.onConnected()
+                send(JSONObject().put("t", "subscribe"))
+                request(JSONObject().put("t", "commands")) { r -> commands.value = r.optJSONArray("commands").objects() }
+                request(JSONObject().put("t", "notes")) { r -> notes.value = r.optJSONArray("notes").objects() }
+                request(JSONObject().put("t", "apps")) { r -> apps.value = r.optJSONArray("apps").objects() }
+                scope.launch { sendWallpaperIfChanged() }
+            } else {
+                toast.value = "This laptop no longer knows the phone. Pair again."
+                forget()
+            }
+            "stats" -> { stats.value = m; checkLapWall(m.optString("wall")) }
+            "alert" -> PhoneSide.alert(m.optString("title"), m.optString("text"))
+            "notes" -> {
+                notes.value = m.optJSONArray("notes").objects()
+                notes.value.firstOrNull { it.optString("id") == m.optString("fresh") }?.let {
+                    PhoneSide.alert("Note from your laptop", it.optString("text"))
+                }
+            }
+            "file_begin", "file_chunk", "file_end" -> PhoneSide.fileEvent(m)
+            else -> if (m.has("rid")) {
+                val rid = m.getInt("rid")
+                scope.launch { send(PhoneSide.answer(m).put("re", rid)) }
+            } else {
+                val cb = synchronized(pending) { pending.remove(m.optInt("id", -1)) }
+                cb?.invoke(m)
+                if (cb == null && m.optString("t") == "ack" && !m.optBoolean("ok", true)) {
+                    toast.value = m.optString("msg").ifEmpty { "The laptop couldn't do that" }
+                }
+            }
+        }
+    }
+
+    private fun dropped(socket: WebSocket, failed: Boolean) {
+        if (ws !== socket) return
+        ws = null
+        PhoneSide.dropAllIncoming()
+        if (state.value == LinkState.Unpaired) return
+        state.value = LinkState.Offline
+        if (!foreground && !keepAlive) return
+        reconnect?.cancel()
+        reconnect = scope.launch {
+            if (failed) rediscover()
+            delay(2500)
+            if ((foreground || keepAlive) && ws == null) connect()
+        }
+    }
+
+    fun disconnect() {
+        reconnect?.cancel()
+        ws?.close(1000, null)
+        ws = null
+        if (state.value != LinkState.Unpaired) state.value = LinkState.Offline
+    }
+
+    /** The laptop's IP may have changed: ask the LAN, and accept only a reply carrying our pinned fingerprint. */
+    private fun rediscover() {
+        val p = prefs()
+        val fp = p.getString("fp", null) ?: return
+        runCatching {
+            DatagramSocket().use { s ->
+                s.broadcast = true
+                s.soTimeout = 1500
+                val q = "ORBIT?".toByteArray()
+                s.send(DatagramPacket(q, q.size, InetAddress.getByName("255.255.255.255"), 47392))
+                val buf = ByteArray(1024)
+                val pkt = DatagramPacket(buf, buf.size)
+                s.receive(pkt)
+                val r = JSONObject(String(pkt.data, 0, pkt.length))
+                if (r.optString("fp") == fp) {
+                    p.edit { putString("host", pkt.address.hostAddress); putInt("port", r.optInt("port", 47391)) }
+                }
+            }
+        }
+    }
+
+    // ---------- requests ----------
+    fun send(m: JSONObject) {
+        ws?.send(m.toString())
+    }
+
+    /** For big transfers: wait while OkHttp's outgoing buffer is full instead of failing. */
+    suspend fun sendQueued(m: JSONObject): Boolean {
+        while (true) {
+            val s = ws ?: return false
+            if (s.queueSize() < 4L * 1024 * 1024) return s.send(m.toString())
+            delay(40)
+        }
+    }
+
+    fun request(m: JSONObject, cb: (JSONObject) -> Unit) {
+        val id = ids.getAndIncrement()
+        synchronized(pending) { pending[id] = cb }
+        send(m.put("id", id))
+    }
+
+    fun act(m: JSONObject, ok: String? = null) = request(m) { r ->
+        toast.value = if (r.optBoolean("ok", true)) ok else r.optString("msg").ifEmpty { "The laptop couldn't do that" }
+    }
+
+    fun icon(name: String) {
+        if (name.isEmpty() || icons.value.containsKey(name)) return
+        icons.value = icons.value + (name to null)
+        request(JSONObject().put("t", "icon").put("icon", name)) { r ->
+            val png = r.optString("png", "")
+            if (png.isNotEmpty() && png != "null") {
+                val bytes = Base64.decode(png, Base64.DEFAULT)
+                val bmp = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                icons.value = icons.value + (name to bmp)
+            }
+        }
+    }
+
+    // ---------- wallpaper ----------
+    fun canReadWallpaper() = Build.VERSION.SDK_INT < 30 || Environment.isExternalStorageManager()
+
+    @Suppress("MissingPermission")
+    private fun sendWallpaperIfChanged(force: Boolean = false) {
+        if (!canReadWallpaper()) return
+        val d = runCatching { android.app.WallpaperManager.getInstance(app).drawable }.getOrNull() ?: return
+        val src = (d as? BitmapDrawable)?.bitmap ?: Bitmap.createBitmap(
+            d.intrinsicWidth.coerceAtLeast(1), d.intrinsicHeight.coerceAtLeast(1), Bitmap.Config.ARGB_8888
+        ).also { b -> Canvas(b).let { d.setBounds(0, 0, it.width, it.height); d.draw(it) } }
+        val scale = minOf(1f, 1080f / src.width)
+        val bmp = Bitmap.createScaledBitmap(src, (src.width * scale).toInt(), (src.height * scale).toInt(), true)
+        val out = ByteArrayOutputStream()
+        bmp.compress(Bitmap.CompressFormat.JPEG, 85, out)
+        val bytes = out.toByteArray()
+        val hash = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+        if (!force && prefs().getString("wall_hash", "") == hash) return
+        request(JSONObject().put("t", "wallpaper").put("data", Base64.encodeToString(bytes, Base64.NO_WRAP))) { r ->
+            if (r.optBoolean("ok")) prefs().edit { putString("wall_hash", hash) }
+            if (force) toast.value = if (r.optBoolean("ok")) "Wallpaper sent" else "Laptop refused the image"
+        }
+    }
+
+    fun sendWallpaper() = scope.launch { sendWallpaperIfChanged(force = true) }
+
+    /** The phone's wallpaper changed: the laptop draws it on its phone, so send the new one. */
+    fun wallpaperChanged() { if (online) scope.launch { sendWallpaperIfChanged() } }
+}
+
+internal fun JSONArray?.objects(): List<JSONObject> =
+    if (this == null) emptyList() else (0 until length()).map { getJSONObject(it) }

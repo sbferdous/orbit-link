@@ -1,0 +1,23 @@
+Source: orbit-link
+Section: utils
+Priority: optional
+Maintainer: sbferdous <sbferdous@users.noreply.github.com>
+Build-Depends: debhelper-compat (= 13), python3, make
+Standards-Version: 4.7.0
+Homepage: https://github.com/sbferdous/orbit-link
+Rules-Requires-Root: no
+
+Package: orbit-link
+Architecture: all
+Depends: ${misc:Depends}, python3 (>= 3.11), python3-gi, gir1.2-gtk-4.0, gir1.2-adw-1 (>= 1.5), python3-evdev,
+ python3-websockets (>= 10.1), python3-qrcode, python3-pil, adb, pkexec | policykit-1
+Recommends: gstreamer1.0-gtk4, gstreamer1.0-plugins-good, gstreamer1.0-libav, gir1.2-gst-plugins-base-1.0,
+ network-manager, wireplumber, brightnessctl, libnotify-bin, xdg-user-dirs
+Suggests: wayvnc, wlr-randr, scrcpy
+Description: Your Android phone and this computer, as one
+ Orbit Link connects an Android phone to this computer over your own Wi-Fi:
+ notifications with replies, text messages and calls, photos and albums,
+ clipboard, synced notes and files, phone apps in their own windows, the phone
+ as a webcam or second screen, and the phone as a touchpad, keyboard and remote.
+ .
+ A setup guide checks the computer and walks you through pairing the phone app.

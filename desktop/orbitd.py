@@ -1,0 +1,1468 @@
+#!/usr/bin/env python3
+"""orbitd: lets the Orbit phone app control this laptop.
+
+Transport: WebSocket over TLS (self-signed cert; the phone pins its SHA-256 fingerprint from the
+pairing QR). Auth: a one-time pairing code (written by the Orbit window, valid 5 min) is exchanged
+for a long-lived device token; only token hashes are stored. Input goes through /dev/uinput, so
+it works on any compositor. Idle cost ~0: nothing runs until a phone connects.
+"""
+import asyncio
+import base64
+import datetime
+import glob
+import hashlib
+import hmac
+import json
+import os
+import re
+import secrets
+import shutil
+import socket
+import ssl
+import subprocess
+import sys
+import time
+
+CONF_DIR = os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")), "orbit")
+TLS_DIR = os.path.join(CONF_DIR, "tls")
+DEVICES = os.path.join(CONF_DIR, "devices.json")
+PAIRING = os.path.join(CONF_DIR, "pairing.json")
+COMMANDS = os.path.join(CONF_DIR, "commands.json")
+NOTES = os.path.join(CONF_DIR, "notes.json")
+WALLPAPER = os.path.join(CONF_DIR, "wallpaper")
+SCREEN = os.path.join(os.path.dirname(os.path.realpath(__file__)), "screen.py")
+PORT = 47391
+DISCOVERY_PORT = 47392
+MAX_WALLPAPER = 12 * 1024 * 1024
+SETTINGS = os.path.join(CONF_DIR, "settings.json")  # the Orbit window's settings (hotspot network lives there)
+DMS_SESSION = os.path.expanduser("~/.local/state/DankMaterialShell/session.json")
+
+DEFAULT_COMMANDS = [
+    {"id": "lock", "name": "Lock screen", "icon": "lock", "cmd": "loginctl lock-session"},
+    {"id": "sleep", "name": "Sleep", "icon": "bedtime", "cmd": "systemctl suspend", "confirm": True},
+    {"id": "mute", "name": "Mute / unmute", "icon": "volume_off", "cmd": "wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle"},
+    {"id": "screenshot", "name": "Screenshot", "icon": "screenshot",
+     "cmd": "mkdir -p ~/Pictures/Screenshots && grim ~/Pictures/Screenshots/orbit-$(date +%F-%H%M%S).png"},
+    {"id": "reboot", "name": "Restart", "icon": "restart_alt", "cmd": "systemctl reboot", "confirm": True},
+    {"id": "poweroff", "name": "Shut down", "icon": "power_settings_new", "cmd": "systemctl poweroff", "confirm": True},
+]
+
+
+KINDS = ("shell", "terminal", "url", "app")
+ICONS = ("terminal", "lock", "bedtime", "volume_off", "screenshot", "restart_alt", "power_settings_new", "language",
+         "apps", "code", "music_note", "folder", "bolt", "build", "sync", "download", "coffee", "star")
+TERMS = {"foot": [], "ghostty": ["-e"], "kitty": [], "alacritty": ["-e"], "ptyxis": ["--"], "gnome-terminal": ["--"]}
+
+
+# ---------------- pure helpers (covered by --selftest) ----------------
+def clean_command(c, taken):
+    """A command the phone wants to save -> the stored form, or None if it isn't valid. taken: ids in use."""
+    if not isinstance(c, dict):
+        return None
+    name, kind, cmd = str(c.get("name", "")).strip()[:40], c.get("kind", "shell"), str(c.get("cmd", "")).strip()
+    if not name or kind not in KINDS or not cmd or len(cmd) > 2000:
+        return None
+    if kind == "url" and not re.match(r"https?://\S+$", cmd):
+        return None
+    if kind == "app" and not re.fullmatch(r"[\w.\-]+(\.desktop)?", cmd):
+        return None
+    cid = str(c.get("id") or "")
+    if not re.fullmatch(r"[\w\-]{1,40}", cid):
+        base = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:30] or "cmd"
+        cid, n = base, 2
+        while cid in taken:
+            cid, n = f"{base}-{n}", n + 1
+    icon = c.get("icon") if c.get("icon") in ICONS else "terminal"
+    return {"id": cid, "name": name, "kind": kind, "cmd": cmd, "icon": icon, "confirm": bool(c.get("confirm"))}
+
+
+def clean_note(n, now):
+    """A note from either side -> stored form, or None. Keeps the id so edits replace the same note."""
+    if not isinstance(n, dict):
+        return None
+    text = str(n.get("text", "")).strip()[:2000]
+    if not text:
+        return None
+    nid = str(n.get("id") or "")
+    if not re.fullmatch(r"[0-9a-f]{12}", nid):
+        nid = secrets.token_hex(6)
+    return {"id": nid, "text": text, "done": bool(n.get("done")), "time": int(n.get("time") or now)}
+
+
+def command_argv(c, term):
+    """How a saved command runs: (shell string) or (argv list) for the detached kinds."""
+    kind = c.get("kind", "shell")
+    if kind == "url":
+        return ["xdg-open", c["cmd"]]
+    if kind == "app":
+        return ["gtk-launch", c["cmd"]]
+    if kind == "terminal":
+        return [term, *TERMS.get(os.path.basename(term), ["-e"]), "sh", "-c", c["cmd"] + '; exec "${SHELL:-sh}"']
+    return c["cmd"]
+
+
+def token_hash(token):
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def code_ok(given, pairing, now):
+    """Pairing code check: constant-time, unexpired, not burned by too many failures."""
+    if not pairing or not isinstance(given, str):
+        return False
+    if now > pairing.get("expires", 0) or pairing.get("fails", 0) >= 5:
+        return False
+    return hmac.compare_digest(given.strip().upper(), str(pairing.get("code", "")).upper())
+
+
+# US layout: char -> (evdev key name, shift)
+_US = {**{c: (f"KEY_{c.upper()}", False) for c in "abcdefghijklmnopqrstuvwxyz"},
+       **{c: (f"KEY_{c}", True) for c in "ABCDEFGHIJKLMNOPQRSTUVWXYZ"},
+       **{str(d): (f"KEY_{d}", False) for d in range(10)},
+       " ": ("KEY_SPACE", False), "\n": ("KEY_ENTER", False), "\t": ("KEY_TAB", False),
+       "-": ("KEY_MINUS", False), "_": ("KEY_MINUS", True), "=": ("KEY_EQUAL", False), "+": ("KEY_EQUAL", True),
+       "[": ("KEY_LEFTBRACE", False), "{": ("KEY_LEFTBRACE", True), "]": ("KEY_RIGHTBRACE", False),
+       "}": ("KEY_RIGHTBRACE", True), "\\": ("KEY_BACKSLASH", False), "|": ("KEY_BACKSLASH", True),
+       ";": ("KEY_SEMICOLON", False), ":": ("KEY_SEMICOLON", True), "'": ("KEY_APOSTROPHE", False),
+       '"': ("KEY_APOSTROPHE", True), ",": ("KEY_COMMA", False), "<": ("KEY_COMMA", True),
+       ".": ("KEY_DOT", False), ">": ("KEY_DOT", True), "/": ("KEY_SLASH", False), "?": ("KEY_SLASH", True),
+       "`": ("KEY_GRAVE", False), "~": ("KEY_GRAVE", True), "!": ("KEY_1", True), "@": ("KEY_2", True),
+       "#": ("KEY_3", True), "$": ("KEY_4", True), "%": ("KEY_5", True), "^": ("KEY_6", True),
+       "&": ("KEY_7", True), "*": ("KEY_8", True), "(": ("KEY_9", True), ")": ("KEY_0", True)}
+
+
+def keystrokes(text):
+    """Text -> [(key name, shift)], or None if any char can't be typed on a US layout."""
+    out = []
+    for ch in text:
+        if ch not in _US:
+            return None
+        out.append(_US[ch])
+    return out
+
+
+def parse_monitors(wlr_json):
+    out = []
+    for o in json.loads(wlr_json or "[]"):
+        cur = next((m for m in o.get("modes", []) if m.get("current")), None)
+        out.append({"name": o["name"], "description": o.get("description", ""), "enabled": bool(o.get("enabled")),
+                    "mode": f"{cur['width']}x{cur['height']}@{round(cur['refresh'])}" if cur else "",
+                    "internal": o["name"].startswith(("eDP", "LVDS", "DSI"))})
+    return out
+
+
+def monitor_change_ok(monitors, name, on):
+    """Refuse to switch off the last enabled screen: there would be no way back from the laptop."""
+    if not any(m["name"] == name for m in monitors):
+        return False
+    if on:
+        return True
+    return any(m["enabled"] and m["name"] != name for m in monitors)
+
+
+def image_kind(data):
+    if data[:3] == b"\xff\xd8\xff":
+        return "jpeg"
+    if data[:8] == b"\x89PNG\r\n\x1a\n":
+        return "png"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "webp"
+    return None
+
+
+def selftest():
+    n = clean_note({"text": "  buy milk ", "id": "bad"}, 100)
+    assert n["text"] == "buy milk" and len(n["id"]) == 12 and n["time"] == 100 and not n["done"]
+    assert clean_note({"text": "x", "id": n["id"], "done": 1}, 5)["id"] == n["id"] and clean_note({"text": " "}, 1) is None
+    good = clean_command({"name": " Update ", "kind": "terminal", "cmd": "sudo dnf upgrade", "icon": "nope"}, {"update"})
+    assert good == {"id": "update-2", "name": "Update", "kind": "terminal", "cmd": "sudo dnf upgrade",
+                    "icon": "terminal", "confirm": False}
+    assert clean_command({"name": "x", "kind": "url", "cmd": "file:///etc/passwd"}, set()) is None
+    assert clean_command({"name": "x", "kind": "app", "cmd": "a;rm -rf ~"}, set()) is None
+    assert clean_command({"name": "", "cmd": "ls"}, set()) is None and clean_command({"name": "a", "kind": "x", "cmd": "ls"}, set()) is None
+    assert clean_command({"id": "lock", "name": "Lock", "cmd": "loginctl lock-session"}, {"lock"})["id"] == "lock"
+    assert command_argv({"kind": "terminal", "cmd": "htop"}, "/usr/bin/foot")[:3] == ["/usr/bin/foot", "sh", "-c"]
+    assert command_argv({"kind": "url", "cmd": "https://a.b"}, "") == ["xdg-open", "https://a.b"]
+    assert wifi_seen("HomeWifi\nMy Phone\n", "My Phone") and not wifi_seen("HomeWifi\n", "My")
+    assert not wifi_seen("x\n", "")
+    assert battery_alert(80, True, True, False, "").startswith("Charged to 80%")
+    assert battery_alert(81, True, True, False, "Charged to 80%, you can unplug the phone") == ""
+    assert battery_alert(19, False, True, True, "").startswith("Phone battery at 19%")
+    assert battery_alert(19, False, True, False, "") == "" and battery_alert(50, True, True, True, "") == ""
+    p = {"code": "AB12CD", "expires": 100, "fails": 0}
+    assert code_ok("ab12cd", p, 50) and not code_ok("AB12CE", p, 50) and not code_ok("AB12CD", p, 101)
+    assert not code_ok("AB12CD", {**p, "fails": 5}, 50) and not code_ok(None, p, 50)
+    assert keystrokes("Hi!") == [("KEY_H", True), ("KEY_I", False), ("KEY_1", True)]
+    assert keystrokes("হ্যাঁ") is None
+    mons = parse_monitors(json.dumps([
+        {"name": "eDP-1", "description": "Laptop", "enabled": True,
+         "modes": [{"width": 1920, "height": 1080, "refresh": 60.02, "current": True}]},
+        {"name": "HDMI-A-1", "description": "Dell", "enabled": False, "modes": []}]))
+    assert mons[0]["mode"] == "1920x1080@60" and mons[0]["internal"] and not mons[1]["enabled"]
+    assert not monitor_change_ok(mons, "eDP-1", False)  # last screen
+    assert monitor_change_ok(mons, "HDMI-A-1", True) and not monitor_change_ok(mons, "nope", True)
+    mons[1]["enabled"] = True
+    assert monitor_change_ok(mons, "eDP-1", False)
+    assert image_kind(b"\xff\xd8\xff\xe0xx") == "jpeg" and image_kind(b"<svg") is None
+    assert safe_name("../../.bashrc") == "bashrc" and safe_name("a/b\\c.jpg") == "c.jpg" and safe_name("") == "file"
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        open(os.path.join(d, "x.txt"), "w").close()
+        assert unique_path(d, "x.txt").endswith("x (1).txt") and unique_path(d, "y.txt").endswith("y.txt")
+    n = clean_notif({"key": "k", "title": "t" * 500, "actions": ["a", "b", "c", "d"]})
+    assert len(n["title"]) == 200 and len(n["actions"]) == 3 and n["clearable"]
+    assert parse_pid_stat("42 (Web Content (x)) S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 99") == \
+        ("Web Content (x)", "S", 23, 99)
+    assert parse_cpu_lines("cpu  1 2 3 4 5 6 7 8 0 0\ncpu0 1 1 1 1 1 1 1 1 0 0\n")["cpu"] == (9, 36)
+    assert not kill_ok(1) and not kill_ok(os.getpid()) and kill_ok(os.getppid()) in (True, False)
+    mon = Monitor()
+    mon.sample()
+    time.sleep(0.3)
+    r = mon.sample()
+    assert r["cores"] and r["mem"]["total"] > 0 and r["procs"] and 0 <= r["cpu"] <= 100, r["cpu"]
+    print("selftest ok")
+
+
+# ---------------- config ----------------
+def read_json(path, default):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return default
+
+
+def write_json(path, data):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        json.dump(data, f, indent=1)
+    os.replace(tmp, path)
+
+
+def ensure_cert():
+    """Self-signed EC cert, made once. Returns (cert path, key path, SHA-256 fingerprint hex)."""
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+    cert_p, key_p = os.path.join(TLS_DIR, "cert.pem"), os.path.join(TLS_DIR, "key.pem")
+    if not (os.path.exists(cert_p) and os.path.exists(key_p)):
+        os.makedirs(TLS_DIR, mode=0o700, exist_ok=True)
+        key = ec.generate_private_key(ec.SECP256R1())
+        name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, f"orbit-{socket.gethostname()}")])
+        now = datetime.datetime.now(datetime.timezone.utc)
+        cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
+                .serial_number(x509.random_serial_number()).not_valid_before(now - datetime.timedelta(days=1))
+                .not_valid_after(now + datetime.timedelta(days=3650)).sign(key, hashes.SHA256()))
+        fd = os.open(key_p, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "wb") as f:
+            f.write(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                      serialization.NoEncryption()))
+        with open(cert_p, "wb") as f:
+            f.write(cert.public_bytes(serialization.Encoding.PEM))
+    with open(cert_p, "rb") as f:
+        der = x509.load_pem_x509_certificate(f.read()).public_bytes(serialization.Encoding.DER)
+    return cert_p, key_p, hashlib.sha256(der).hexdigest()
+
+
+def lan_ip():
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.connect(("10.255.255.255", 1))  # no packet is sent; this only picks the outgoing interface
+        return s.getsockname()[0]
+    except OSError:
+        return "127.0.0.1"
+    finally:
+        s.close()
+
+
+def session_env():
+    """systemd's copy of WAYLAND_DISPLAY can be stale here; use the socket that actually exists."""
+    env = dict(os.environ)
+    rt = env.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
+    socks = sorted(p for p in glob.glob(os.path.join(rt, "wayland-*")) if not p.endswith(".lock"))
+    if socks and not os.path.exists(os.path.join(rt, env.get("WAYLAND_DISPLAY", "") or "-")):
+        env["WAYLAND_DISPLAY"] = os.path.basename(socks[-1])
+    return env
+
+
+ENV = session_env()
+
+
+async def sh(cmd, timeout=10):
+    """Run a shell command in the user's session; returns (ok, output)."""
+    p = await asyncio.create_subprocess_shell(cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+                                              env=ENV, start_new_session=True)
+    try:
+        out, _ = await asyncio.wait_for(p.communicate(), timeout)
+    except asyncio.TimeoutError:
+        return False, "timed out"
+    return p.returncode == 0, out.decode(errors="replace").strip()
+
+
+async def exe(*argv, timeout=10):
+    p = await asyncio.create_subprocess_exec(*argv, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+                                             env=ENV)
+    try:
+        out, _ = await asyncio.wait_for(p.communicate(), timeout)
+    except asyncio.TimeoutError:
+        return False, "timed out"
+    return p.returncode == 0, out.decode(errors="replace").strip()
+
+
+# ---------------- input ----------------
+class Input:
+    def __init__(self):
+        from evdev import UInput, ecodes as e
+        self.e = e
+        keys = [c for n, c in e.ecodes.items() if n.startswith("KEY_") and 0 < c < 0x2ff]
+        keys += [e.BTN_LEFT, e.BTN_RIGHT, e.BTN_MIDDLE]
+        self.ui = UInput({e.EV_KEY: sorted(set(keys)), e.EV_REL: [e.REL_X, e.REL_Y, e.REL_WHEEL, e.REL_HWHEEL]},
+                         name="Orbit Link remote input")
+        self.mods = {"ctrl": e.KEY_LEFTCTRL, "alt": e.KEY_LEFTALT, "shift": e.KEY_LEFTSHIFT, "super": e.KEY_LEFTMETA}
+        self.buttons = {"left": e.BTN_LEFT, "right": e.BTN_RIGHT, "middle": e.BTN_MIDDLE}
+
+    def _key(self, code, down):
+        self.ui.write(self.e.EV_KEY, code, 1 if down else 0)
+        self.ui.syn()
+
+    def move(self, dx, dy):
+        self.ui.write(self.e.EV_REL, self.e.REL_X, int(dx))
+        self.ui.write(self.e.EV_REL, self.e.REL_Y, int(dy))
+        self.ui.syn()
+
+    def scroll(self, dy, dx=0):
+        if dy:
+            self.ui.write(self.e.EV_REL, self.e.REL_WHEEL, int(dy))
+        if dx:
+            self.ui.write(self.e.EV_REL, self.e.REL_HWHEEL, int(dx))
+        self.ui.syn()
+
+    def button(self, b, action):
+        code = self.buttons.get(b)
+        if code is None:
+            return
+        if action in ("down", "click"):
+            self._key(code, True)
+        if action in ("up", "click"):
+            self._key(code, False)
+
+    def key(self, name, mods=()):
+        code = self.e.ecodes.get(name if name.startswith("KEY_") else f"KEY_{name.upper()}")
+        if not isinstance(code, int):
+            return False
+        held = [self.mods[m] for m in mods if m in self.mods]
+        for m in held:
+            self._key(m, True)
+        self._key(code, True)
+        self._key(code, False)
+        for m in reversed(held):
+            self._key(m, False)
+        return True
+
+    async def text(self, s):
+        strokes = keystrokes(s)
+        if strokes is None:  # non-US characters (e.g. Bangla): paste instead of typing
+            p = await asyncio.create_subprocess_exec("wl-copy", stdin=asyncio.subprocess.PIPE, env=ENV)
+            await p.communicate(s.encode())
+            await asyncio.sleep(0.05)
+            return self.key("KEY_V", ["ctrl"])
+        for name, shift in strokes:
+            self.key(name, ["shift"] if shift else [])
+        return True
+
+
+# ---------------- laptop state ----------------
+class Laptop:
+    def __init__(self):
+        self.prev_cpu = None
+        self.icon_cache = {}
+        self.art_urls = {}  # cover id -> file:// URL of the playing track
+
+    def cpu(self):
+        with open("/proc/stat") as f:
+            vals = list(map(int, f.readline().split()[1:]))
+        idle, total = vals[3] + vals[4], sum(vals)
+        pct = 0
+        if self.prev_cpu:
+            di, dt = idle - self.prev_cpu[0], total - self.prev_cpu[1]
+            pct = round(100 * (1 - di / dt)) if dt else 0
+        self.prev_cpu = (idle, total)
+        return pct
+
+    @staticmethod
+    def memory():
+        info = {}
+        with open("/proc/meminfo") as f:
+            for line in f:
+                k, v = line.split(":")
+                info[k] = int(v.split()[0])
+        total, avail = info["MemTotal"], info["MemAvailable"]
+        return {"used_gb": round((total - avail) / 1048576, 1), "total_gb": round(total / 1048576, 1),
+                "pct": round(100 * (total - avail) / total)}
+
+    @staticmethod
+    def battery():
+        for b in sorted(glob.glob("/sys/class/power_supply/BAT*")):
+            try:
+                return {"pct": int(open(f"{b}/capacity").read()), "status": open(f"{b}/status").read().strip()}
+            except OSError:
+                pass
+        return None
+
+    async def insomnia(self):
+        return self.hub.awake.on
+
+    async def locked(self):
+        """The graphical session's lock state (DMS sets logind's LockedHint)."""
+        ok, out = await exe("loginctl", "list-sessions", "-j")
+        try:
+            sid = next(x["session"] for x in json.loads(out) if x.get("uid") == os.getuid() and x.get("seat"))
+        except (ValueError, StopIteration):
+            return False
+        ok, out = await exe("loginctl", "show-session", sid, "-p", "LockedHint", "--value")
+        return ok and out.strip() == "yes"
+
+    async def volume(self):
+        ok, out = await exe("wpctl", "get-volume", "@DEFAULT_AUDIO_SINK@")
+        m = re.search(r"([\d.]+)", out) if ok else None
+        return {"pct": round(float(m.group(1)) * 100) if m else None, "muted": "MUTED" in out}
+
+    async def brightness(self):
+        ok, out = await exe("brightnessctl", "-m")
+        m = re.search(r",(\d+)%,", out) if ok else None
+        return int(m.group(1)) if m else None
+
+    async def monitors(self):
+        ok, out = await exe("wlr-randr", "--json")
+        try:
+            return parse_monitors(out) if ok else []
+        except (ValueError, KeyError):
+            return []
+
+    async def media(self):
+        from gi.repository import Gio, GLib
+        try:
+            bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+            names = bus.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "ListNames",
+                                  None, None, Gio.DBusCallFlags.NONE, 1000, None).unpack()[0]
+            best = None
+            for n in (x for x in names if x.startswith("org.mpris.MediaPlayer2.") and "kdeconnect" not in x):
+                props = bus.call_sync(n, "/org/mpris/MediaPlayer2", "org.freedesktop.DBus.Properties", "GetAll",
+                                      GLib.Variant("(s)", ("org.mpris.MediaPlayer2.Player",)), None,
+                                      Gio.DBusCallFlags.NONE, 1000, None).unpack()[0]
+                md = props.get("Metadata", {})
+                art = md.get("mpris:artUrl", "") or ""
+                item = {"player": n, "status": props.get("PlaybackStatus", ""), "title": md.get("xesam:title", ""),
+                        "artist": ", ".join(md.get("xesam:artist", []) or []),
+                        "pos": int(props.get("Position", 0) or 0) // 1000, "len": int(md.get("mpris:length", 0) or 0) // 1000,
+                        "art": hashlib.sha256(art.encode()).hexdigest()[:12] if art.startswith("file://") else "",
+                        "seek": bool(props.get("CanSeek")) and bool(md.get("mpris:trackid"))}
+                self.art_urls[item["art"]] = art
+                if item["status"] == "Playing" or best is None:
+                    best = item
+                if item["status"] == "Playing":
+                    break
+            return best
+        except Exception:  # noqa: BLE001 -- a misbehaving player must not break the dashboard
+            return None
+
+    def media_art(self, aid):
+        """The laptop player's cover (by the id in stats media.art) as a small base64 JPEG."""
+        url = self.art_urls.get(str(aid or ""), "")
+        try:
+            from urllib.parse import unquote, urlparse
+            import gi
+            gi.require_version("GdkPixbuf", "2.0")
+            from gi.repository import GdkPixbuf
+            pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(unquote(urlparse(url).path), 320, 320, True)
+            ok, buf = pb.save_to_bufferv("jpeg", ["quality"], ["85"])
+            return {"id": aid, "data": base64.b64encode(bytes(buf)).decode() if ok else ""}
+        except Exception:  # noqa: BLE001 -- a missing or odd cover just shows the note icon
+            return {"id": aid, "data": ""}
+
+    @staticmethod
+    def media_seek(player, ms):
+        from gi.repository import Gio, GLib
+        bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+        md = bus.call_sync(player, "/org/mpris/MediaPlayer2", "org.freedesktop.DBus.Properties", "Get",
+                           GLib.Variant("(ss)", ("org.mpris.MediaPlayer2.Player", "Metadata")), None,
+                           Gio.DBusCallFlags.NONE, 1000, None).unpack()[0]
+        bus.call_sync(player, "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "SetPosition",
+                      GLib.Variant("(ox)", (md["mpris:trackid"], int(ms) * 1000)), None, Gio.DBusCallFlags.NONE, 2000, None)
+        return True
+
+    @staticmethod
+    def media_action(player, action):
+        from gi.repository import Gio
+        if action not in ("PlayPause", "Next", "Previous") or not player.startswith("org.mpris.MediaPlayer2."):
+            return False
+        Gio.bus_get_sync(Gio.BusType.SESSION).call_sync(player, "/org/mpris/MediaPlayer2",
+                                                        "org.mpris.MediaPlayer2.Player", action, None, None,
+                                                        Gio.DBusCallFlags.NONE, 2000, None)
+        return True
+
+    @staticmethod
+    def apps():
+        from gi.repository import Gio
+        out = []
+        for a in Gio.AppInfo.get_all():
+            if not a.should_show() or not a.get_id():
+                continue
+            out.append({"id": a.get_id(), "name": a.get_display_name(),
+                        "icon": a.get_icon().to_string() if a.get_icon() else ""})
+        return sorted(out, key=lambda x: x["name"].lower())
+
+    def icon_png(self, icon, size=96):
+        """Icon name or path -> base64 PNG (cached). Phones can't draw SVG themes, so render here."""
+        if icon in self.icon_cache:
+            return self.icon_cache[icon]
+        path = icon if icon.startswith("/") and os.path.exists(icon) else self._find_icon(icon)
+        data = None
+        if path:
+            try:
+                import gi
+                gi.require_version("GdkPixbuf", "2.0")
+                from gi.repository import GdkPixbuf
+                pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(path, size, size, True)
+                ok, buf = pb.save_to_bufferv("png", [], [])
+                data = base64.b64encode(buf).decode() if ok else None
+            except Exception:  # noqa: BLE001 -- broken icon files are common; show a letter instead
+                data = None
+        self.icon_cache[icon] = data
+        return data
+
+    @staticmethod
+    def _find_icon(name):
+        if not name or "/" in name:
+            return None
+        bases = [os.path.expanduser("~/.local/share/icons"), "/usr/share/icons",
+                 os.path.expanduser("~/.local/share/flatpak/exports/share/icons"),
+                 "/var/lib/flatpak/exports/share/icons"]
+        sizes = ["scalable", "512x512", "256x256", "128x128", "96x96", "64x64", "48x48"]
+        for base in bases:
+            for theme in ("hicolor", "Adwaita"):
+                for sz in sizes:
+                    for ext in ("svg", "png"):
+                        p = os.path.join(base, theme, sz, "apps", f"{name}.{ext}")
+                        if os.path.exists(p):
+                            return p
+        for ext in ("svg", "png", "xpm"):
+            p = f"/usr/share/pixmaps/{name}.{ext}"
+            if os.path.exists(p):
+                return p
+        return None
+
+    @staticmethod
+    def model():
+        try:
+            return open("/sys/class/dmi/id/product_name").read().strip()
+        except OSError:
+            return ""
+
+    @staticmethod
+    def wallpaper_path():
+        """The desktop wallpaper as a file. shortcut: knows DankMaterialShell and GNOME; add others as users ask."""
+        path = read_json(DMS_SESSION, {}).get("wallpaperPath", "")
+        if not path:
+            try:
+                out = subprocess.run(["gsettings", "get", "org.gnome.desktop.background", "picture-uri-dark"],
+                                     capture_output=True, text=True, timeout=3).stdout.strip().strip("'")
+                path = out[7:] if out.startswith("file://") else ""
+            except (OSError, subprocess.SubprocessError):
+                path = ""
+        return path if path and os.path.isfile(path) else ""
+
+    def wallpaper(self):
+        """(id, jpeg bytes) of the desktop wallpaper scaled for a phone card; cached by path and mtime."""
+        path = self.wallpaper_path()
+        if not path:
+            return "", b""
+        key = f"{path}:{os.path.getmtime(path)}"
+        if getattr(self, "wall_key", None) != key:
+            data = b""
+            try:
+                import gi
+                gi.require_version("GdkPixbuf", "2.0")
+                from gi.repository import GdkPixbuf
+                pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(path, 960, -1, True)
+                if pb.get_has_alpha():  # JPEG has no alpha: flatten onto black (PNG wallpapers)
+                    flat = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, False, 8, pb.get_width(), pb.get_height())
+                    flat.fill(0x000000ff)
+                    pb.composite(flat, 0, 0, pb.get_width(), pb.get_height(), 0, 0, 1, 1, GdkPixbuf.InterpType.NEAREST, 255)
+                    pb = flat
+                ok, buf = pb.save_to_bufferv("jpeg", ["quality"], ["85"])
+                data = bytes(buf) if ok else b""
+            except Exception:  # noqa: BLE001 -- odd image formats: the phone keeps its last one
+                data = b""
+            self.wall_key, self.wall = key, (hashlib.sha256(key.encode()).hexdigest()[:16], data)
+        return self.wall
+
+    async def stats(self):
+        return {"t": "stats", "host": socket.gethostname(), "model": self.model(), "wall": self.wallpaper()[0], "cpu": self.cpu(), "mem": self.memory(),
+                "battery": self.battery(), "uptime": int(float(open("/proc/uptime").read().split()[0])),
+                "insomnia": await self.insomnia(), "volume": await self.volume(), "locked": await self.locked(),
+                "brightness": await self.brightness(), "monitors": await self.monitors(),
+                "media": await self.media(),
+                "screen": (await exe("systemctl", "--user", "is-active", "--quiet", "orbit-screen"))[0]}
+
+
+# ---------------- system monitor: what btop shows, read from /proc and /sys ----------------
+CLK = os.sysconf("SC_CLK_TCK")
+
+
+def parse_cpu_lines(text):
+    """/proc/stat -> {"cpu": (idle, total), "cpu0": ...}"""
+    out = {}
+    for line in text.splitlines():
+        if line.startswith("cpu"):
+            name, *vals = line.split()
+            v = list(map(int, vals))
+            out[name] = (v[3] + v[4], sum(v[:8]))
+    return out
+
+
+def parse_pid_stat(text):
+    """/proc/<pid>/stat -> (comm, state, cpu ticks, rss pages). comm may hold spaces and ')'."""
+    a, b = text.index("("), text.rindex(")")
+    rest = text[b + 2:].split()
+    return text[a + 1:b], rest[0], int(rest[11]) + int(rest[12]), int(rest[21])
+
+
+def pct(a, b):
+    return round(100 * a / b, 1) if b else 0.0
+
+
+class Monitor:
+    """Deltas need the previous sample, so this lives as long as the daemon."""
+
+    def __init__(self):
+        self.prev, self.at = {}, 0.0
+
+    @staticmethod
+    def _read(path, default=""):
+        try:
+            with open(path) as f:
+                return f.read()
+        except OSError:
+            return default
+
+    def temps(self):
+        best = {}
+        for hw in glob.glob("/sys/class/hwmon/hwmon*"):
+            name = self._read(f"{hw}/name").strip()
+            for t in glob.glob(f"{hw}/temp*_input"):
+                try:
+                    c = int(self._read(t, "0")) / 1000
+                except ValueError:
+                    continue
+                label = self._read(t.replace("_input", "_label")).strip() or name
+                if 0 < c < 130:
+                    best[f"{name}:{label}"] = c
+        cpu = [v for k, v in best.items() if k.split(":")[0] in ("coretemp", "k10temp", "zenpower", "cpu_thermal")]
+        return {"cpu": round(max(cpu or list(best.values()) or [0])), "max": round(max(best.values() or [0]))}
+
+    def sample(self):
+        now = time.monotonic()
+        dt = max(now - self.at, 0.2) if self.at else 0
+        prev = self.prev
+        cur = {"cpu": parse_cpu_lines(self._read("/proc/stat"))}
+        cores = []
+        for name in sorted((k for k in cur["cpu"] if k != "cpu"), key=lambda k: int(k[3:])):
+            i, t = cur["cpu"][name]
+            pi, pt = prev.get("cpu", {}).get(name, (i, t))
+            cores.append(100 - pct(i - pi, t - pt) if t != pt else 0.0)
+        i, t = cur["cpu"]["cpu"]
+        pi, pt = prev.get("cpu", {}).get("cpu", (i, t))
+        total = 100 - pct(i - pi, t - pt) if t != pt else 0.0
+
+        net = {}
+        for line in self._read("/proc/net/dev").splitlines()[2:]:
+            name, data = line.split(":", 1)
+            name, v = name.strip(), data.split()
+            if name != "lo" and not name.startswith(("veth", "docker", "br-", "virbr")):
+                net[name] = (int(v[0]), int(v[8]))
+        rx, tx = sum(v[0] for v in net.values()), sum(v[1] for v in net.values())
+        cur["net"] = (rx, tx)
+        prx, ptx = prev.get("net", (rx, tx))
+
+        rd = wr = 0
+        for line in self._read("/proc/diskstats").splitlines():
+            f = line.split()
+            if len(f) > 9 and re.fullmatch(r"(nvme\d+n\d+|sd[a-z]+|vd[a-z]+|mmcblk\d+)", f[2]):
+                rd, wr = rd + int(f[5]) * 512, wr + int(f[9]) * 512
+        cur["disk"] = (rd, wr)
+        prd, pwr = prev.get("disk", (rd, wr))
+
+        ticks, procs = {}, []
+        uid = os.getuid()
+        page = os.sysconf("SC_PAGE_SIZE")
+        for d in os.listdir("/proc"):
+            if not d.isdigit():
+                continue
+            try:
+                comm, state, tk, rss = parse_pid_stat(self._read(f"/proc/{d}/stat"))
+                own = os.stat(f"/proc/{d}").st_uid == uid
+            except (ValueError, IndexError, OSError):
+                continue
+            pid = int(d)
+            ticks[pid] = tk
+            used = tk - prev.get("ticks", {}).get(pid, tk)
+            procs.append({"pid": pid, "name": comm, "cpu": round(100 * used / CLK / dt, 1) if dt else 0.0,
+                          "mem": rss * page, "own": own, "state": state})
+        cur["ticks"] = ticks
+        self.prev, self.at = cur, now
+
+        mem = {}
+        for line in self._read("/proc/meminfo").splitlines():
+            k, v = line.split(":")
+            mem[k] = int(v.split()[0]) * 1024
+        disks, seen = [], set()
+        for mnt in ("/", "/home", os.path.expanduser("~")):
+            try:
+                st = os.statvfs(mnt)
+                dev = os.stat(mnt).st_dev
+            except OSError:
+                continue
+            if dev in seen:
+                continue
+            seen.add(dev)
+            disks.append({"mount": mnt, "used": (st.f_blocks - st.f_bfree) * st.f_frsize, "total": st.f_blocks * st.f_frsize})
+        bat = None
+        for b in sorted(glob.glob("/sys/class/power_supply/BAT*")):
+            pw = self._read(f"{b}/power_now").strip()
+            if not pw and self._read(f"{b}/current_now").strip():
+                pw = str(int(self._read(f"{b}/current_now")) * int(self._read(f"{b}/voltage_now", "0") or 0) // 10 ** 6)
+            bat = {"pct": int(self._read(f"{b}/capacity", "0") or 0), "status": self._read(f"{b}/status").strip(),
+                   "watts": round(int(pw or 0) / 10 ** 6, 1)}
+            break
+        top = sorted(procs, key=lambda p: (-p["cpu"], -p["mem"]))[:40]
+        rate = lambda a, b: max(0, round((a - b) / dt)) if dt else 0  # noqa: E731
+        return {"t": "monitor", "host": socket.gethostname(), "cpu": round(total, 1), "cores": [round(c) for c in cores],
+                "load": self._read("/proc/loadavg").split()[:3], "temp": self.temps(),
+                "mem": {"total": mem.get("MemTotal", 0), "used": mem.get("MemTotal", 0) - mem.get("MemAvailable", 0),
+                        "cache": mem.get("Cached", 0) + mem.get("Buffers", 0),
+                        "swap_total": mem.get("SwapTotal", 0), "swap_used": mem.get("SwapTotal", 0) - mem.get("SwapFree", 0)},
+                "net": {"rx": rate(rx, prx), "tx": rate(tx, ptx)}, "disk": {"read": rate(rd, prd), "write": rate(wr, pwr)},
+                "disks": disks, "battery": bat, "uptime": int(float(self._read("/proc/uptime", "0").split()[0])),
+                "tasks": len(procs), "procs": top}
+
+
+def kill_ok(pid, me=None):
+    """Only this user's own processes, never init or Orbit Link's own service."""
+    me = me or os.getpid()
+    if pid <= 1 or pid == me:
+        return False
+    try:
+        return os.stat(f"/proc/{pid}").st_uid == os.getuid()
+    except OSError:
+        return False
+
+
+# ---------------- hub: the phone's live state, Caffeine Mode, and the local socket for the Orbit window ----------------
+RUN_DIR = os.path.join(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}"), "orbit")
+SOCK = os.path.join(RUN_DIR, "orbitd.sock")
+AWAKE = os.path.join(CONF_DIR, "awake.json")
+CHUNK = 192 * 1024
+MAX_FILE = 4 * 1024 ** 3
+# requests the Orbit window may pass on to the phone; nothing else is forwarded
+TO_PHONE = {"sms_threads", "sms_thread", "sms_send", "ring", "notif_reply", "notif_dismiss", "notif_action",
+            "media_ctl", "clip_set", "phone_stats", "ringer", "dnd", "torch", "media_vol", "media_seek",
+            "adb_wifi", "gallery", "photo", "calls", "call", "albums", "app_icons", "contact_photos", "files", "pull"}
+ART = os.path.join(RUN_DIR, "art.jpg")
+
+
+def battery_alert(pct, charging, hi, lo, said):
+    """The alert to show for the phone's battery now, or '' (each one once until the level leaves the zone)."""
+    msg = ""
+    if hi and charging and pct >= 80:
+        msg = f"Charged to {pct}%, you can unplug the phone"
+    elif lo and not charging and 0 <= pct <= 20:
+        msg = f"Phone battery at {pct}%, plug it in"
+    return "" if not msg or said.split(" ")[0:2] == msg.split(" ")[0:2] else msg
+
+
+def wifi_seen(nmcli_out, ssid):
+    """nmcli -t -f SSID dev wifi list output -> is that network in range?"""
+    return bool(ssid) and any(line.replace("\\:", ":") == ssid for line in nmcli_out.splitlines())
+
+
+def downloads_dir():
+    ok = subprocess.run(["xdg-user-dir", "DOWNLOAD"], capture_output=True, text=True) if os.path.exists(
+        "/usr/bin/xdg-user-dir") else None
+    d = ok.stdout.strip() if ok and ok.returncode == 0 and ok.stdout.strip() else os.path.expanduser("~/Downloads")
+    return os.path.join(d, "Orbit")
+
+
+def safe_name(name):
+    """A file name from the phone, made safe to write: no folders, no hidden files, sane length."""
+    name = os.path.basename(str(name).replace("\\", "/")).strip().lstrip(".")
+    name = re.sub(r"[\x00-\x1f]", "", name)[:180]
+    return name or "file"
+
+
+def unique_path(folder, name):
+    base, ext = os.path.splitext(name)
+    path, n = os.path.join(folder, name), 1
+    while os.path.exists(path) or os.path.exists(path + ".part"):
+        path = os.path.join(folder, f"{base} ({n}){ext}")
+        n += 1
+    return path
+
+
+def clip(s, n):
+    return str(s or "")[:n]
+
+
+def clean_notif(m):
+    return {"key": clip(m.get("key"), 300), "app": clip(m.get("app"), 80), "pkg": clip(m.get("pkg"), 120),
+            "title": clip(m.get("title"), 200), "text": clip(m.get("text"), 2000), "time": int(m.get("time") or 0),
+            "reply": bool(m.get("reply")), "actions": [clip(a, 40) for a in (m.get("actions") or [])][:3],
+            "clearable": bool(m.get("clearable", True))}
+
+
+async def notify(title, body="", icon="io.github.sbferdous.OrbitLink"):
+    await exe("notify-send", "-a", "Orbit Link", "-i", icon, title, body, timeout=5)
+
+
+class Awake:
+    """Keep the laptop running with the lid closed: a systemd-inhibit lock held while on.
+    Battery rules: warn under 20%, switch off under 10% (only while discharging)."""
+
+    def __init__(self, hub):
+        self.hub, self.proc, self.watch, self.warned = hub, None, None, False
+
+    @property
+    def on(self):
+        return self.proc is not None and self.proc.returncode is None
+
+    async def set(self, on, why="Kept awake from Orbit Link"):
+        if on and not self.on:
+            self.proc = await asyncio.create_subprocess_exec(
+                "systemd-inhibit", "--what=sleep:idle:handle-lid-switch", "--who=Orbit Link", f"--why={why}",
+                "--mode=block", "sleep", "infinity", env=ENV, stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.DEVNULL)
+            await asyncio.sleep(0.3)
+            if not self.on:
+                self.proc = None
+                return False
+            self.warned = False
+            self.watch = asyncio.create_task(self.battery_watch())
+        elif not on and self.on:
+            self.proc.terminate()
+            await self.proc.wait()
+            self.proc = None
+            if self.watch:
+                self.watch.cancel()
+        write_json(AWAKE, {"on": bool(on)})
+        await self.hub.broadcast({"t": "awake", "on": self.on})
+        return True
+
+    async def battery_watch(self):
+        while self.on:
+            b = Laptop.battery()
+            if b and b["status"] == "Discharging":
+                if b["pct"] < 10:
+                    await self.set(False)
+                    await self.hub.alert("Caffeine Mode turned off", f"Laptop battery at {b['pct']}%, letting it sleep")
+                    return
+                if b["pct"] < 20 and not self.warned:
+                    self.warned = True
+                    await self.hub.alert("Laptop battery low", f"{b['pct']}% left; Caffeine Mode switches off at 10%")
+            elif b and b["status"] != "Discharging":
+                self.warned = False
+            await asyncio.sleep(60)
+
+
+class Hub:
+    """One connected phone at a time; any number of local Orbit Link windows watching it."""
+
+    def __init__(self):
+        self.ws, self.name, self.ip, self.info, self.notifs, self.media = None, "", "", {}, {}, None
+        self.locals, self.waiters, self.rid, self.incoming = set(), {}, 0, {}
+        self.icons = os.path.join(RUN_DIR, "icons")
+        self.awake = Awake(self)
+        self.bat_said = ""
+        self.clips = []  # what crossed between the two devices; memory only, it may hold secrets
+
+    def snapshot(self):
+        return {"t": "snapshot", "online": self.ws is not None, "name": self.name, "ip": self.ip, "info": self.info,
+                "notifs": list(self.notifs.values()), "media": self.media, "awake": self.awake.on,
+                "clips": self.clips, "notes": read_json(NOTES, [])}
+
+    async def clipped(self, text, source):
+        self.clips = ([{"text": text[:5000], "from": source, "time": int(time.time())}]
+                      + [c for c in self.clips if c["text"] != text[:5000]])[:12]
+        await self.broadcast({"t": "clips", "clips": self.clips})
+
+    async def notes_op(self, m, from_phone):
+        """notes / note_save / note_delete from the window or the phone; both sides see every change."""
+        notes = read_json(NOTES, [])
+        t = m.get("t")
+        if t == "note_save":
+            n = clean_note(m.get("note"), int(time.time()))
+            if not n:
+                return {"ok": False, "msg": "Write something first"}
+            i = next((i for i, x in enumerate(notes) if x["id"] == n["id"]), None)
+            new = i is None
+            if new:
+                notes.insert(0, n)
+            else:
+                notes[i] = n
+        elif t == "note_delete":
+            new, notes = False, [x for x in notes if x["id"] != m.get("nid", m.get("id"))]  # window requests use "id" for replies
+        else:
+            return {"ok": True, "notes": notes}
+        write_json(NOTES, notes)
+        await self.broadcast({"t": "notes", "notes": notes})
+        if self.ws:
+            try:  # "fresh" makes the phone ring a notification for a note written on the laptop
+                await self.ws.send(json.dumps({"t": "notes", "notes": notes,
+                                               "fresh": n["id"] if t == "note_save" and new and not from_phone else ""}))
+            except Exception:  # noqa: BLE001
+                pass
+        return {"ok": True, "notes": notes}
+
+    async def broadcast(self, ev):
+        line = (json.dumps(ev) + "\n").encode()
+        for w in list(self.locals):
+            try:
+                w.write(line)
+                await w.drain()
+            except (ConnectionError, RuntimeError):
+                self.locals.discard(w)
+
+    async def alert(self, title, text):
+        await notify(title, text)
+        if self.ws:
+            try:
+                await self.ws.send(json.dumps({"t": "alert", "title": title, "text": text}))
+            except Exception:  # noqa: BLE001
+                pass
+
+    # ----- the phone side -----
+    async def attach(self, ws, name):
+        if self.ws and self.ws is not ws:
+            await self.ws.close()
+        self.ws, self.name = ws, name
+        self.ip = (ws.remote_address or ("",))[0]
+        await self.broadcast(self.snapshot())
+
+    async def detach(self, ws):
+        if self.ws is not ws:
+            return
+        self.ws, self.notifs, self.media = None, {}, None
+        for f in self.incoming.values():
+            f["fh"].close()
+            os.remove(f["path"] + ".part")
+        self.incoming.clear()
+        for fut in self.waiters.values():
+            fut.cancel()
+        self.waiters.clear()
+        await self.broadcast(self.snapshot())
+
+    async def ask(self, msg, timeout=20):
+        if not self.ws:
+            return {"ok": False, "msg": "The phone isn't connected. Open Orbit Link on the phone."}
+        self.rid += 1
+        rid = self.rid
+        fut = asyncio.get_running_loop().create_future()
+        self.waiters[rid] = fut
+        try:
+            await self.ws.send(json.dumps({**msg, "rid": rid}))
+            return await asyncio.wait_for(fut, timeout)
+        except (asyncio.TimeoutError, asyncio.CancelledError):
+            return {"ok": False, "msg": "The phone didn't answer"}
+        finally:
+            self.waiters.pop(rid, None)
+
+    async def event(self, t, m):
+        """Something the phone pushed. Returns True when handled."""
+        if "re" in m:
+            fut = self.waiters.get(m.get("re"))
+            if fut and not fut.done():
+                fut.set_result(m)
+            return True
+        if t == "phone":
+            self.info = {"battery": int(m.get("battery", -1)), "charging": bool(m.get("charging")),
+                         "net": clip(m.get("net"), 20), "signal": int(m.get("signal", -1)),
+                         "wifi": clip(m.get("wifi"), 64)}
+            await self.broadcast({"t": "phone", "info": self.info})
+            st = read_json(SETTINGS, {})
+            msg = battery_alert(self.info["battery"], self.info["charging"], st.get("bat_hi", False),
+                                st.get("bat_lo", False), self.bat_said)
+            if msg:
+                self.bat_said = msg
+                await notify("Phone battery", msg, "battery")
+            elif 21 < self.info["battery"] < 80:
+                self.bat_said = ""
+        elif t == "appicon":
+            os.makedirs(self.icons, exist_ok=True)
+            try:
+                data = base64.b64decode(m.get("png", ""), validate=True)
+            except ValueError:
+                return True
+            if image_kind(data) == "png" and len(data) < 256 * 1024:
+                with open(os.path.join(self.icons, safe_name(m.get("pkg")) + ".png"), "wb") as f:
+                    f.write(data)
+        elif t == "notifs":
+            self.notifs = {n["key"]: n for n in list(map(clean_notif, m.get("items") or []))[:100]}
+            await self.broadcast({"t": "notifs", "items": list(self.notifs.values())})
+        elif t == "notif":
+            n = clean_notif(m)
+            new = n["key"] not in self.notifs
+            self.notifs[n["key"]] = n
+            await self.broadcast({"t": "notif", "item": n})
+            if new and not m.get("silent"):
+                icon = os.path.join(self.icons, safe_name(n["pkg"]) + ".png")
+                await notify(f"{n['app']}: {n['title']}" if n["title"] else n["app"], n["text"][:300],
+                             icon if os.path.exists(icon) else "io.github.sbferdous.OrbitLink")
+        elif t == "notif_gone":
+            if self.notifs.pop(clip(m.get("key"), 300), None):
+                await self.broadcast({"t": "notif_gone", "key": clip(m.get("key"), 300)})
+        elif t == "media":
+            art_id = clip(m.get("art_id"), 40)
+            if m.get("art"):  # sent only when the cover changes
+                try:
+                    data = base64.b64decode(m["art"], validate=True)
+                except ValueError:
+                    data = b""
+                if image_kind(data) and len(data) < 1024 * 1024:
+                    os.makedirs(RUN_DIR, exist_ok=True)
+                    with open(ART + ".tmp", "wb") as f:
+                        f.write(data)
+                    os.replace(ART + ".tmp", ART)
+                    self.art_id = art_id
+            self.media = None if m.get("none") else {
+                "title": clip(m.get("title"), 200), "artist": clip(m.get("artist"), 200),
+                "playing": bool(m.get("playing")), "pos": int(m.get("pos") or 0), "dur": int(m.get("dur") or 0),
+                "app": clip(m.get("app"), 80), "at": time.time(),
+                "art": ART if art_id and art_id == getattr(self, "art_id", "") else "",
+                "vol": int(m.get("vol", -1)), "seek": bool(m.get("seek"))}
+            await self.broadcast({"t": "media", "media": self.media})
+        elif t == "clip":
+            text = clip(m.get("text"), 100_000)
+            p = await asyncio.create_subprocess_exec("wl-copy", env=ENV, stdin=asyncio.subprocess.PIPE)
+            await p.communicate(text.encode())
+            await self.clipped(text, "phone")
+            await self.broadcast({"t": "toast", "text": "Phone clipboard copied to this laptop"})
+        elif t == "sms_new":
+            await self.broadcast({"t": "sms_new", "thread": m.get("thread")})
+        elif t == "file_begin":
+            folder = downloads_dir()
+            os.makedirs(folder, exist_ok=True)
+            size = int(m.get("size") or 0)
+            if not 0 <= size <= MAX_FILE or len(self.incoming) > 4:
+                return True
+            path = unique_path(folder, safe_name(m.get("name")))
+            self.incoming[clip(m.get("fid"), 40)] = {"path": path, "fh": open(path + ".part", "wb"), "size": size,
+                                                     "got": 0}
+        elif t == "file_chunk":
+            f = self.incoming.get(clip(m.get("fid"), 40))
+            if f:
+                try:
+                    data = base64.b64decode(m.get("data", ""), validate=True)
+                except ValueError:
+                    data = b""
+                f["got"] += len(data)
+                if f["got"] > f["size"]:
+                    f["fh"].close()
+                    os.remove(f["path"] + ".part")
+                    self.incoming.pop(clip(m.get("fid"), 40))
+                else:
+                    f["fh"].write(data)
+        elif t == "file_end":
+            f = self.incoming.pop(clip(m.get("fid"), 40), None)
+            if f:
+                f["fh"].close()
+                os.replace(f["path"] + ".part", f["path"])
+                name = os.path.basename(f["path"])
+                await notify("Received from phone", name, "folder-download")
+                await self.broadcast({"t": "received", "path": f["path"], "name": name})
+        else:
+            return False
+        return True
+
+    async def send_file(self, path):
+        if not self.ws:
+            return {"ok": False, "msg": "The phone isn't connected"}
+        try:
+            size = os.path.getsize(path)
+            fh = open(path, "rb")
+        except OSError as e:
+            return {"ok": False, "msg": str(e)}
+        fid = secrets.token_hex(6)
+        with fh:
+            await self.ws.send(json.dumps({"t": "file_begin", "fid": fid, "name": os.path.basename(path),
+                                           "size": size}))
+            while data := fh.read(CHUNK):
+                await self.ws.send(json.dumps({"t": "file_chunk", "fid": fid,
+                                               "data": base64.b64encode(data).decode()}))
+            await self.ws.send(json.dumps({"t": "file_end", "fid": fid}))
+        return {"ok": True}
+
+    # ----- the Orbit window side (unix socket, newline JSON) -----
+    async def local_client(self, reader, writer):
+        self.locals.add(writer)
+        try:
+            writer.write((json.dumps(self.snapshot()) + "\n").encode())
+            while line := await reader.readline():
+                try:
+                    m = json.loads(line)
+                except ValueError:
+                    continue
+                reply = await self.local(m)
+                reply["id"] = m.get("id")
+                writer.write((json.dumps(reply) + "\n").encode())
+                await writer.drain()
+        except (ConnectionError, asyncio.IncompleteReadError):
+            pass
+        finally:
+            self.locals.discard(writer)
+            writer.close()
+
+    async def local(self, m):
+        t = m.get("t")
+        if t == "clip_set":
+            await self.clipped(str(m.get("text", "")), "laptop")
+        if t in TO_PHONE:
+            return await self.ask({k: v for k, v in m.items() if k != "id"})
+        if t in ("notes", "note_save", "note_delete"):
+            return await self.notes_op(m, False)
+        if t == "lapart":
+            return {"ok": True, **self.server.laptop.media_art(m.get("id"))}
+        if t == "snapshot":
+            return self.snapshot()
+        if t == "awake":
+            if "on" in m:
+                ok = await self.awake.set(bool(m["on"]))
+                return {"ok": ok, "on": self.awake.on, "msg": "" if ok else "Couldn't hold the sleep lock"}
+            return {"ok": True, "on": self.awake.on}
+        if t == "send_file":
+            return await self.send_file(str(m.get("path", "")))
+        if t == "hotspot":
+            return await self.hotspot(bool(m.get("on")))
+        if t in ("stats", "volume", "brightness", "monitor", "screen", "top", "kill"):  # the window's own laptop panel, same code as the phone's
+            r = await self.server.dispatch(t, m, None)
+            if t == "stats":
+                r["wall_path"] = self.server.laptop.wallpaper_path()  # the window draws it on its desk card
+            return {"ok": True, **r}
+        return {"ok": False, "msg": f"unknown request {t!r}"}
+
+    async def hotspot(self, on, ask_phone=True):
+        """Going out: the phone puts up its hotspot (Android only lets the user flip it), this laptop joins it.
+        Coming back: drop it, and NetworkManager returns to the home Wi-Fi by itself."""
+        ssid = read_json(SETTINGS, {}).get("hotspot", "")
+        if not ssid:
+            return {"ok": False, "msg": "Pick the phone's hotspot in Orbit Link Settings first"}
+        if not on:
+            ok, out = await exe("nmcli", "connection", "down", "id", ssid)
+            return {"ok": True}
+        if ask_phone:  # from the laptop window; the phone's own card shows its prompt itself
+            r = await self.ask({"t": "hotspot"})
+            if not r.get("ok"):
+                return r
+        self.join_task = asyncio.create_task(self.join_hotspot(ssid))
+        return {"ok": True, "msg": "Tap the notification on the phone to turn its hotspot on"}
+
+    async def join_hotspot(self, ssid):
+        for _ in range(24):  # two minutes for the user to tap
+            await asyncio.sleep(5)
+            ok, out = await exe("nmcli", "-t", "-f", "SSID", "device", "wifi", "list", "--rescan", "yes", timeout=20)
+            if ok and wifi_seen(out, ssid):
+                ok, out = await exe("nmcli", "connection", "up", "id", ssid, timeout=40)
+                await self.broadcast({"t": "toast", "text": f"Joined {ssid}" if ok else f"Couldn't join {ssid}"})
+                await self.alert("Hotspot", f"Laptop joined {ssid}" if ok else f"Couldn't join {ssid}: {out[-120:]}")
+                return
+        await self.broadcast({"t": "toast", "text": f"Didn't see {ssid}; is the phone's hotspot on?"})
+
+    async def serve_local(self):
+        os.makedirs(RUN_DIR, mode=0o700, exist_ok=True)
+        os.chmod(RUN_DIR, 0o700)
+        if os.path.exists(SOCK):
+            os.remove(SOCK)
+        await asyncio.start_unix_server(self.local_client, path=SOCK, limit=1024 * 1024)
+        os.chmod(SOCK, 0o600)
+        if read_json(AWAKE, {}).get("on"):
+            await self.awake.set(True)  # survive a restart of the service
+
+
+# ---------------- server ----------------
+class Server:
+    def __init__(self, fingerprint):
+        self.fp = fingerprint
+        self.input = None
+        self.laptop = Laptop()
+        self.hub = Hub()
+        self.laptop.hub = self.hub
+        self.hub.server = self
+        self.monitor = Monitor()
+
+    def get_input(self):
+        if self.input is None:
+            self.input = Input()  # created on first use, so an idle daemon holds no device
+        return self.input
+
+    @staticmethod
+    def commands():
+        cmds = read_json(COMMANDS, None)
+        if cmds is None:
+            write_json(COMMANDS, DEFAULT_COMMANDS)
+            cmds = DEFAULT_COMMANDS
+        return cmds
+
+    def authorize(self, token):
+        devices = read_json(DEVICES, {})
+        h = token_hash(token) if isinstance(token, str) else ""
+        for known, info in devices.items():
+            if hmac.compare_digest(known, h):
+                info["last_seen"] = int(time.time())
+                write_json(DEVICES, devices)
+                return info
+        return None
+
+    def pair(self, code, name):
+        pairing = read_json(PAIRING, None)
+        if not code_ok(code, pairing, time.time()):
+            if pairing:
+                pairing["fails"] = pairing.get("fails", 0) + 1
+                write_json(PAIRING, pairing)
+            return None
+        os.remove(PAIRING)  # one use only
+        token = secrets.token_urlsafe(32)
+        devices = read_json(DEVICES, {})
+        devices[token_hash(token)] = {"name": str(name)[:60] or "Phone", "paired": int(time.time()),
+                                      "last_seen": int(time.time())}
+        write_json(DEVICES, devices)
+        return token
+
+    async def handler(self, ws):
+        device = None
+        stats_task = None
+        try:
+            async for raw in ws:
+                try:
+                    msg = json.loads(raw)
+                    t = msg.get("t")
+                except (ValueError, AttributeError):
+                    continue
+                if device is None:  # only hello/pair until authenticated
+                    if t == "hello":
+                        device = self.authorize(msg.get("token"))
+                        await ws.send(json.dumps({"t": "hello", "ok": bool(device), "host": socket.gethostname()}))
+                        if not device:
+                            return
+                        await self.hub.attach(ws, device.get("name", "Phone"))
+                    elif t == "pair":
+                        token = self.pair(msg.get("code"), msg.get("name", "Phone"))
+                        await ws.send(json.dumps({"t": "paired", "ok": bool(token), "token": token,
+                                                  "host": socket.gethostname()}))
+                        if not token:
+                            return
+                        device = {"name": msg.get("name", "Phone")}
+                    continue
+                if await self.hub.event(t, msg):
+                    continue
+                reply = await self.dispatch(t, msg, ws)
+                if t == "subscribe" and stats_task is None:
+                    stats_task = asyncio.create_task(self.push_stats(ws))
+                if reply is not None:
+                    if "id" in msg:
+                        reply["id"] = msg["id"]
+                    await ws.send(json.dumps(reply))
+        except websockets.ConnectionClosed:
+            pass
+        except Exception as e:  # noqa: BLE001 -- one bad client must not take the daemon down
+            print(f"client error: {e!r}", file=sys.stderr)
+        finally:
+            if stats_task:
+                stats_task.cancel()
+            await self.hub.detach(ws)
+
+    async def push_stats(self, ws):
+        while True:
+            await ws.send(json.dumps(await self.laptop.stats()))
+            await asyncio.sleep(2)
+
+    async def dispatch(self, t, m, ws):
+        inp = self.get_input if t in ("move", "scroll", "button", "key", "text") else None
+        if t == "move":
+            inp().move(m.get("dx", 0), m.get("dy", 0))
+        elif t == "scroll":
+            inp().scroll(m.get("dy", 0), m.get("dx", 0))
+        elif t == "button":
+            inp().button(m.get("b", "left"), m.get("a", "click"))
+        elif t == "key":
+            return {"t": "ack", "ok": inp().key(str(m.get("k", "")), m.get("mods", []))}
+        elif t == "text":
+            return {"t": "ack", "ok": await inp().text(str(m.get("s", ""))[:2000])}
+        elif t == "stats":
+            return await self.laptop.stats()
+        elif t == "screen":  # phone as a second screen; reply carries the stream's one-time password
+            do = m.get("do")
+            if do == "layout":
+                args = ["layout", str(m.get("side", "")), str(m.get("orient", "")), str(m.get("text", ""))]
+            elif do in ("terminal", "move", "status"):
+                args = [do]
+            else:
+                args = ["on", str(m.get("size", ""))[:20]] if m.get("on") else ["off"]
+            ok, out = await exe(sys.executable, "-I", SCREEN, *args, timeout=25)
+            try:
+                res = json.loads(out.splitlines()[-1])
+            except (ValueError, IndexError):
+                res = {"error": out}
+            return {"t": "screen", "ok": ok, **res}
+        elif t == "subscribe":
+            return None
+        elif t == "hotspot":  # the phone's Caffeine card: put the hotspot up, this laptop joins it
+            return {"t": "ack", **(await self.hub.hotspot(bool(m.get("on")), ask_phone=False))}
+        elif t == "insomnia":
+            ok = await self.hub.awake.set(bool(m.get("on")))
+            return {"t": "ack", "ok": ok, "msg": "" if ok else "Couldn't hold the sleep lock"}
+        elif t == "volume":
+            v = max(0, min(150, int(m.get("v", 0))))
+            ok, _ = await exe("wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", f"{v}%")
+            return {"t": "ack", "ok": ok}
+        elif t == "brightness":
+            v = max(1, min(100, int(m.get("v", 50))))
+            ok, _ = await exe("brightnessctl", "set", f"{v}%")
+            return {"t": "ack", "ok": ok}
+        elif t == "monitor":
+            name, on = str(m.get("name", "")), bool(m.get("on"))
+            if not monitor_change_ok(await self.laptop.monitors(), name, on):
+                return {"t": "ack", "ok": False, "msg": "Can't turn off the only screen"}
+            ok, out = await exe("wlr-randr", "--output", name, "--on" if on else "--off")
+            return {"t": "ack", "ok": ok, "msg": "" if ok else out}
+        elif t in ("notes", "note_save", "note_delete"):
+            return {"t": "notes", **await self.hub.notes_op(m, True)}
+        elif t == "lapart":
+            return {"t": "lapart", **self.laptop.media_art(m.get("id"))}
+        elif t == "media" and m.get("a") == "seek":
+            player = str(m.get("player", ""))
+            try:
+                ok = player.startswith("org.mpris.MediaPlayer2.") and self.laptop.media_seek(player, int(m.get("ms") or 0))
+            except Exception:  # noqa: BLE001
+                ok = False
+            return {"t": "ack", "ok": ok}
+        elif t == "media":
+            try:
+                ok = self.laptop.media_action(str(m.get("player", "")), str(m.get("a", "")))
+            except Exception:  # noqa: BLE001
+                ok = False
+            return {"t": "ack", "ok": ok}
+        elif t == "top":  # btop-like sample for the phone's Monitor tab
+            return self.monitor.sample()
+        elif t == "lapwall":  # the desktop wallpaper, sent only when the phone's copy is stale
+            wid, data = self.laptop.wallpaper()
+            if not data or m.get("have") == wid:
+                return {"t": "lapwall", "id": wid}
+            return {"t": "lapwall", "id": wid, "data": base64.b64encode(data).decode()}
+        elif t == "kill":
+            pid = int(m.get("pid") or 0)
+            if not kill_ok(pid):
+                return {"t": "ack", "ok": False, "msg": "Orbit Link only ends your own programs"}
+            try:
+                os.kill(pid, 9 if m.get("force") else 15)
+                return {"t": "ack", "ok": True}
+            except OSError as e:
+                return {"t": "ack", "ok": False, "msg": e.strerror}
+        elif t == "apps":
+            return {"t": "apps", "apps": self.laptop.apps()}
+        elif t == "icon":
+            return {"t": "icon", "icon": m.get("icon", ""), "png": self.laptop.icon_png(str(m.get("icon", "")))}
+        elif t == "launch":
+            app_id = str(m.get("app", ""))
+            if not any(a["id"] == app_id for a in self.laptop.apps()):  # only real, visible apps
+                return {"t": "ack", "ok": False}
+            ok, out = await exe("systemd-run", "--user", "--collect", "--quiet", "gtk-launch", app_id)
+            return {"t": "ack", "ok": ok, "msg": "" if ok else out}
+        elif t == "commands":
+            return {"t": "commands", "commands": self.commands()}
+        elif t in ("command_save", "command_delete"):  # the paired phone edits the laptop's list; the laptop is told
+            cmds = [c for c in self.commands() if c["id"] != (m.get("id") if t == "command_delete" else None)]
+            if t == "command_save":
+                new = clean_command(m.get("command"), {c["id"] for c in cmds})
+                if not new:
+                    return {"t": "ack", "ok": False, "msg": "That command isn't complete"}
+                i = next((i for i, c in enumerate(cmds) if c["id"] == new["id"]), None)
+                if i is None:
+                    cmds.append(new)
+                else:
+                    cmds[i] = new
+                await notify(f"Phone saved the command “{new['name']}”", new["cmd"][:200])
+            write_json(COMMANDS, cmds)
+            return {"t": "commands", "ok": True, "commands": cmds}
+        elif t == "run":
+            cmd = next((c for c in self.commands() if c["id"] == m.get("cmd")), None)
+            if not cmd:  # only commands from the laptop's own list ever run
+                return {"t": "ack", "ok": False}
+            term = os.environ.get("TERMINAL") or next((shutil.which(x) for x in TERMS if shutil.which(x)), "")
+            run = command_argv(cmd, term)
+            if isinstance(run, str):
+                ok, out = await sh(run, timeout=30)
+                return {"t": "ack", "ok": ok, "msg": out[-300:]}
+            if not run[0]:
+                return {"t": "ack", "ok": False, "msg": "No terminal app found on the laptop"}
+            ok, out = await exe("systemd-run", "--user", "--collect", "--quiet", *run)
+            return {"t": "ack", "ok": ok, "msg": "" if ok else out[-300:]}
+        elif t == "wallpaper":
+            try:
+                data = base64.b64decode(m.get("data", ""), validate=True)
+            except ValueError:
+                data = b""
+            if not data or len(data) > MAX_WALLPAPER or not image_kind(data):
+                return {"t": "ack", "ok": False}
+            tmp = WALLPAPER + ".tmp"
+            with open(tmp, "wb") as f:
+                f.write(data)
+            os.replace(tmp, WALLPAPER)
+            return {"t": "ack", "ok": True}
+        elif t == "ping":
+            return {"t": "pong"}
+        return None
+
+
+class Discovery(asyncio.DatagramProtocol):
+    """Answers 'ORBIT?' broadcasts so the phone finds the laptop after its IP changes."""
+
+    def __init__(self, fp):
+        self.reply = json.dumps({"orbit": 1, "port": PORT, "fp": fp, "host": socket.gethostname()}).encode()
+
+    def connection_made(self, transport):
+        self.transport = transport
+
+    def datagram_received(self, data, addr):
+        if data.strip() == b"ORBIT?":
+            self.transport.sendto(self.reply, addr)
+
+
+async def main():
+    cert, key, fp = ensure_cert()
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    ctx.load_cert_chain(cert, key)
+    server = Server(fp)
+    server.commands()
+    loop = asyncio.get_running_loop()
+    await loop.create_datagram_endpoint(lambda: Discovery(fp), local_addr=("0.0.0.0", DISCOVERY_PORT))
+    await server.hub.serve_local()
+    async with websockets.serve(server.handler, "0.0.0.0", PORT, ssl=ctx, max_size=MAX_WALLPAPER * 2,
+                                ping_interval=20, ping_timeout=20):
+        print(f"orbitd on {lan_ip()}:{PORT} fp={fp[:16]}…", flush=True)
+        await asyncio.Future()
+
+
+try:
+    import websockets
+except ImportError:  # only the daemon needs it; --selftest/--info work without
+    websockets = None
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["--selftest"]:
+        selftest()
+    elif sys.argv[1:] == ["--info"]:  # used by the Orbit window to build the pairing QR
+        _, _, fp = ensure_cert()
+        print(json.dumps({"host": lan_ip(), "port": PORT, "fp": fp, "name": socket.gethostname()}))
+    else:
+        asyncio.run(main())

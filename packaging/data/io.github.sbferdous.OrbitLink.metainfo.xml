@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.sbferdous.OrbitLink</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <name>Orbit Link</name>
+  <summary>Your Android phone and this computer, as one</summary>
+  <developer id="io.github.sbferdous">
+    <name>sbferdous</name>
+  </developer>
+  <description>
+    <p>Orbit Link connects your Android phone to your computer over your own Wi-Fi. Nothing goes through the internet.</p>
+    <ul>
+      <li>See the phone's notifications as they arrive, and reply to them</li>
+      <li>Read and send text messages, see your calls and call back</li>
+      <li>Browse the phone's photos and albums, and drag them into any app</li>
+      <li>Share the clipboard, keep notes in sync, send files both ways</li>
+      <li>Open phone apps in their own windows, or mirror the whole screen</li>
+      <li>Use the phone as a webcam, or as a second screen on Sway, Hyprland and Mango</li>
+      <li>From the phone: a touchpad and keyboard, media and volume, your apps and your own command buttons</li>
+      <li>Caffeine Mode keeps the computer awake with the lid closed</li>
+    </ul>
+    <p>A setup guide checks this computer, installs what is missing, and walks you through pairing the phone app.</p>
+  </description>
+  <launchable type="desktop-id">io.github.sbferdous.OrbitLink.desktop</launchable>
+  <url type="homepage">https://github.com/sbferdous/orbit-link</url>
+  <url type="bugtracker">https://github.com/sbferdous/orbit-link/issues</url>
+  <provides>
+    <binary>orbit-link</binary>
+  </provides>
+  <requires>
+    <display_length compare="ge">768</display_length>
+  </requires>
+  <supports>
+    <control>pointing</control>
+    <control>keyboard</control>
+  </supports>
+  <content_rating type="oars-1.1"/>
+  <branding>
+    <color type="primary" scheme_preference="light">#ECEBE7</color>
+    <color type="primary" scheme_preference="dark">#1C1D20</color>
+  </branding>
+  <releases>
+    <release version="0.1.0" date="2026-12-08">
+      <description>
+        <p>First public preview.</p>
+      </description>
+    </release>
+  </releases>
+</component>

@@ -1,0 +1,88 @@
+Name:           orbit-link
+Version:        0.1.0
+Release:        1%{?dist}
+Summary:        Your Android phone and this computer, as one
+License:        GPL-3.0-or-later AND MIT AND OFL-1.1
+URL:            https://github.com/sbferdous/orbit-link
+Source0:        %{url}/archive/v%{version}/%{name}-%{version}.tar.gz
+BuildArch:      noarch
+
+BuildRequires:  make
+BuildRequires:  python3
+BuildRequires:  desktop-file-utils
+BuildRequires:  appstream
+BuildRequires:  systemd-rpm-macros
+
+Requires:       python3
+Requires:       python3-gobject
+Requires:       gtk4
+Requires:       libadwaita >= 1.5
+Requires:       python3-evdev
+Requires:       python3-websockets
+Requires:       python3-qrcode
+Requires:       python3-pillow
+Requires:       android-tools
+Requires:       polkit
+# features that work without them, with the setup guide offering to add them
+Recommends:     gstreamer1-plugin-gtk4
+Recommends:     gstreamer1-plugins-good
+Recommends:     gstreamer1-plugin-openh264
+Recommends:     NetworkManager
+Recommends:     wireplumber
+Recommends:     brightnessctl
+Recommends:     libnotify
+Recommends:     xdg-user-dirs
+Suggests:       wayvnc
+Suggests:       wlr-randr
+
+%description
+Orbit Link connects an Android phone to this computer over your own Wi-Fi:
+notifications with replies, text messages and calls, photos and albums,
+clipboard, synced notes and files, phone apps in their own windows, the phone
+as a webcam or second screen, and the phone as a touchpad, keyboard and remote.
+A setup guide checks the computer and walks you through pairing the phone app.
+
+%prep
+%autosetup -n %{name}-%{version}
+
+%build
+# pure Python and data files: nothing to build
+
+%install
+%make_install PREFIX=%{_prefix} UNITDIR=%{_userunitdir} SYSLIB=%{_prefix}/lib
+# the license goes through %%license instead
+rm -rf %{buildroot}%{_datadir}/licenses/%{name}
+
+%check
+make check
+desktop-file-validate %{buildroot}%{_datadir}/applications/io.github.sbferdous.OrbitLink.desktop
+appstreamcli validate --no-net %{buildroot}%{_metainfodir}/io.github.sbferdous.OrbitLink.metainfo.xml
+
+%post
+%systemd_user_post orbit-link.service
+# on for everyone at their next login (the window also starts it right away)
+systemctl --global enable orbit-link.service >/dev/null 2>&1 || :
+modprobe uinput >/dev/null 2>&1 || :
+udevadm control --reload >/dev/null 2>&1 || :
+udevadm trigger --name-match=uinput >/dev/null 2>&1 || :
+firewall-cmd --reload >/dev/null 2>&1 || :
+
+%preun
+%systemd_user_preun orbit-link.service
+if [ "$1" -eq 0 ]; then systemctl --global disable orbit-link.service >/dev/null 2>&1 || :; fi
+
+%files
+%license LICENSE THIRD-PARTY.md
+%{_bindir}/orbit-link
+%{_datadir}/orbit-link/
+%{_datadir}/applications/io.github.sbferdous.OrbitLink.desktop
+%{_metainfodir}/io.github.sbferdous.OrbitLink.metainfo.xml
+%{_datadir}/icons/hicolor/scalable/apps/io.github.sbferdous.OrbitLink.svg
+%{_userunitdir}/orbit-link.service
+%{_prefix}/lib/udev/rules.d/60-orbit-link-uinput.rules
+%{_prefix}/lib/modules-load.d/orbit-link.conf
+%{_prefix}/lib/firewalld/services/orbit-link.xml
+
+%changelog
+* Tue Dec 08 2026 sbferdous - 0.1.0-1
+- First public preview

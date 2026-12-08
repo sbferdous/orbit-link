@@ -1,0 +1,144 @@
+# Push a tag like v0.1.0 (matching VERSION in the Makefile) and this:
+#   1. tests, 2. builds the Linux packages (packaging/build-all.sh) and the signed Android APK,
+#   3. makes the GitHub release with everything attached plus install.sh,
+#   4. publishes to COPR, the AUR and the PPA (each only if its secret is set; see packaging/PUBLISHING.md).
+name: release
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Version matches the tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: test "v$(sed -n 's/^VERSION *= *//p' Makefile)" = "${GITHUB_REF_NAME}"
+      - run: sudo apt-get update -q && sudo apt-get install -y -q python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 python3-evdev python3-websockets python3-qrcode python3-pil
+      - run: make check
+      - run: python3 -I desktop/orbit.py --selftest
+      - run: sh -n install.sh
+
+  linux:
+    needs: test
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: packaging/build-all.sh dist
+      - uses: actions/upload-artifact@v4
+        with: { name: linux, path: dist/ }
+
+  android:
+    needs: test
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: "17" }
+      - name: Release key
+        env: { KEYSTORE_B64: "${{ secrets.ANDROID_KEYSTORE_B64 }}" }
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
+            echo "ORBIT_KEYSTORE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+          else
+            echo "::warning::No ANDROID_KEYSTORE_B64 secret: the APK is signed with a throwaway debug key"
+          fi
+      - name: Build
+        working-directory: android
+        env:
+          ORBIT_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ORBIT_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ORBIT_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: ./gradlew assembleRelease --no-daemon -q
+      - run: |
+          V=$(sed -n 's/^VERSION *= *//p' Makefile)
+          mkdir -p apk && cp android/app/build/outputs/apk/release/app-release.apk "apk/orbit-link-$V.apk"
+      - uses: actions/upload-artifact@v4
+        with: { name: android, path: apk/ }
+
+  release:
+    needs: [linux, android]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { path: out, merge-multiple: true }
+      - run: cp install.sh out/ && (cd out && sha256sum * > SHA256SUMS)
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: out/*
+          generate_release_notes: true
+
+  copr:
+    needs: release
+    runs-on: ubuntu-24.04
+    container: registry.fedoraproject.org/fedora:43
+    steps:
+      - name: Build in COPR
+        env: { COPR_CONFIG: "${{ secrets.COPR_CONFIG }}" }
+        run: |
+          [ -n "$COPR_CONFIG" ] || { echo "::notice::COPR_CONFIG not set; skipping COPR"; exit 0; }
+          dnf install -y -q copr-cli >/dev/null
+          printf '%s\n' "$COPR_CONFIG" > /tmp/copr
+          V=${GITHUB_REF_NAME#v}
+          curl -fsSLO "https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}/orbit-link-$V-1.fc43.src.rpm"
+          copr-cli --config /tmp/copr build --nowait sbferdous/orbit-link "orbit-link-$V-1.fc43.src.rpm"
+
+  aur:
+    needs: release
+    runs-on: ubuntu-24.04
+    container: docker.io/library/archlinux:latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Update the AUR package
+        env: { AUR_SSH_KEY: "${{ secrets.AUR_SSH_KEY }}" }
+        run: |
+          [ -n "$AUR_SSH_KEY" ] || { echo "::notice::AUR_SSH_KEY not set; skipping the AUR"; exit 0; }
+          pacman -Syu --noconfirm -q base-devel git openssh >/dev/null
+          V=${GITHUB_REF_NAME#v}
+          SUM=$(curl -fsSL "https://github.com/${GITHUB_REPOSITORY}/archive/v$V.tar.gz" | sha256sum | cut -d' ' -f1)
+          mkdir -p ~/.ssh && printf '%s\n' "$AUR_SSH_KEY" > ~/.ssh/aur && chmod 600 ~/.ssh/aur
+          ssh-keyscan aur.archlinux.org >> ~/.ssh/known_hosts 2>/dev/null
+          export GIT_SSH_COMMAND="ssh -i ~/.ssh/aur"
+          git clone ssh://aur@aur.archlinux.org/orbit-link.git /tmp/aur
+          cp packaging/arch/PKGBUILD packaging/arch/orbit-link.install /tmp/aur/
+          cd /tmp/aur
+          sed -i "s/^pkgver=.*/pkgver=$V/; s/^pkgrel=.*/pkgrel=1/; s/^sha256sums=.*/sha256sums=('$SUM')/" PKGBUILD
+          useradd -m b && chown -R b /tmp/aur && su b -c 'makepkg --printsrcinfo > .SRCINFO'
+          git -c safe.directory=/tmp/aur add PKGBUILD orbit-link.install .SRCINFO
+          git -c safe.directory=/tmp/aur -c user.name="orbit-link release" -c user.email="sbferdous@users.noreply.github.com" \
+            commit -m "Update to $V" && git -c safe.directory=/tmp/aur push origin HEAD:master
+
+  ppa:
+    needs: release
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Upload source packages to the PPA
+        env:
+          PPA_GPG_KEY: ${{ secrets.PPA_GPG_KEY }}
+          PPA_SERIES: ${{ vars.PPA_SERIES || 'noble' }}
+        run: |
+          [ -n "$PPA_GPG_KEY" ] || { echo "::notice::PPA_GPG_KEY not set; skipping the PPA"; exit 0; }
+          sudo apt-get update -q && sudo apt-get install -y -q devscripts debhelper dput-ng python3-websockets
+          echo "$PPA_GPG_KEY" | gpg --batch --import
+          KEY=$(gpg --list-secret-keys --with-colons | awk -F: '/^sec/ {print $5; exit}')
+          V=${GITHUB_REF_NAME#v}
+          curl -fsSL -o "../orbit-link_$V.orig.tar.gz" "https://github.com/${GITHUB_REPOSITORY}/archive/v$V.tar.gz"
+          for S in $PPA_SERIES; do
+            rm -rf "/tmp/s" && mkdir /tmp/s && tar -xzf "../orbit-link_$V.orig.tar.gz" -C /tmp/s
+            cp "../orbit-link_$V.orig.tar.gz" /tmp/s/  # debuild looks for it next to the source folder
+            cd "/tmp/s/orbit-link-$V" && cp -r "$GITHUB_WORKSPACE/packaging/debian" debian
+            DEBFULLNAME="sbferdous" DEBEMAIL="sbferdous@users.noreply.github.com" \
+              dch -b -v "$V-1~${S}1" -D "$S" "Release $V for $S."
+            debuild -S -sa -k"$KEY" -d
+            dput "ppa:sbferdous/orbit-link" "/tmp/s/orbit-link_$V-1~${S}1_source.changes"
+            cd "$GITHUB_WORKSPACE"
+          done

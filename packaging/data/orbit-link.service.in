@@ -1,0 +1,15 @@
+[Unit]
+Description=Orbit Link: keeps the phone connected to this computer
+After=graphical-session.target
+
+[Service]
+ExecStart=@BINDIR@/orbit-link --daemon
+Restart=on-failure
+RestartSec=3
+# Apps launched from the phone run in their own scopes; don't kill anything else on stop.
+KillMode=mixed
+Nice=5
+MemoryMax=200M
+
+[Install]
+WantedBy=default.target

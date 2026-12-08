@@ -1,0 +1,21 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: orbit-link
+Source: https://github.com/sbferdous/orbit-link
+
+Files: *
+Copyright: 2026 sbferdous
+License: GPL-3.0-or-later
+ On Debian systems, the full text of the GNU General Public License version 3
+ can be found in /usr/share/common-licenses/GPL-3.
+
+Files: assets/icons/*
+Copyright: Phosphor Icons
+License: MIT
+ Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
+ documentation files, to deal in the Software without restriction, subject to the conditions in
+ assets/icons/LICENSE-phosphor.
+
+Files: assets/fonts/*
+Copyright: The Manrope Project Authors; The JetBrains Mono Project Authors
+License: OFL-1.1
+ See assets/fonts/OFL-manrope.txt and assets/fonts/OFL-jetbrainsmono.txt.

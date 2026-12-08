@@ -1,0 +1,526 @@
+package local.orbit
+
+import android.Manifest
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.RemoteInput
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.ComponentName
+import android.content.ContentValues
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.media.AudioAttributes
+import android.media.AudioManager
+import android.media.MediaMetadata
+import android.media.RingtoneManager
+import android.media.session.MediaController
+import android.media.session.MediaSessionManager
+import android.media.session.PlaybackState
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.net.Uri
+import android.os.BatteryManager
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.provider.ContactsContract
+import android.provider.MediaStore
+import android.provider.OpenableColumns
+import android.provider.Telephony
+import android.service.notification.StatusBarNotification
+import android.telephony.SmsManager
+import android.telephony.TelephonyManager
+import android.util.Base64
+import androidx.core.content.ContextCompat
+import org.json.JSONArray
+import org.json.JSONObject
+import kotlinx.coroutines.launch
+import java.io.ByteArrayOutputStream
+import java.io.OutputStream
+import java.util.concurrent.ConcurrentHashMap
+
+/** Everything the laptop learns from or asks of the phone: what KDE Connect used to do. */
+object PhoneSide {
+    const val CH_LINK = "link"
+    const val CH_ALERT = "alerts"
+    const val CH_RING = "ring"
+    private lateinit var app: Context
+    private val main = Handler(Looper.getMainLooper())
+
+    fun init(ctx: Context) {
+        if (::app.isInitialized) return
+        app = ctx.applicationContext
+        PhoneControls.init(app)
+        val nm = app.getSystemService(NotificationManager::class.java)
+        nm.createNotificationChannel(NotificationChannel(CH_LINK, "Connection", NotificationManager.IMPORTANCE_MIN))
+        nm.createNotificationChannel(NotificationChannel(CH_ALERT, "From the laptop", NotificationManager.IMPORTANCE_DEFAULT))
+        nm.createNotificationChannel(NotificationChannel(CH_RING, "Find my phone", NotificationManager.IMPORTANCE_HIGH))
+    }
+
+    fun granted(p: String) = ContextCompat.checkSelfPermission(app, p) == PackageManager.PERMISSION_GRANTED
+
+    fun onConnected() {
+        lastPhone = ""
+        sentArt = ""
+        sentIcons.clear()
+        pushPhone()
+        pushAllNotifs()
+        pushMedia()
+    }
+
+    // ---------------- battery and network ----------------
+    private var lastPhone = ""
+
+    fun pushPhone() {
+        if (!::app.isInitialized) return
+        val b = app.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        val level = b?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+        val scale = b?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100
+        val status = b?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
+        val tm = app.getSystemService(TelephonyManager::class.java)
+        val net = if (granted(Manifest.permission.READ_PHONE_STATE)) runCatching { netName(tm.dataNetworkType) }
+            .getOrDefault("") else ""
+        val signal = runCatching { tm.signalStrength?.level ?: -1 }.getOrDefault(-1)
+        val cm = app.getSystemService(ConnectivityManager::class.java)
+        val wifi = cm.getNetworkCapabilities(cm.activeNetwork)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+        val m = JSONObject().put("t", "phone").put("battery", if (level >= 0) level * 100 / scale else -1)
+            .put("charging", status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL)
+            .put("net", net).put("signal", signal).put("wifi", if (wifi) "Wi-Fi" else "")
+        val s = m.toString()
+        if (s != lastPhone && OrbitLink.online) { lastPhone = s; OrbitLink.send(m) }
+    }
+
+    private fun netName(t: Int) = when (t) {
+        TelephonyManager.NETWORK_TYPE_NR -> "5G"
+        TelephonyManager.NETWORK_TYPE_LTE -> "LTE"
+        TelephonyManager.NETWORK_TYPE_HSPAP, TelephonyManager.NETWORK_TYPE_HSPA, TelephonyManager.NETWORK_TYPE_HSDPA,
+        TelephonyManager.NETWORK_TYPE_HSUPA, TelephonyManager.NETWORK_TYPE_UMTS -> "3G"
+        TelephonyManager.NETWORK_TYPE_EDGE, TelephonyManager.NETWORK_TYPE_GPRS -> "2G"
+        TelephonyManager.NETWORK_TYPE_UNKNOWN -> ""
+        else -> "Mobile"
+    }
+
+    // ---------------- notifications ----------------
+    @Volatile var listener: NotifListener? = null
+    private val active = ConcurrentHashMap<String, StatusBarNotification>()
+    private val sentIcons = HashSet<String>()
+
+    fun listenerEnabled() = ::app.isInitialized &&
+        androidx.core.app.NotificationManagerCompat.getEnabledListenerPackages(app).contains(app.packageName)
+
+    /** Worth showing on the laptop: not ours, not a group summary, not a silent ongoing one (music, downloads). */
+    private fun worth(sbn: StatusBarNotification): Boolean {
+        val n = sbn.notification
+        if (sbn.packageName == app.packageName) return false
+        if (n.flags and Notification.FLAG_GROUP_SUMMARY != 0) return false
+        if (sbn.isOngoing) return false
+        val e = n.extras
+        return !e.getCharSequence(Notification.EXTRA_TITLE).isNullOrBlank() || !e.getCharSequence(Notification.EXTRA_TEXT).isNullOrBlank()
+    }
+
+    private fun describe(sbn: StatusBarNotification): JSONObject {
+        val n = sbn.notification
+        val e = n.extras
+        val pm = app.packageManager
+        val label = runCatching { pm.getApplicationLabel(pm.getApplicationInfo(sbn.packageName, 0)).toString() }
+            .getOrDefault(sbn.packageName)
+        val text = (e.getCharSequence(Notification.EXTRA_BIG_TEXT) ?: e.getCharSequence(Notification.EXTRA_TEXT))?.toString() ?: ""
+        val actions = n.actions.orEmpty()
+        return JSONObject().put("key", sbn.key).put("pkg", sbn.packageName).put("app", label)
+            .put("title", e.getCharSequence(Notification.EXTRA_TITLE)?.toString() ?: "")
+            .put("text", text).put("time", sbn.postTime)
+            .put("reply", actions.any { a -> a.remoteInputs?.isNotEmpty() == true })
+            .put("actions", JSONArray(actions.filter { it.remoteInputs.isNullOrEmpty() }.map { it.title.toString() }.take(3)))
+            .put("clearable", sbn.isClearable)
+    }
+
+    private fun sendIcon(pkg: String, size: Int = 64, again: Boolean = false) {
+        if (!sentIcons.add(pkg) && !again) return
+        val d = runCatching { app.packageManager.getApplicationIcon(pkg) }.getOrNull() ?: return
+        val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        d.setBounds(0, 0, size, size)
+        d.draw(Canvas(bmp))
+        val out = ByteArrayOutputStream()
+        bmp.compress(Bitmap.CompressFormat.PNG, 100, out)
+        OrbitLink.send(JSONObject().put("t", "appicon").put("pkg", pkg).put("png", Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)))
+    }
+
+    fun posted(sbn: StatusBarNotification) {
+        if (!worth(sbn)) return
+        active[sbn.key] = sbn
+        if (!OrbitLink.online) return
+        sendIcon(sbn.packageName)
+        OrbitLink.send(describe(sbn).put("t", "notif"))
+    }
+
+    fun removed(sbn: StatusBarNotification) {
+        if (active.remove(sbn.key) != null && OrbitLink.online) {
+            OrbitLink.send(JSONObject().put("t", "notif_gone").put("key", sbn.key))
+        }
+    }
+
+    fun pushAllNotifs() {
+        val l = listener ?: return
+        active.clear()
+        val items = JSONArray()
+        runCatching { l.activeNotifications }.getOrNull().orEmpty().filter(::worth).sortedBy { it.postTime }.forEach {
+            active[it.key] = it
+            sendIcon(it.packageName)
+            items.put(describe(it))
+        }
+        OrbitLink.send(JSONObject().put("t", "notifs").put("items", items))
+    }
+
+    private fun reply(key: String, text: String): Boolean {
+        val sbn = active[key] ?: return false
+        val action = sbn.notification.actions?.firstOrNull { !it.remoteInputs.isNullOrEmpty() } ?: return false
+        val intent = Intent()
+        val results = Bundle()
+        action.remoteInputs.forEach { results.putCharSequence(it.resultKey, text) }
+        RemoteInput.addResultsToIntent(action.remoteInputs, intent, results)
+        return runCatching { action.actionIntent.send(app, 0, intent) }.isSuccess
+    }
+
+    private fun runAction(key: String, index: Int): Boolean {
+        val sbn = active[key] ?: return false
+        val a = sbn.notification.actions?.filter { it.remoteInputs.isNullOrEmpty() }?.getOrNull(index) ?: return false
+        return runCatching { a.actionIntent.send() }.isSuccess
+    }
+
+    // ---------------- media ----------------
+    private var controller: MediaController? = null
+    private val mediaCallback = object : MediaController.Callback() {
+        override fun onPlaybackStateChanged(state: PlaybackState?) = pushMedia()
+        override fun onMetadataChanged(metadata: MediaMetadata?) = pushMedia()
+    }
+
+    fun watchMedia() {
+        val msm = app.getSystemService(MediaSessionManager::class.java)
+        val comp = ComponentName(app, NotifListener::class.java)
+        runCatching {
+            msm.addOnActiveSessionsChangedListener({ list -> pickController(list) }, comp, main)
+            pickController(msm.getActiveSessions(comp))
+        }
+    }
+
+    private fun pickController(list: List<MediaController>?) {
+        val c = list?.firstOrNull { it.playbackState?.state == PlaybackState.STATE_PLAYING } ?: list?.firstOrNull()
+        if (c?.sessionToken == controller?.sessionToken) return
+        controller?.unregisterCallback(mediaCallback)
+        controller = c
+        c?.registerCallback(mediaCallback, main)
+        pushMedia()
+    }
+
+    private var sentArt = ""
+
+    fun pushMedia() {
+        if (!OrbitLink.online) return
+        val c = controller
+        val md = c?.metadata
+        if (c == null || md == null) {
+            OrbitLink.send(JSONObject().put("t", "media").put("none", true)); return
+        }
+        val pm = app.packageManager
+        val label = runCatching { pm.getApplicationLabel(pm.getApplicationInfo(c.packageName, 0)).toString() }.getOrDefault("")
+        val ps = c.playbackState
+        val playing = ps?.state == PlaybackState.STATE_PLAYING
+        // position now, not at the player's last update; the laptop counts on from here
+        val pos = ps?.let {
+            it.position + if (playing) ((android.os.SystemClock.elapsedRealtime() - it.lastPositionUpdateTime) * it.playbackSpeed).toLong() else 0
+        } ?: 0
+        val m = JSONObject().put("t", "media")
+            .put("title", md.getString(MediaMetadata.METADATA_KEY_TITLE) ?: "")
+            .put("artist", md.getString(MediaMetadata.METADATA_KEY_ARTIST) ?: md.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST) ?: "")
+            .put("playing", playing).put("pos", pos).put("dur", md.getLong(MediaMetadata.METADATA_KEY_DURATION))
+            .put("app", label).put("vol", PhoneControls.mediaVolume())
+            .put("seek", (ps?.actions ?: 0L) and PlaybackState.ACTION_SEEK_TO != 0L)
+        val art = md.getBitmap(MediaMetadata.METADATA_KEY_ART) ?: md.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
+        if (art != null) {
+            val k = minOf(1f, 320f / maxOf(art.width, art.height))
+            val small = Bitmap.createScaledBitmap(art, maxOf(1, (art.width * k).toInt()), maxOf(1, (art.height * k).toInt()), true)
+            val out = ByteArrayOutputStream()
+            small.compress(Bitmap.CompressFormat.JPEG, 85, out)
+            val bytes = out.toByteArray()
+            val id = java.security.MessageDigest.getInstance("SHA-1").digest(bytes).take(8).joinToString("") { "%02x".format(it) }
+            m.put("art_id", id)
+            if (id != sentArt) { m.put("art", Base64.encodeToString(bytes, Base64.NO_WRAP)); sentArt = id }
+        }
+        OrbitLink.send(m)
+    }
+
+    private fun seek(ms: Long): Boolean {
+        val t = controller?.transportControls ?: return false
+        t.seekTo(ms.coerceAtLeast(0))
+        return true
+    }
+
+    private fun media(a: String): Boolean {
+        val t = controller?.transportControls ?: return false
+        when (a) {
+            "PlayPause" -> if (controller?.playbackState?.state == PlaybackState.STATE_PLAYING) t.pause() else t.play()
+            "Next" -> t.skipToNext()
+            "Previous" -> t.skipToPrevious()
+            else -> return false
+        }
+        return true
+    }
+
+    // ---------------- SMS ----------------
+    private val names = HashMap<String, String>()
+
+    private fun contactName(address: String): String {
+        if (address.isBlank() || !granted(Manifest.permission.READ_CONTACTS)) return ""
+        return names.getOrPut(address) {
+            runCatching {
+                app.contentResolver.query(
+                    Uri.withAppendedPath(ContactsContract.PhoneLookup.CONTENT_FILTER_URI, Uri.encode(address)),
+                    arrayOf(ContactsContract.PhoneLookup.DISPLAY_NAME), null, null, null,
+                )?.use { if (it.moveToFirst()) it.getString(0) else "" } ?: ""
+            }.getOrDefault("")
+        }
+    }
+
+    private fun threads(): JSONObject {
+        if (!granted(Manifest.permission.READ_SMS)) return JSONObject().put("ok", false).put("msg", "Allow SMS in Orbit Link on the phone")
+        val seen = LinkedHashMap<Long, JSONObject>()
+        app.contentResolver.query(
+            Telephony.Sms.CONTENT_URI, arrayOf("thread_id", "address", "body", "date", "read", "type"),
+            null, null, "date DESC",
+        )?.use { c ->
+            var rows = 0
+            while (c.moveToNext() && rows++ < 5000 && seen.size < 80) {
+                val tid = c.getLong(0)
+                val t = seen[tid]
+                if (t == null) {
+                    val addr = c.getString(1) ?: ""
+                    seen[tid] = JSONObject().put("thread", tid).put("address", addr).put("name", contactName(addr))
+                        .put("snippet", c.getString(2) ?: "").put("date", c.getLong(3)).put("out", c.getInt(5) == 2)
+                        .put("unread", if (c.getInt(4) == 0) 1 else 0)
+                } else if (c.getInt(4) == 0) t.put("unread", t.optInt("unread") + 1)
+            }
+        }
+        return JSONObject().put("ok", true).put("threads", JSONArray(seen.values))
+    }
+
+    private fun thread(id: Long): JSONObject {
+        if (!granted(Manifest.permission.READ_SMS)) return JSONObject().put("ok", false).put("msg", "Allow SMS in Orbit Link on the phone")
+        val msgs = ArrayList<JSONObject>()
+        app.contentResolver.query(
+            Telephony.Sms.CONTENT_URI, arrayOf("address", "body", "date", "type"), "thread_id = ?", arrayOf(id.toString()),
+            "date DESC LIMIT 200",
+        )?.use { c ->
+            while (c.moveToNext()) msgs += JSONObject().put("address", c.getString(0) ?: "").put("body", c.getString(1) ?: "")
+                .put("date", c.getLong(2)).put("out", c.getInt(3) == 2)
+        }
+        return JSONObject().put("ok", true).put("thread", id).put("messages", JSONArray(msgs.reversed()))
+    }
+
+    private fun sendSms(address: String, text: String): JSONObject {
+        if (!granted(Manifest.permission.SEND_SMS)) return JSONObject().put("ok", false).put("msg", "Allow SMS in Orbit Link on the phone")
+        if (address.isBlank() || text.isBlank()) return JSONObject().put("ok", false).put("msg", "Empty message")
+        val sms = app.getSystemService(SmsManager::class.java)
+        val parts = sms.divideMessage(text)
+        sms.sendMultipartTextMessage(address, null, parts, null, null)
+        return JSONObject().put("ok", true)
+    }
+
+    // ---------------- find my phone ----------------
+    private var ringtone: android.media.Ringtone? = null
+    private var savedVolume = -1
+
+    private fun ring() {
+        stopRing()
+        val am = app.getSystemService(AudioManager::class.java)
+        savedVolume = am.getStreamVolume(AudioManager.STREAM_ALARM)
+        am.setStreamVolume(AudioManager.STREAM_ALARM, am.getStreamMaxVolume(AudioManager.STREAM_ALARM), 0)
+        val uri = RingtoneManager.getActualDefaultRingtoneUri(app, RingtoneManager.TYPE_RINGTONE)
+            ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+        ringtone = RingtoneManager.getRingtone(app, uri)?.apply {
+            audioAttributes = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM).build()
+            isLooping = true
+            play()
+        }
+        val stop = PendingIntent.getService(app, 1, Intent(app, LinkService::class.java).setAction(LinkService.STOP_RING),
+            PendingIntent.FLAG_IMMUTABLE)
+        notify(7, Notification.Builder(app, CH_RING).setSmallIcon(R.drawable.ic_stat_orbit)
+            .setContentTitle("Your laptop is looking for this phone").setContentText("Tap to stop ringing")
+            .setContentIntent(stop).setDeleteIntent(stop).setOngoing(true).build())
+        main.postDelayed({ stopRing() }, 45_000)
+    }
+
+    fun stopRing() {
+        ringtone?.stop()
+        ringtone = null
+        if (savedVolume >= 0) {
+            app.getSystemService(AudioManager::class.java).setStreamVolume(AudioManager.STREAM_ALARM, savedVolume, 0)
+            savedVolume = -1
+        }
+        app.getSystemService(NotificationManager::class.java).cancel(7)
+    }
+
+    // ---------------- clipboard ----------------
+    private var lastClip = ""
+
+    /** Android only lets the app on screen read the clipboard, so this runs when Orbit gains focus. */
+    fun offerClipboard() {
+        if (!OrbitLink.online) return
+        val text = runCatching {
+            app.getSystemService(ClipboardManager::class.java).primaryClip?.getItemAt(0)?.coerceToText(app)?.toString()
+        }.getOrNull() ?: return
+        if (text.isBlank() || text == lastClip) return
+        lastClip = text
+        OrbitLink.send(JSONObject().put("t", "clip").put("text", text.take(100_000)))
+    }
+
+    private fun setClip(text: String) {
+        lastClip = text
+        main.post { app.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("From laptop", text)) }
+    }
+
+    // ---------------- files ----------------
+    private class Incoming(val uri: Uri, val out: OutputStream, val name: String, val size: Long, var got: Long = 0)
+
+    private val incoming = HashMap<String, Incoming>()
+
+    fun fileEvent(m: JSONObject) {
+        val fid = m.optString("fid")
+        when (m.optString("t")) {
+            "file_begin" -> {
+                val name = m.optString("name").substringAfterLast('/').trimStart('.').take(180).ifEmpty { "file" }
+                if (name.endsWith(".apk")) dropOldCopies(name)
+                val values = ContentValues().apply {
+                    put(MediaStore.Downloads.DISPLAY_NAME, name)
+                    put(MediaStore.Downloads.RELATIVE_PATH, "Download/Orbit")
+                    put(MediaStore.Downloads.IS_PENDING, 1)
+                }
+                val uri = app.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return
+                val out = app.contentResolver.openOutputStream(uri) ?: return
+                incoming[fid] = Incoming(uri, out, name, m.optLong("size"))
+            }
+            "file_chunk" -> incoming[fid]?.let { f ->
+                val data = Base64.decode(m.optString("data"), Base64.DEFAULT)
+                f.got += data.size
+                if (f.got > f.size) { drop(fid); return }
+                f.out.write(data)
+            }
+            "file_end" -> incoming.remove(fid)?.let { f ->
+                f.out.close()
+                app.contentResolver.update(f.uri, ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }, null, null)
+                val open = PendingIntent.getActivity(app, f.uri.hashCode(),
+                    Intent(Intent.ACTION_VIEW, f.uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), PendingIntent.FLAG_IMMUTABLE)
+                notify(f.uri.hashCode(), Notification.Builder(app, CH_ALERT).setSmallIcon(R.drawable.ic_stat_orbit)
+                    .setContentTitle("Received from laptop").setContentText(f.name).setContentIntent(open).setAutoCancel(true).build())
+            }
+        }
+    }
+
+    private fun drop(fid: String) = incoming.remove(fid)?.let { f ->
+        runCatching { f.out.close() }
+        app.contentResolver.delete(f.uri, null, null)
+    }
+
+    fun dropAllIncoming() = incoming.keys.toList().forEach(::drop)
+
+    /** Phone -> laptop, chunked so a large video never sits in memory. */
+    suspend fun sendFile(uri: Uri): Boolean {
+        var name = uri.lastPathSegment?.takeIf { uri.scheme == "file" } ?: "file"
+        var size = if (uri.scheme == "file") java.io.File(uri.path!!).length() else -1L
+        if (uri.scheme != "file") app.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use {
+            if (it.moveToFirst()) { name = it.getString(0) ?: name; size = it.getLong(1) }
+        }
+        val input = app.contentResolver.openInputStream(uri) ?: return false
+        if (size < 0) size = Long.MAX_VALUE
+        val fid = java.util.UUID.randomUUID().toString().take(12)
+        input.use { s ->
+            if (!OrbitLink.sendQueued(JSONObject().put("t", "file_begin").put("fid", fid).put("name", name).put("size", size))) return false
+            val buf = ByteArray(192 * 1024)
+            while (true) {
+                val n = s.read(buf)
+                if (n <= 0) break
+                val ok = OrbitLink.sendQueued(JSONObject().put("t", "file_chunk").put("fid", fid)
+                    .put("data", Base64.encodeToString(buf, 0, n, Base64.NO_WRAP)))
+                if (!ok) return false
+            }
+            return OrbitLink.sendQueued(JSONObject().put("t", "file_end").put("fid", fid))
+        }
+    }
+
+    // ---------------- the laptop asks ----------------
+    fun answer(m: JSONObject): JSONObject = runCatching {
+        when (m.optString("t")) {
+            "sms_threads" -> threads()
+            "sms_thread" -> thread(m.optLong("thread"))
+            "sms_send" -> sendSms(m.optString("address"), m.optString("text"))
+            "ring" -> { ring(); JSONObject().put("ok", true) }
+            "notif_reply" -> JSONObject().put("ok", reply(m.optString("key"), m.optString("text")))
+            "notif_dismiss" -> {
+                val key = m.optString("key")
+                listener?.cancelNotification(key)
+                JSONObject().put("ok", listener != null)
+            }
+            "notif_action" -> JSONObject().put("ok", runAction(m.optString("key"), m.optInt("index")))
+            "media_ctl" -> JSONObject().put("ok", media(m.optString("a")))
+            "clip_set" -> { setClip(m.optString("text")); JSONObject().put("ok", true) }
+            "phone_stats" -> PhoneControls.stats()
+            "ringer" -> PhoneControls.ringer(m.optString("mode"))
+            "dnd" -> PhoneControls.dnd(m.optBoolean("on"))
+            "torch" -> PhoneControls.torch(m.optBoolean("on"))
+            "media_vol" -> PhoneControls.mediaVol(m.optInt("v")).also { main.postDelayed({ pushMedia() }, 200) }
+            "media_seek" -> JSONObject().put("ok", seek(m.optLong("ms")))
+            "hotspot" -> PhoneControls.hotspotPrompt()
+            "adb_wifi" -> PhoneControls.adbWifi()
+            "gallery" -> PhoneControls.gallery(m.optInt("n", 12), m.optInt("offset").coerceAtLeast(0), m.optString("album"))
+            "albums" -> PhoneControls.albums()
+            "contact_photos" -> PhoneControls.contactPhotos(m.optJSONArray("numbers"))
+            "app_icons" -> {
+                val pkgs = m.optJSONArray("pkgs")
+                for (i in 0 until minOf(pkgs?.length() ?: 0, 500)) sendIcon(pkgs!!.getString(i), 128, again = true)
+                JSONObject().put("ok", true)
+            }
+            "photo" -> m.optLong("photo").takeIf { it > 0 }?.let { PhoneControls.photoUri(it) }?.let { uri ->
+                kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch { runCatching { sendFile(uri) } }
+                JSONObject().put("ok", true)
+            } ?: JSONObject().put("ok", false).put("msg", "Allow photos in Orbit Link on the phone")
+            "files" -> PhoneControls.files(m.optString("path"))
+            "pull" -> PhoneControls.storageFile(m.optString("path"))?.takeIf { it.isFile }?.let { f ->
+                kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch { runCatching { sendFile(Uri.fromFile(f)) } }
+                JSONObject().put("ok", true)
+            } ?: JSONObject().put("ok", false).put("msg", "That file isn't there")
+            "calls" -> PhoneControls.calls(m.optInt("n", 8))
+            "call" -> PhoneControls.call(m.optString("number"))
+            else -> JSONObject().put("ok", false).put("msg", "Unknown request")
+        }
+    }.getOrElse { JSONObject().put("ok", false).put("msg", it.message ?: "Failed on the phone") }
+
+    /** A newer build of the same app replaces the old copies ("Orbit.apk", "Orbit (3).apk"...), so the one
+     *  in Downloads is always the one to install. Only files Orbit itself saved can be removed. */
+    private fun dropOldCopies(name: String) {
+        val stem = Regex.escape(name.removeSuffix(".apk"))
+        val same = Regex("$stem( \\(\\d+\\))?\\.apk")
+        runCatching {
+            app.contentResolver.query(MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                arrayOf(MediaStore.Downloads._ID, MediaStore.Downloads.DISPLAY_NAME),
+                "${MediaStore.Downloads.RELATIVE_PATH} LIKE ?", arrayOf("Download/Orbit%"), null)?.use { c ->
+                while (c.moveToNext()) if (same.matches(c.getString(1) ?: "")) runCatching {
+                    app.contentResolver.delete(android.content.ContentUris.withAppendedId(MediaStore.Downloads.EXTERNAL_CONTENT_URI, c.getLong(0)), null, null)
+                }
+            }
+        }
+    }
+
+    fun alert(title: String, text: String) = notify(title.hashCode(), Notification.Builder(app, CH_ALERT)
+        .setSmallIcon(R.drawable.ic_stat_orbit).setContentTitle(title).setContentText(text).setAutoCancel(true).build())
+
+    private fun notify(id: Int, n: Notification) {
+        if (android.os.Build.VERSION.SDK_INT >= 33 && !granted(Manifest.permission.POST_NOTIFICATIONS)) return
+        app.getSystemService(NotificationManager::class.java).notify(id, n)
+    }
+}

@@ -1,0 +1,36 @@
+# Maintainer: sbferdous <sbferdous@users.noreply.github.com>
+pkgname=orbit-link
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Your Android phone and this computer, as one: notifications, messages, files, mirroring, webcam, remote"
+arch=('any')
+url="https://github.com/sbferdous/orbit-link"
+license=('GPL-3.0-or-later' 'MIT' 'OFL-1.1')
+depends=('python' 'python-gobject' 'gtk4' 'libadwaita' 'python-evdev' 'python-websockets' 'python-qrcode'
+         'python-pillow' 'android-tools' 'polkit')
+makedepends=('make')
+checkdepends=('python-websockets')
+optdepends=('scrcpy: mirroring, phone apps in windows and the webcam'
+            'gst-plugin-gtk4: webcam preview inside the window'
+            'gst-plugins-good: webcam preview inside the window'
+            'gst-libav: webcam preview inside the window'
+            'wayvnc: phone as a second screen (Sway, Hyprland, Mango)'
+            'wlr-randr: phone as a second screen (Sway, Hyprland, Mango)'
+            'networkmanager: join the phone hotspot'
+            'brightnessctl: screen brightness from the phone'
+            'wireplumber: volume from the phone'
+            'libnotify: desktop notifications')
+install=orbit-link.install
+source=("$pkgname-$pkgver.tar.gz::$url/archive/v$pkgver.tar.gz")
+sha256sums=('SKIP')  # set by updpkgsums once the v0.1.0 tag exists
+
+check() {
+  cd "$pkgname-$pkgver"
+  make check
+}
+
+package() {
+  cd "$pkgname-$pkgver"
+  make install DESTDIR="$pkgdir" PREFIX=/usr UNITDIR=/usr/lib/systemd/user SYSLIB=/usr/lib
+  install -Dm644 THIRD-PARTY.md "$pkgdir/usr/share/licenses/$pkgname/THIRD-PARTY.md"
+}

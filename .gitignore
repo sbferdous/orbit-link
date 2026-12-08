@@ -1,0 +1,15 @@
+__pycache__/
+*.pyc
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/build.log
+.work/
+android/Orbit.apk
+design/
+HANDOFF.md
+DISTRIBUTION.md
+*.jks
+*.keystore
+android/build-release.log

@@ -1,0 +1,10 @@
+#!/bin/sh
+set -e
+if [ "$1" = "configure" ]; then
+    # on for everyone at their next login (the window also starts it right away)
+    systemctl --global enable orbit-link.service >/dev/null 2>&1 || true
+    modprobe uinput >/dev/null 2>&1 || true
+    udevadm control --reload >/dev/null 2>&1 || true
+    udevadm trigger --name-match=uinput >/dev/null 2>&1 || true
+fi
+#DEBHELPER#

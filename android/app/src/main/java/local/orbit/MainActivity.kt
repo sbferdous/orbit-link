@@ -1,0 +1,435 @@
+package local.orbit
+
+import android.content.Intent
+import android.net.Uri
+import android.os.Bundle
+import android.provider.Settings
+import android.Manifest
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Apps
+import androidx.compose.material.icons.rounded.Dashboard
+import androidx.compose.material.icons.rounded.LinkOff
+import androidx.compose.material.icons.rounded.Mouse
+import androidx.compose.material.icons.rounded.QrCodeScanner
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.automirrored.rounded.StickyNote2
+import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.Call
+import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.Terminal
+import androidx.compose.material.icons.rounded.Explore
+import androidx.compose.material.icons.rounded.Wallpaper
+import androidx.compose.material.icons.rounded.Notifications
+import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.Sms
+import androidx.compose.material.icons.rounded.SignalCellularAlt
+import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material.icons.rounded.ContentPaste
+import androidx.compose.foundation.border
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.material.icons.rounded.Laptop
+import kotlin.math.roundToInt
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import com.journeyapps.barcodescanner.ScanContract
+import com.journeyapps.barcodescanner.ScanOptions
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        Orbit.load(this)
+        OrbitLink.init(this)
+        PhoneSide.init(this)
+        LinkService.start(this)
+        setContent {
+            val dark = Orbit.look.dark
+            LaunchedEffect(dark) {
+                val t = android.graphics.Color.TRANSPARENT
+                val bars = if (dark) SystemBarStyle.dark(t) else SystemBarStyle.light(t, t)
+                enableEdgeToEdge(statusBarStyle = bars, navigationBarStyle = bars)
+            }
+            OrbitTheme { OrbitApp() }
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        OrbitLink.onForeground(true)
+        PhoneSide.stopRing() // opening Orbit answers "find my phone"
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus && getSharedPreferences("orbit", MODE_PRIVATE).getBoolean("clip_auto", true)) PhoneSide.offerClipboard()
+    }
+
+    override fun onStop() {
+        OrbitLink.onForeground(false)
+        super.onStop()
+    }
+}
+
+private data class Tab(val label: String, val icon: androidx.compose.ui.graphics.vector.ImageVector)
+
+private val TABS = listOf(
+    Tab("Home", Icons.Rounded.Dashboard), Tab("Touchpad", Icons.Rounded.Mouse), Tab("Monitor", Icons.Rounded.Speed),
+    Tab("Apps", Icons.Rounded.Apps), Tab("Commands", Icons.Rounded.Terminal),
+)
+
+@Composable
+fun OrbitApp() {
+    val state by OrbitLink.state.collectAsState()
+    val toast by OrbitLink.toast.collectAsState()
+    val snack = remember { SnackbarHostState() }
+    LaunchedEffect(toast) {
+        toast?.let { snack.showSnackbar(it); OrbitLink.toast.value = null }
+    }
+    if (state == LinkState.Unpaired) {
+        Box(Modifier.fillMaxSize()) {
+            PairScreen()
+            SnackbarHost(snack, Modifier.align(Alignment.BottomCenter).navigationBarsPadding())
+        }
+        return
+    }
+    var tab by rememberSaveable { mutableIntStateOf(0) }
+    val ctx = LocalContext.current
+    val haptic = LocalHapticFeedback.current
+    var settings by remember { mutableStateOf(false) }
+    var notesOpen by remember { mutableStateOf(false) }
+    val prefs = remember { ctx.getSharedPreferences("orbit", android.content.Context.MODE_PRIVATE) }
+    var tour by remember { mutableStateOf(!prefs.getBoolean("toured", false)) }  // once, right after pairing
+    Scaffold(
+        containerColor = Orbit.Navy,
+        snackbarHost = { SnackbarHost(snack) },
+        topBar = { Header(state, { notesOpen = true }) { settings = true } },
+        bottomBar = {
+            Column {
+            androidx.compose.material3.HorizontalDivider(color = Orbit.Line)
+            NavigationBar(containerColor = Orbit.look.nav) {
+                TABS.forEachIndexed { i, t ->
+                    NavigationBarItem(
+                        selected = tab == i, onClick = { if (tab != i) haptic.performHapticFeedback(HapticFeedbackType.SegmentTick); tab = i },
+                        icon = { Icon(t.icon, t.label) }, label = { Text(t.label) },
+                        colors = NavigationBarItemDefaults.colors(
+                            selectedIconColor = Orbit.look.pillInk, indicatorColor = Orbit.look.pill,
+                            selectedTextColor = Orbit.Text, unselectedIconColor = Orbit.Dim,
+                            unselectedTextColor = Orbit.Dim,
+                        ),
+                    )
+                }
+            }
+            }
+        },
+    ) { pad ->
+        Box(Modifier.padding(pad).fillMaxSize()) {
+            when (tab) {
+                0 -> DashboardScreen(openMonitor = { tab = 2 }, openScreen = {
+                    ctx.startActivity(android.content.Intent(ctx, ScreenActivity::class.java))
+                })
+                1 -> TouchpadScreen()
+                2 -> MonitorScreen()
+                3 -> AppsScreen()
+                else -> CommandsScreen()
+            }
+        }
+    }
+    if (settings) SettingsSheet({ settings = false; tour = true }) { settings = false }
+    if (notesOpen) NotesSheet { notesOpen = false }
+    if (tour) TourSheet { tour = false; prefs.edit().putBoolean("toured", true).apply() }
+}
+
+@Composable
+private fun Header(state: LinkState, onNotes: () -> Unit, onSettings: () -> Unit) {
+    val notes by OrbitLink.notes.collectAsState()
+    val open = notes.count { !it.optBoolean("done") }
+    val name by OrbitLink.laptopName.collectAsState()
+    val stats by OrbitLink.stats.collectAsState()
+    Row(
+        Modifier.fillMaxWidth().statusBarsPadding().padding(start = 20.dp, end = 8.dp, top = 10.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(Icons.Rounded.Laptop, null, tint = Orbit.Violet, modifier = Modifier.size(26.dp))
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text("$name laptop".replace(" laptop laptop", " laptop"), style = MaterialTheme.typography.titleMedium)
+            val (dot, label) = when (state) {
+                LinkState.Online -> Orbit.Ok to "Connected · Wi-Fi" + if (stats?.optBoolean("insomnia") == true) " · Caffeine" else ""
+                LinkState.Connecting -> Orbit.Dim to "Connecting…"
+                else -> Orbit.Bad to "Offline"
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(7.dp).clip(CircleShape).background(dot))
+                Spacer(Modifier.width(6.dp))
+                Text(label, style = MaterialTheme.typography.labelMedium, color = Orbit.Dim)
+            }
+        }
+        IconButton(onClick = onNotes) {
+            androidx.compose.material3.BadgedBox(badge = {
+                if (open > 0) androidx.compose.material3.Badge(containerColor = Orbit.Indigo, contentColor = Orbit.OnAccent) { Text("$open") }
+            }) { Icon(Icons.AutoMirrored.Rounded.StickyNote2, "Notes shared with the laptop", tint = Orbit.Dim) }
+        }
+        IconButton(onClick = onSettings) { Icon(Icons.Rounded.Settings, "Settings", tint = Orbit.Dim) }
+    }
+}
+
+@Composable
+private fun PairScreen() {
+    val ctx = LocalContext.current
+    var link by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    fun tryPair(text: String) {
+        val info = PairInfo.parse(text)
+        if (info == null) { error = "That isn't an Orbit Link pairing code"; return }
+        busy = true; error = null
+        OrbitLink.pair(info) { ok, msg -> busy = false; if (!ok) error = msg else OrbitLink.toast.value = msg }
+    }
+    val scanner = androidx.activity.compose.rememberLauncherForActivityResult(ScanContract()) { r ->
+        r.contents?.let(::tryPair)  // null when the user backs out
+    }
+    Column(
+        Modifier.fillMaxSize().background(Orbit.Hero).statusBarsPadding().navigationBarsPadding().padding(28.dp),
+        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center,
+    ) {
+        Image(painterResource(R.drawable.orbit_logo), null, Modifier.size(96.dp).clip(RoundedCornerShape(28.dp)))
+        Spacer(Modifier.height(24.dp))
+        Text("Welcome to Orbit Link", style = MaterialTheme.typography.headlineMedium)
+        Spacer(Modifier.height(8.dp))
+        Text(
+            "On the laptop open Orbit Link → Settings → Pair phone, then scan the code.",
+            color = Orbit.Dim, textAlign = TextAlign.Center,
+        )
+        Spacer(Modifier.height(28.dp))
+        Button(
+            onClick = {
+                scanner.launch(ScanOptions().setDesiredBarcodeFormats(ScanOptions.QR_CODE).setBeepEnabled(false)
+                    .setOrientationLocked(false).setPrompt("Point at the code in Orbit Link on the computer"))
+            },
+            enabled = !busy, modifier = Modifier.fillMaxWidth().height(56.dp), shape = RoundedCornerShape(18.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = Orbit.Indigo),
+        ) {
+            Icon(Icons.Rounded.QrCodeScanner, null)
+            Spacer(Modifier.width(10.dp))
+            Text(if (busy) "Pairing…" else "Scan QR code", style = MaterialTheme.typography.titleMedium)
+        }
+        Spacer(Modifier.height(18.dp))
+        OutlinedTextField(
+            value = link, onValueChange = { link = it }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+            label = { Text("…or paste the orbit:// link") }, shape = RoundedCornerShape(16.dp),
+        )
+        TextButton(onClick = { tryPair(link) }, enabled = link.isNotBlank() && !busy) { Text("Pair with link") }
+        error?.let { Text(it, color = Orbit.Bad, textAlign = TextAlign.Center) }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SettingsSheet(openTour: () -> Unit, onDismiss: () -> Unit) {
+    val ctx = LocalContext.current
+    val name by OrbitLink.laptopName.collectAsState()
+    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = Orbit.Surface) {
+        Column(Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 32.dp)) {
+            Text("Paired with $name", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(8.dp))
+            val colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+            if (OrbitLink.canReadWallpaper()) {
+                ListItem(
+                    headlineContent = { Text("Send wallpaper to laptop") },
+                    supportingContent = { Text("Shown on the phone card in Orbit Link on the laptop") },
+                    leadingContent = { BadgeIcon(Icons.Rounded.Wallpaper) }, colors = colors,
+                    modifier = Modifier.clip(RoundedCornerShape(16.dp)).clickableRow { OrbitLink.sendWallpaper() },
+                )
+            } else {
+                ListItem(
+                    headlineContent = { Text("Allow wallpaper access") },
+                    supportingContent = { Text("Android only shares the wallpaper with apps that have file access") },
+                    leadingContent = { BadgeIcon(Icons.Rounded.Wallpaper) }, colors = colors,
+                    modifier = Modifier.clip(RoundedCornerShape(16.dp)).clickableRow {
+                        ctx.startActivity(
+                            Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:${ctx.packageName}"))
+                        )
+                    },
+                )
+            }
+            ListItem(
+                headlineContent = { Text("Feature tour") },
+                supportingContent = { Text("A quick look at everything Orbit Link does") },
+                leadingContent = { BadgeIcon(Icons.Rounded.Explore) }, colors = colors,
+                modifier = Modifier.clip(RoundedCornerShape(16.dp)).clickableRow(openTour),
+            )
+            Section("Look")
+            ThemePicker()
+            Section("Touchpad")
+            val speed by OrbitLink.pointerSpeed.collectAsState()
+            Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("Pointer speed", Modifier.width(110.dp))
+                androidx.compose.material3.Slider(
+                    value = speed, onValueChange = { OrbitLink.setPointerSpeed((it * 10).roundToInt() / 10f) },
+                    valueRange = 0.4f..2f, modifier = Modifier.weight(1f),
+                )
+                Text("${"%.1f".format(speed)}×", fontFamily = Orbit.Mono, modifier = Modifier.width(44.dp), textAlign = TextAlign.End)
+            }
+            Section("Phone features")
+            PhoneFeatures(colors)
+            ListItem(
+                headlineContent = { Text("Forget this laptop", color = Orbit.Bad) },
+                supportingContent = { Text("You'll need to scan a new code to connect again") },
+                leadingContent = { BadgeIcon(Icons.Rounded.LinkOff, Orbit.Bad) }, colors = colors,
+                modifier = Modifier.clip(RoundedCornerShape(16.dp)).clickableRow { OrbitLink.forget(); onDismiss() },
+            )
+        }
+    }
+}
+
+fun Modifier.clickableRow(onClick: () -> Unit) = this.clickable(onClick = onClick)
+
+@Composable
+private fun Section(title: String) = Text(
+    title, style = MaterialTheme.typography.titleSmall, color = Orbit.Dim,
+    modifier = Modifier.padding(start = 16.dp, top = 18.dp, bottom = 8.dp),
+)
+
+@Composable
+private fun ThemePicker() {
+    val ctx = LocalContext.current
+    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp).clip(RoundedCornerShape(Orbit.Radius))
+        .background(Orbit.SurfaceHigh).padding(4.dp)) {
+        listOf("system" to "System", "light" to "Light", "dark" to "Dark").forEach { (m, label) ->
+            val on = Orbit.mode == m
+            Box(
+                Modifier.weight(1f).clip(RoundedCornerShape(Orbit.Radius - 4.dp))
+                    .background(if (on) Orbit.Surface else androidx.compose.ui.graphics.Color.Transparent)
+                    .clickable { Orbit.setMode(ctx, m) }.padding(vertical = 10.dp),
+                contentAlignment = Alignment.Center,
+            ) { Text(label, color = if (on) Orbit.Text else Orbit.Dim, style = MaterialTheme.typography.labelLarge) }
+        }
+    }
+}
+
+/** One row per permission Orbit needs to replace KDE Connect; each grants with one tap. */
+@Composable
+private fun PhoneFeatures(colors: androidx.compose.material3.ListItemColors) {
+    val ctx = LocalContext.current
+    val prefs = ctx.getSharedPreferences("orbit", android.content.Context.MODE_PRIVATE)
+    var tick by remember { mutableIntStateOf(0) }
+    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { tick++ }
+    fun has(vararg p: String) = tick >= 0 && p.all { PhoneSide.granted(it) }
+    val restricted = "If Android says the setting is restricted: App info → ⋮ → Allow restricted settings"
+
+    @Composable
+    fun Feature(icon: androidx.compose.ui.graphics.vector.ImageVector, title: String, sub: String, ok: Boolean, onClick: () -> Unit) =
+        ListItem(
+            headlineContent = { Text(title) },
+            supportingContent = { Text(if (ok) "On" else sub, color = if (ok) Orbit.Ok else Orbit.Dim) },
+            leadingContent = { BadgeIcon(icon) }, colors = colors,
+            trailingContent = { if (!ok) Text("Allow", color = Orbit.Violet, style = MaterialTheme.typography.labelLarge) },
+            modifier = Modifier.clip(RoundedCornerShape(16.dp)).clickableRow { if (!ok) onClick() },
+        )
+
+    Feature(Icons.Rounded.Notifications, "Notifications on the laptop", "Needs notification access. $restricted",
+        tick >= 0 && PhoneSide.listenerEnabled()) {
+        ctx.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+    }
+    Feature(Icons.Rounded.Sms, "Text messages on the laptop", "Read and send SMS, show contact names",
+        has(Manifest.permission.READ_SMS, Manifest.permission.SEND_SMS, Manifest.permission.READ_CONTACTS)) {
+        ask.launch(arrayOf(Manifest.permission.READ_SMS, Manifest.permission.SEND_SMS, Manifest.permission.RECEIVE_SMS,
+            Manifest.permission.READ_CONTACTS))
+    }
+    Feature(Icons.Rounded.PhotoLibrary, "Photos on the laptop", "Your newest photos and screenshots on the laptop's Home",
+        has(PhoneControls.PHOTOS)) {
+        ask.launch(arrayOf(PhoneControls.PHOTOS))
+    }
+    Feature(Icons.Rounded.Call, "Calls on the laptop", "Recent and missed calls, call back from the laptop",
+        has(Manifest.permission.READ_CALL_LOG, Manifest.permission.CALL_PHONE)) {
+        ask.launch(arrayOf(Manifest.permission.READ_CALL_LOG, Manifest.permission.CALL_PHONE))
+    }
+    Feature(Icons.Rounded.SignalCellularAlt, "Network type", "Show LTE / 5G on the laptop", has(Manifest.permission.READ_PHONE_STATE)) {
+        ask.launch(arrayOf(Manifest.permission.READ_PHONE_STATE))
+    }
+    Feature(Icons.Rounded.NotificationsActive, "Alerts from the laptop", "Battery warnings, received files, find my phone",
+        has(Manifest.permission.POST_NOTIFICATIONS)) {
+        ask.launch(arrayOf(Manifest.permission.POST_NOTIFICATIONS))
+    }
+    var bg by remember { mutableStateOf(LinkService.enabled(ctx)) }
+    ListItem(
+        headlineContent = { Text("Stay connected in the background") },
+        supportingContent = { Text("Needed for notifications, messages and find my phone while Orbit Link is closed") },
+        leadingContent = { BadgeIcon(Icons.Rounded.Sync) }, colors = colors,
+        trailingContent = {
+            androidx.compose.material3.Switch(bg, onCheckedChange = {
+                bg = it
+                prefs.edit().putBoolean("background", it).apply()
+                if (it) LinkService.start(ctx) else LinkService.stop(ctx)
+            })
+        },
+    )
+    var clip by remember { mutableStateOf(prefs.getBoolean("clip_auto", true)) }
+    ListItem(
+        headlineContent = { Text("Share clipboard") },
+        supportingContent = { Text("Send what you copied to the laptop when you open Orbit Link") },
+        leadingContent = { BadgeIcon(Icons.Rounded.ContentPaste) }, colors = colors,
+        trailingContent = {
+            androidx.compose.material3.Switch(clip, onCheckedChange = { clip = it; prefs.edit().putBoolean("clip_auto", it).apply() })
+        },
+    )
+}

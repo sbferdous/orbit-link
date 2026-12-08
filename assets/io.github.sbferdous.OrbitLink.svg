@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <!-- Orbit: an open "O" around a phone. Same paths as the Android vectors (108-unit grid). -->
+  <rect x="8" y="8" width="112" height="112" rx="26" fill="#1C1D20"/>
+  <rect x="8.5" y="8.5" width="111" height="111" rx="25.5" fill="none" stroke="#2E3035"/>
+  <g transform="translate(64 64) scale(1.3) translate(-54 -55)">
+    <path d="M54,71 H48 A13,13 0 0 1 35,58 V46 A13,13 0 0 1 48,33 H60 A13,13 0 0 1 73,46" fill="none" stroke="#ECEBE7" stroke-width="8" stroke-linecap="round"/>
+    <path d="M65.5,53 H71.5 A4.5,4.5 0 0 1 76,57.5 V74.5 A4.5,4.5 0 0 1 71.5,79 H65.5 A4.5,4.5 0 0 1 61,74.5 V57.5 A4.5,4.5 0 0 1 65.5,53 Z" fill="#FF5A1F"/>
+  </g>
+</svg>

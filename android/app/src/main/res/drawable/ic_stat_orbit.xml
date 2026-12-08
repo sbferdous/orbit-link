@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- status bar icon: the Orbit mark in white -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <group android:pivotX="54" android:pivotY="54" android:scaleX="2" android:scaleY="2" android:translateY="-2">
+        <path android:pathData="M54,71 H48 A13,13 0 0 1 35,58 V46 A13,13 0 0 1 48,33 H60 A13,13 0 0 1 73,46" android:strokeColor="#FFFFFFFF" android:strokeWidth="9" android:strokeLineCap="round" />
+        <path android:pathData="M65.5,53 H71.5 A4.5,4.5 0 0 1 76,57.5 V74.5 A4.5,4.5 0 0 1 71.5,79 H65.5 A4.5,4.5 0 0 1 61,74.5 V57.5 A4.5,4.5 0 0 1 65.5,53 Z" android:fillColor="#FFFFFFFF" />
+    </group>
+</vector>

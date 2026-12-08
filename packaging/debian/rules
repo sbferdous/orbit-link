@@ -1,0 +1,10 @@
+#!/usr/bin/make -f
+%:
+	dh $@
+
+override_dh_auto_install:
+	$(MAKE) install DESTDIR=$(CURDIR)/debian/orbit-link PREFIX=/usr UNITDIR=/usr/lib/systemd/user SYSLIB=/usr/lib
+	rm -rf $(CURDIR)/debian/orbit-link/usr/share/licenses
+
+override_dh_auto_test:
+	$(MAKE) check

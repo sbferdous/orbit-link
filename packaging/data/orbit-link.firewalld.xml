@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<service>
+  <short>Orbit Link</short>
+  <description>Lets the Orbit Link phone app find and connect to this computer on the local network.</description>
+  <port protocol="tcp" port="47391"/>
+  <port protocol="udp" port="47392"/>
+</service>

@@ -1,0 +1,2 @@
+# Orbit Link: lets the person at the computer (not other users) create the phone's virtual touchpad and keyboard.
+KERNEL=="uinput", SUBSYSTEM=="misc", TAG+="uaccess", OPTIONS+="static_node=uinput"
