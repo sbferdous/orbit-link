@@ -1,3 +1,9 @@
+orbit-link (0.1.1-1) noble; urgency=medium
+
+  * The setup guide's QR code downloads the phone app directly.
+
+ -- sbferdous <sbferdous@users.noreply.github.com>  Tue, 08 Dec 2026 14:00:00 +0000
+
 orbit-link (0.1.0-1) noble; urgency=medium
 
   * First public preview.

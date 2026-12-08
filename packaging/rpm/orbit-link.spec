@@ -1,5 +1,5 @@
 Name:           orbit-link
-Version:        0.1.0
+Version:        0.1.1
 Release:        1%{?dist}
 Summary:        Your Android phone and this computer, as one
 License:        GPL-3.0-or-later AND MIT AND OFL-1.1
@@ -84,5 +84,8 @@ if [ "$1" -eq 0 ]; then systemctl --global disable orbit-link.service >/dev/null
 %{_prefix}/lib/firewalld/services/orbit-link.xml
 
 %changelog
+* Tue Dec 08 2026 sbferdous - 0.1.1-1
+- The setup guide's QR code downloads the phone app directly
+
 * Tue Dec 08 2026 sbferdous - 0.1.0-1
 - First public preview

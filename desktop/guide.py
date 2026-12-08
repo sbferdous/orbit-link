@@ -15,7 +15,7 @@ from gi.repository import Adw, Gdk, GLib, Gtk  # noqa: E402
 import system  # noqa: E402
 
 run = tidy_name = None  # set by orbit.py (its non-blocking runner and phone-name tidier); avoids a circular import
-PHONE_APP_URL = "https://github.com/sbferdous/orbit-link/releases/latest"
+PHONE_APP_URL = "https://github.com/sbferdous/orbit-link/releases/latest/download/orbit-link.apk"
 
 # (page in the window, icon, title, text): what the tour shows, in order
 TOUR = [
@@ -102,7 +102,7 @@ class GuideMixin:
         # the phone app
         qr = Gtk.Picture(paintable=qr_texture(PHONE_APP_URL), can_shrink=True, halign=Gtk.Align.CENTER,
                          width_request=200, height_request=200, css_classes=["qr"])
-        link = Gtk.LinkButton(uri=PHONE_APP_URL, label="Or open the download page", halign=Gtk.Align.CENTER)
+        link = Gtk.LinkButton(uri=PHONE_APP_URL, label="Or download it here", halign=Gtk.Align.CENTER)
         page("phone", heading("Get Orbit Link on your phone",
                               "Scan this with the phone's camera to download the app (Android 10 or newer). "
                               "Install it, open it, and allow what it asks for."), qr, link)

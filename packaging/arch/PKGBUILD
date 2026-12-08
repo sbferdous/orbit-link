@@ -1,6 +1,6 @@
 # Maintainer: sbferdous <sbferdous@users.noreply.github.com>
 pkgname=orbit-link
-pkgver=0.1.0
+pkgver=0.1.1
 pkgrel=1
 pkgdesc="Your Android phone and this computer, as one: notifications, messages, files, mirroring, webcam, remote"
 arch=('any')
@@ -22,7 +22,7 @@ optdepends=('scrcpy: mirroring, phone apps in windows and the webcam'
             'libnotify: desktop notifications')
 install=orbit-link.install
 source=("$pkgname-$pkgver.tar.gz::$url/archive/v$pkgver.tar.gz")
-sha256sums=('SKIP')  # set by updpkgsums once the v0.1.0 tag exists
+sha256sums=('SKIP')  # set by updpkgsums once the release tag exists
 
 check() {
   cd "$pkgname-$pkgver"

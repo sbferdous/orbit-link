@@ -41,6 +41,11 @@
     <color type="primary" scheme_preference="dark">#1C1D20</color>
   </branding>
   <releases>
+    <release version="0.1.1" date="2026-12-08">
+      <description>
+        <p>The setup guide's QR code now downloads the phone app directly.</p>
+      </description>
+    </release>
     <release version="0.1.0" date="2026-12-08">
       <description>
         <p>First public preview.</p>

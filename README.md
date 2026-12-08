@@ -54,7 +54,7 @@ sudo add-apt-repository ppa:sbferdous/orbit-link && sudo apt install orbit-link 
 yay -S orbit-link                                                                          # Arch
 ```
 
-**Android:** download the APK from the [latest release](https://github.com/sbferdous/orbit-link/releases/latest)
+**Android:** [download the APK](https://github.com/sbferdous/orbit-link/releases/latest/download/orbit-link.apk) from the [latest release](https://github.com/sbferdous/orbit-link/releases/latest)
 (Android 10 or newer). IzzyOnDroid and Obtainium are planned. Windows is planned too.
 
 Then open Orbit Link on the laptop; its setup guide checks what is missing on your system and pairs the phone

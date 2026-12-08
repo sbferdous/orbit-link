@@ -60,8 +60,7 @@ jobs:
           ORBIT_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: ./gradlew assembleRelease --no-daemon -q
       - run: |
-          V=$(sed -n 's/^VERSION *= *//p' Makefile)
-          mkdir -p apk && cp android/app/build/outputs/apk/release/app-release.apk "apk/orbit-link-$V.apk"
+          mkdir -p apk && cp android/app/build/outputs/apk/release/app-release.apk apk/orbit-link.apk  # fixed name: releases/latest/download/orbit-link.apk always works
       - uses: actions/upload-artifact@v4
         with: { name: android, path: apk/ }
 
