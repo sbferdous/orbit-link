@@ -303,9 +303,13 @@ def main():
     if what == "laptop":
         return laptop()
     if what == "phone":
-        emulator(window=True)
+        view = shutil.which("scrcpy")  # shows the emulator's screen in a window, however it was started
+        emulator(window=not view)
         phone_app()
-        print("The phone app is open in the emulator, in demo mode. Close the emulator window when done.")
+        if view:
+            subprocess.Popen([view, "-s", "emulator-5554", "--window-title", "Orbit Link preview (emulator)",
+                              "--no-audio"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        print("The phone app is open in demo mode. Stop the emulator when done: adb -s emulator-5554 emu kill")
         return
     os.makedirs(OUT, exist_ok=True)
     checks = record_laptop(OUT)
