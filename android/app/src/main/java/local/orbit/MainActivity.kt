@@ -43,6 +43,7 @@ import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.Explore
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Wallpaper
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.NotificationsActive
@@ -102,6 +103,7 @@ class MainActivity : ComponentActivity() {
         OrbitLink.init(this)
         PhoneSide.init(this)
         LinkService.start(this)
+        Updates.check(this)
         setContent {
             val dark = Orbit.look.dark
             LaunchedEffect(dark) {
@@ -292,6 +294,17 @@ private fun SettingsSheet(openTour: () -> Unit, onDismiss: () -> Unit) {
         Column(Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 32.dp)) {
             Text("Paired with $name", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(8.dp))
             val colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+            val update by Updates.available.collectAsState()
+            update?.let { v ->
+                ListItem(
+                    headlineContent = { Text("Update to Orbit Link $v") },
+                    supportingContent = { Text("Downloads the new version. Open it to install; your pairing stays.") },
+                    leadingContent = { BadgeIcon(Icons.Rounded.SystemUpdate) }, colors = colors,
+                    modifier = Modifier.clip(RoundedCornerShape(16.dp)).clickableRow {
+                        ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(Updates.APK_URL)))
+                    },
+                )
+            }
             if (OrbitLink.canReadWallpaper()) {
                 ListItem(
                     headlineContent = { Text("Send wallpaper to laptop") },
