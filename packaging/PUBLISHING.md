@@ -75,9 +75,9 @@ Then watch the Actions tab. The GitHub release gets the APK, the rpm/deb/Arch pa
 
 - **IzzyOnDroid**: open a request at https://gitlab.com/IzzyOnDroid/repo/-/issues with the GitHub repo link and the key fingerprint above. It picks up new GitHub releases by itself.
 - **Obtainium**: nothing to do. Users add the GitHub repo URL.
-- **F-Droid**: needs the Play Services QR scanner replaced first (see DISTRIBUTION.md).
+- **F-Droid**: the app no longer uses Google services, so it qualifies. Open a request at https://gitlab.com/fdroid/rfp/-/issues after the first release.
 
 ## Not yet automated
 
-- **Flathub:** needs a Flatpak manifest and the sandbox work in DISTRIBUTION.md §1.3.
-- **Windows** (winget / Microsoft Store): needs the Windows backend (DISTRIBUTION.md §1.1) and a Windows build. That's the next big piece of work.
+- **Flathub:** needs a Flatpak manifest and the sandbox work (portals for input, keep-awake and notifications).
+- **Windows** (winget / Microsoft Store): needs the Windows backend and a Windows build. That's the next big piece of work.
