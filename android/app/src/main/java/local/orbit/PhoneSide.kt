@@ -335,35 +335,71 @@ object PhoneSide {
     // ---------------- find my phone ----------------
     private var ringtone: android.media.Ringtone? = null
     private var savedVolume = -1
+    private var tts: android.speech.tts.TextToSpeech? = null
+    private var ringStep: Runnable? = null
 
+    /**
+     * Find my phone: ring on the alarm channel (it gets through silent mode), from quiet to full over 10 s,
+     * with the torch flashing, vibration, and a voice saying where it is. Stops by touch, from the laptop,
+     * or by itself after 45 s.
+     */
     private fun ring() {
-        stopRing()
+        stopRing(tell = false)
         val am = app.getSystemService(AudioManager::class.java)
         savedVolume = am.getStreamVolume(AudioManager.STREAM_ALARM)
         am.setStreamVolume(AudioManager.STREAM_ALARM, am.getStreamMaxVolume(AudioManager.STREAM_ALARM), 0)
+        val alarm = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM).build()
         val uri = RingtoneManager.getActualDefaultRingtoneUri(app, RingtoneManager.TYPE_RINGTONE)
             ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
         ringtone = RingtoneManager.getRingtone(app, uri)?.apply {
-            audioAttributes = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM).build()
+            audioAttributes = alarm
             isLooping = true
+            volume = .15f
             play()
         }
+        app.getSystemService(android.os.Vibrator::class.java)?.vibrate(
+            android.os.VibrationEffect.createWaveform(longArrayOf(0, 600, 400), 0), alarm)
+        tts = android.speech.tts.TextToSpeech(app) { ok ->
+            if (ok == android.speech.tts.TextToSpeech.SUCCESS) tts?.setAudioAttributes(alarm)
+        }
+        val start = android.os.SystemClock.uptimeMillis()
+        var n = 0
+        ringStep = object : Runnable {
+            override fun run() {
+                val t = android.os.SystemClock.uptimeMillis() - start
+                ringtone?.volume = (.15f + .85f * t / 10_000f).coerceAtMost(1f)
+                PhoneControls.torch(n % 2 == 0)  // flash: 250 ms on, 250 ms off
+                if (n % 28 == 12) tts?.speak("I'm here!", android.speech.tts.TextToSpeech.QUEUE_FLUSH, null, "find")
+                n++
+                if (t < 45_000) main.postDelayed(this, 250) else stopRing()
+            }
+        }.also { main.post(it) }
         val stop = PendingIntent.getService(app, 1, Intent(app, LinkService::class.java).setAction(LinkService.STOP_RING),
             PendingIntent.FLAG_IMMUTABLE)
         notify(7, Notification.Builder(app, CH_RING).setSmallIcon(R.drawable.ic_stat_orbit)
             .setContentTitle("Your laptop is looking for this phone").setContentText("Tap to stop ringing")
             .setContentIntent(stop).setDeleteIntent(stop).setOngoing(true).build())
-        main.postDelayed({ stopRing() }, 45_000)
     }
 
-    fun stopRing() {
+    /** tell: let the laptop know, so its Find button stops showing "Stop" (not when the laptop asked). */
+    fun stopRing(tell: Boolean = true) {
+        val was = ringtone != null
+        ringStep?.let { main.removeCallbacks(it) }
+        ringStep = null
         ringtone?.stop()
         ringtone = null
+        tts?.shutdown()
+        tts = null
+        if (was) {
+            app.getSystemService(android.os.Vibrator::class.java)?.cancel()
+            PhoneControls.torch(false)
+        }
         if (savedVolume >= 0) {
             app.getSystemService(AudioManager::class.java).setStreamVolume(AudioManager.STREAM_ALARM, savedVolume, 0)
             savedVolume = -1
         }
         app.getSystemService(NotificationManager::class.java).cancel(7)
+        if (was && tell) OrbitLink.send(JSONObject().put("t", "ring_stopped"))
     }
 
     // ---------------- clipboard ----------------
@@ -459,7 +495,8 @@ object PhoneSide {
             "sms_threads" -> threads()
             "sms_thread" -> thread(m.optLong("thread"))
             "sms_send" -> sendSms(m.optString("address"), m.optString("text"))
-            "ring" -> { ring(); JSONObject().put("ok", true) }
+            "ring" -> { main.post { ring() }; JSONObject().put("ok", true) }  // TTS and the flash timer live on main
+            "ring_stop" -> { main.post { stopRing(tell = false) }; JSONObject().put("ok", true) }
             "notif_reply" -> JSONObject().put("ok", reply(m.optString("key"), m.optString("text")))
             "notif_dismiss" -> {
                 val key = m.optString("key")

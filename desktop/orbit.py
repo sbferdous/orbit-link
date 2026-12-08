@@ -931,6 +931,8 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
             self.render_notes()
         elif t == "toast":
             self.toast(m.get("text", ""))
+        elif t == "ringing":
+            self.set_ringing(m.get("on", False))
 
     def ask(self, msg, ok_msg=None, then=None):
         """A request for the phone (through orbitd); toasts the outcome."""
@@ -1022,12 +1024,15 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
         mid.append(self.h_name)
         mid.append(self.h_state)
         acts = Gtk.Box(spacing=10, margin_top=18, halign=Gtk.Align.CENTER)
+        self.find_btn = None
         for icon, label, cb, cls in (("ph-screencast-symbolic", "Mirror", self.mirror, ["sq", "primary"]),
                                      ("ph-squares-four-symbolic", "Phone apps", lambda: self.show_page("apps"), ["sq"]),
                                      ("ph-paper-plane-tilt-symbolic", "Send files", self.send_files, ["sq"]),
                                      ("ph-clipboard-text-symbolic", "Clipboard", self.send_clipboard, ["sq"]),
                                      ("ph-bell-ringing-symbolic", "Find phone", self.ring, ["sq"])):
             acts.append(self.pill_button(icon, label, cb, cls))
+        self.find_btn = acts.get_last_child()
+        self.ringing = False
         mid.append(acts)
         stage.append(mid)
         root.append(stage)
@@ -2522,7 +2527,23 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
         clip.read_text_async(None, got)
 
     def ring(self):
-        self.ask({"t": "ring"}, "Ringing the phone")
+        """Find phone; while it rings the same button stops it."""
+        if self.ringing:
+            return self.ask({"t": "ring_stop"}, then=lambda r: r.get("ok") and self.set_ringing(False))
+        self.ask({"t": "ring"}, "Ringing the phone: torch, sound and voice for 45 s",
+                 then=lambda r: r.get("ok") and self.set_ringing(True))
+
+    def set_ringing(self, on):
+        self.ringing = on
+        old = self.pending.pop("ringing", None)  # a new ring starts a fresh 45 s
+        if old:
+            GLib.source_remove(old)
+        label = "Stop ringing" if on else "Find phone"
+        self.find_btn.set_icon_name("ph-bell-slash-symbolic" if on else "ph-bell-ringing-symbolic")
+        self.find_btn.set_tooltip_text(label)
+        self.find_btn.update_property([Gtk.AccessibleProperty.LABEL], [label])
+        if on:  # the phone gives up by itself after 45 s
+            self.later("ringing", lambda: self.set_ringing(False), 46_000)
 
     # ---------- webcam ----------
     def build_webcam(self):

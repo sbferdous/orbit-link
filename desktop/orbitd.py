@@ -767,7 +767,7 @@ AWAKE = os.path.join(CONF_DIR, "awake.json")
 CHUNK = 192 * 1024
 MAX_FILE = 4 * 1024 ** 3
 # requests the Orbit window may pass on to the phone; nothing else is forwarded
-TO_PHONE = {"sms_threads", "sms_thread", "sms_send", "ring", "notif_reply", "notif_dismiss", "notif_action",
+TO_PHONE = {"sms_threads", "sms_thread", "sms_send", "ring", "ring_stop", "notif_reply", "notif_dismiss", "notif_action",
             "media_ctl", "clip_set", "phone_stats", "ringer", "dnd", "torch", "media_vol", "media_seek",
             "adb_wifi", "gallery", "photo", "calls", "call", "albums", "app_icons", "contact_photos", "files", "pull"}
 ART = os.path.join(RUN_DIR, "art.jpg")
@@ -997,6 +997,8 @@ class Hub:
                 await notify("Phone battery", msg, "battery")
             elif 21 < self.info["battery"] < 80:
                 self.bat_said = ""
+        elif t == "ring_stopped":  # found: stopped on the phone itself
+            await self.broadcast({"t": "ringing", "on": False})
         elif t == "appicon":
             os.makedirs(self.icons, exist_ok=True)
             try:
