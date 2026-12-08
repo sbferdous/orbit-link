@@ -71,6 +71,7 @@ Field details live in the handlers: `desktop/orbitd.py` (`Server.handler`, `Hub`
 |---|---|
 | `phone` | Battery, signal, and other phone status |
 | `notif`, `notif_gone`, `notifs` | Phone notifications appearing, going away, the full list |
+| `ring_stopped` | Find my phone was stopped on the phone itself (the computer resets its Stop button) |
 | `sms_new` | A new text message |
 | `clip` | The phone's clipboard changed |
 | `notes`, `note_save`, `note_delete` | Shared notes |
@@ -85,7 +86,7 @@ Field details live in the handlers: `desktop/orbitd.py` (`Server.handler`, `Hub`
 | `files`, `pull` | Browse and fetch phone files |
 | `app_icons`, `contact_photos` | Icons and pictures for the window |
 | `media_ctl`, `media_vol`, `media_seek` | Control the phone's media |
-| `ring`, `torch`, `ringer`, `dnd` | Find the phone, torch, ringer mode, Do Not Disturb |
+| `ring`, `ring_stop`, `torch`, `ringer`, `dnd` | Find the phone (rings up to 45 s) and stop it, torch, ringer mode, Do Not Disturb |
 | `clip_set`, `phone_stats`, `adb_wifi` | Set the phone's clipboard, phone stats, enable wireless adb for mirroring |
 
 **Computer → phone: events**: `alert`, `toast`, `received`, `clips`, `notes`, `snapshot`, `ack`.
