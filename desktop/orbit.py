@@ -1323,7 +1323,8 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
         return self.orbit_textures[key]
 
     def orbit_devices(self):
-        """The phone shown here, this computer, and the other phones paired before."""
+        """The sun is this computer, the device in your hand; the phone shown here comes first among the
+        planets, then the other phones paired before."""
         ph = self.ph
         me = tidy_name(ph["name"]) or "Phone"
         current = {"name": me, "kind": "phone", "online": bool(ph["online"]),
@@ -1347,7 +1348,7 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
                 continue
             seen = time.strftime("%d %b", time.localtime(d.get("last_seen", 0)))
             others.append({"name": name, "kind": "phone", "online": False, "status": f"away · last seen {seen}"})
-        return current, [host] + others
+        return host, [current] + others
 
     def open_orbit(self):
         if self.orbit_menu.is_open:
@@ -1359,15 +1360,16 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
             return
         scale = b.get_width() / orbitmenu.SIZE["phone"][0]
         self.ph_body.get_parent().set_opacity(0)  # the drawn phone lifts off the page into the menu
-        self.orbit_menu.open(others, current, (b.get_x() + b.get_width() / 2, b.get_y() + b.get_height() / 2, scale))
+        self.orbit_menu.open(others, current, (b.get_x() + b.get_width() / 2, b.get_y() + b.get_height() / 2, scale),
+                             from_planet=0)
 
     def orbit_chosen(self, d):
         self.ph_body.get_parent().set_opacity(1)
         if not d:
             return
         # shortcut: switching which device this window shows needs multi-device support (roadmap); say what it is
-        if d.get("status") == "this computer":
-            self.toast(f"{d['name']} is this computer")
+        if d.get("online"):
+            self.toast(f"{d['name']} is the phone shown here")
         else:
             self.toast(f"{d['name']} isn't connected. Open Orbit Link on it to connect")
 

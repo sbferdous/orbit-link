@@ -206,6 +206,7 @@ class OrbitMenu(Gtk.Widget):
         self.pal, self.on_choose = palette, on_choose
         self.clock = clock  # recordings pass a fake clock; live runs use the frame clock
         self.devices, self.current, self.origin = [], None, (0.0, 0.0, 1.0)
+        self.from_i = None
         t = self.now()
         self.open_s = Spring(0, 0, t)
         self.t_open = t
@@ -260,7 +261,7 @@ class OrbitMenu(Gtk.Widget):
         t = self.now()
         self.queue_draw()
         # planets keep turning while the menu is open, so ticking only stops once it has closed
-        if not self.is_open and self.open_s.done(t):
+        if self.closed(t):
             self.tick_id = 0
             self.settled(t)
             return GLib.SOURCE_REMOVE
@@ -272,6 +273,10 @@ class OrbitMenu(Gtk.Widget):
             chosen, self.chosen = self.chosen, None
             if self.on_choose:
                 self.on_choose(chosen)
+
+    def closed(self, t):
+        """Folded away far enough to hand back to the page; the spring's last tail is invisible."""
+        return not self.is_open and abs(self.open_s.value(t)) < 0.02
 
     @property
     def is_open(self):
@@ -295,9 +300,13 @@ class OrbitMenu(Gtk.Widget):
         return self.yaw, CAM_PITCH
 
     # ---- what callers use ----
-    def open(self, devices, current, origin):
-        """origin: (x, y, scale) of the card's model in this widget's coordinates, to lift it from there."""
+    def open(self, devices, current, origin, from_planet=None):
+        """origin: (x, y, scale) of the card's model in this widget's coordinates, to lift it from there.
+
+        from_planet: the card shows that planet rather than the sun (the app shows the *other* device; the
+        sun is always the one in your hand), so that planet flies from the card to its orbit instead."""
         self.devices, self.current, self.origin, self.chosen = devices, current, origin, None
+        self.from_i = from_planet
         self.sel = 0
         self.t_open = self.cam_t = self.now()
         self.drag_yaw = None
@@ -410,13 +419,16 @@ class OrbitMenu(Gtk.Widget):
         for i, d in enumerate(self.devices):
             # each planet rides out on its own slightly later spring: they arrive one after another
             pi_ = Spring(0, 1, self.open_s.t0 + 0.05 * i, 0, 11.0, 0.74).value(t) if self.is_open else p
+            if i == self.from_i:
+                pi_ = 1.0  # it flies from the card straight to its place on the orbit (below)
             pi_ = max(-0.2, pi_)
             th = self.theta(i, t) - (1 - pi_) * 1.8  # sweep out along the orbit, not straight out
             x, y, s, z = self.project(orbit_point(i, th, orbit_radius(i) * max(0.0, pi_)), cam)
             near = max(0.0, min(1.0, 0.5 - z / (2 * orbit_radius(len(self.devices)))))  # 1 nearest, 0 far
             scale = 0.72 * s * (0.35 + 0.65 * max(0.0, min(1.0, pi_)))
             alpha = (0.45 + 0.55 * near) * max(0.0, min(1.0, pi_ * 1.4))
-            if d is self.chosen and self.glide:  # the pick glides into the card while the system folds away
+            back_to_card = i == self.from_i and not (self.glide and d is not self.chosen)
+            if (d is self.chosen and self.glide) or back_to_card:  # to or from the card's place
                 q = 1 - a
                 ox, oy_, os_ = self.origin
                 x, y = x + (ox - x) * q, y + (oy_ - y) * q
@@ -504,10 +516,13 @@ class OrbitMenu(Gtk.Widget):
             return
         q = max(0.0, min(1.0, p))
         ox, oy, os_ = self.origin
-        x, y = ox + (cx - ox) * p, oy + (cy - oy) * p
-        s = os_ + (SUN_SCALE - os_) * p
+        if self.from_i is not None:  # the card showed a planet: the sun rises in the middle instead
+            x, y, s = cx, cy, SUN_SCALE * (0.6 + 0.4 * p)
+        else:
+            x, y = ox + (cx - ox) * p, oy + (cy - oy) * p
+            s = os_ + (SUN_SCALE - os_) * p
         snap.save()
-        snap.push_opacity(q if self.glide else 1.0)  # gives way when a planet takes its place
+        snap.push_opacity(q if self.glide or self.from_i is not None else 1.0)
         snap.translate(point(x, y))
         snap.scale(s, s)
         draw_device(snap, self.current["kind"], self.pal, self.current.get("screen"), lift=q)
@@ -646,7 +661,7 @@ def run_script(win, menu, open_menu, out, fake, fps=30):
         if act:
             act()
             return True  # let the action's first frame lay out before capturing
-        if menu.open_s.to == 0 and menu.get_can_target() and menu.open_s.done(fake["t"]):
+        if menu.get_can_target() and menu.closed(fake["t"]):
             menu.settled(fake["t"])
         snap = Gtk.Snapshot()
         Gtk.WidgetPaintable(widget=win).snapshot(snap, win.get_width(), win.get_height())
