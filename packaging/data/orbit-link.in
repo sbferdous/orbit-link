@@ -1,9 +1,11 @@
 #!/bin/sh
 # Orbit Link. No arguments: the window. --check: what this computer still needs. --daemon: the background service.
+# status, send, clip, ring, caffeine, help: from the terminal (desktop/cli.py).
 APP="@APPDIR@"
 case "$1" in
     --check) shift; exec python3 -I "$APP/desktop/system.py" "$@" ;;
     --daemon) shift; exec python3 -I "$APP/desktop/orbitd.py" "$@" ;;
+    status|send|clip|ring|caffeine|help|-h|--help) exec python3 -I "$APP/desktop/cli.py" "$@" ;;
     --version) echo "Orbit Link @VERSION@"; exit 0 ;;
 esac
 exec python3 -I "$APP/desktop/orbit.py" "$@"

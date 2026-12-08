@@ -145,6 +145,18 @@ curl -fsSL https://raw.githubusercontent.com/sbferdous/orbit-link/main/install.s
 
 </details>
 
+## From the terminal
+
+```sh
+orbit-link status              # is the phone connected, its battery, Caffeine Mode
+orbit-link send photo.jpg      # files land in the phone's Downloads
+echo hello | orbit-link clip   # text onto the phone's clipboard
+orbit-link ring                # find my phone (orbit-link ring stop)
+orbit-link caffeine on         # stay awake with the lid closed
+```
+
+It exits non-zero when the phone isn't connected, so scripts can tell.
+
 ## How it works
 
 ```mermaid
