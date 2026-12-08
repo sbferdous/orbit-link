@@ -26,6 +26,7 @@ check:
 test: check
 	python3 -I desktop/screen.py --selftest
 	python3 -I desktop/orbit.py --selftest
+	python3 -I desktop/orbitmenu.py --selftest
 
 # the app itself, the launcher, the menu entry, the icon, the store listing and the user service
 install-app:
