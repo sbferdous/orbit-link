@@ -1,5 +1,5 @@
 Name:           orbit-link
-Version:        0.1.1
+Version:        0.1.2
 Release:        1%{?dist}
 Summary:        Your Android phone and this computer, as one
 License:        GPL-3.0-or-later AND MIT AND OFL-1.1
@@ -84,6 +84,12 @@ if [ "$1" -eq 0 ]; then systemctl --global disable orbit-link.service >/dev/null
 %{_prefix}/lib/firewalld/services/orbit-link.xml
 
 %changelog
+* Tue Dec 08 2026 sbferdous - 0.1.2-1
+- Orbit menu: tap the device on Home to see all your devices orbiting the one in your hand
+- Find my phone: rising alarm, torch, vibration and voice; stop it from the computer
+- The phone finds the computer on the phone's own hotspot and on Wi-Fi without internet
+- The phone app tells you when an update is out
+
 * Tue Dec 08 2026 sbferdous - 0.1.1-1
 - The setup guide's QR code downloads the phone app directly
 

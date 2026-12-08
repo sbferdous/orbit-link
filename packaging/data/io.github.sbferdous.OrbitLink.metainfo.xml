@@ -41,6 +41,13 @@
     <color type="primary" scheme_preference="dark">#1C1D20</color>
   </branding>
   <releases>
+    <release version="0.1.2" date="2026-12-08">
+      <description>
+        <p>Tap the device on Home to see all your devices orbiting the one in your hand.</p>
+        <p>Find my phone now raises its alarm gradually, flashes the torch, vibrates and speaks, and you can stop it from the computer.</p>
+        <p>The phone finds the computer on its own hotspot and on Wi-Fi without internet.</p>
+      </description>
+    </release>
     <release version="0.1.1" date="2026-12-08">
       <description>
         <p>The setup guide's QR code now downloads the phone app directly.</p>

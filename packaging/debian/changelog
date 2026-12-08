@@ -1,3 +1,15 @@
+orbit-link (0.1.2-1) noble; urgency=medium
+
+  * Orbit menu: tap the device on Home to see all your devices orbiting the
+    one in your hand.
+  * Find my phone: rising alarm, torch, vibration and voice; stop it from
+    the computer.
+  * The phone finds the computer on the phone's own hotspot and on Wi-Fi
+    without internet.
+  * The phone app tells you when an update is out.
+
+ -- sbferdous <sbferdous@users.noreply.github.com>  Tue, 08 Dec 2026 22:00:00 +0000
+
 orbit-link (0.1.1-1) noble; urgency=medium
 
   * The setup guide's QR code downloads the phone app directly.
