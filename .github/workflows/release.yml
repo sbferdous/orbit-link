@@ -46,8 +46,11 @@ jobs:
           if [ -n "$KEYSTORE_B64" ]; then
             echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
             echo "ORBIT_KEYSTORE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+          elif [ "$GITHUB_REF_TYPE" = tag ]; then
+            # a release signed with a throwaway key could never be updated by the real one
+            echo "::error::Set the ANDROID_KEYSTORE_B64 secret before releasing (packaging/PUBLISHING.md)"; exit 1
           else
-            echo "::warning::No ANDROID_KEYSTORE_B64 secret: the APK is signed with a throwaway debug key"
+            echo "::warning::No ANDROID_KEYSTORE_B64 secret: this test APK is signed with a throwaway debug key"
           fi
       - name: Build
         working-directory: android

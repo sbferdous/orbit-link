@@ -20,8 +20,8 @@ android {
         if (keystore != null) create("release") {
             storeFile = keystore
             storePassword = System.getenv("ORBIT_KEYSTORE_PASSWORD")
-            keyAlias = System.getenv("ORBIT_KEY_ALIAS") ?: "orbit-link"
-            keyPassword = System.getenv("ORBIT_KEY_PASSWORD") ?: System.getenv("ORBIT_KEYSTORE_PASSWORD")
+            keyAlias = System.getenv("ORBIT_KEY_ALIAS")?.ifEmpty { null } ?: "orbit-link"
+            keyPassword = System.getenv("ORBIT_KEY_PASSWORD")?.ifEmpty { null } ?: System.getenv("ORBIT_KEYSTORE_PASSWORD")  // CI passes unset secrets as ""
         }
     }
     buildTypes {
