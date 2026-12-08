@@ -383,7 +383,7 @@ object PhoneSide {
 
     /** tell: let the laptop know, so its Find button stops showing "Stop" (not when the laptop asked). */
     fun stopRing(tell: Boolean = true) {
-        val was = ringtone != null
+        val was = ringStep != null || ringtone != null  // a phone with no ringtone still vibrates and flashes
         ringStep?.let { main.removeCallbacks(it) }
         ringStep = null
         ringtone?.stop()

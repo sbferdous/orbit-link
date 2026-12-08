@@ -347,6 +347,8 @@ private fun SettingsSheet(openTour: () -> Unit, onDismiss: () -> Unit) {
                 androidx.compose.material3.Slider(
                     value = speed, onValueChange = { OrbitLink.setPointerSpeed((it * 10).roundToInt() / 10f) },
                     valueRange = 0.4f..2f, modifier = Modifier.weight(1f),
+                    colors = androidx.compose.material3.SliderDefaults.colors(thumbColor = Orbit.Text,  // as Volume on Home
+                        activeTrackColor = Orbit.Text, inactiveTrackColor = Orbit.Line),
                 )
                 Text("${"%.1f".format(speed)}×", fontFamily = Orbit.Mono, modifier = Modifier.width(44.dp), textAlign = TextAlign.End)
             }
@@ -428,7 +430,7 @@ private fun PhoneFeatures(colors: androidx.compose.material3.ListItemColors) {
         ask.launch(arrayOf(Manifest.permission.READ_PHONE_STATE))
     }
     Feature(Icons.Rounded.NotificationsActive, "Alerts from the laptop", "Battery warnings, received files, find my phone",
-        has(Manifest.permission.POST_NOTIFICATIONS)) {
+        android.os.Build.VERSION.SDK_INT < 33 || has(Manifest.permission.POST_NOTIFICATIONS)) {  // a runtime permission only from 13
         ask.launch(arrayOf(Manifest.permission.POST_NOTIFICATIONS))
     }
     var bg by remember { mutableStateOf(LinkService.enabled(ctx)) }

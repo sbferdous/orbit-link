@@ -324,10 +324,36 @@ def record_phone(out):
     time.sleep(1)
     closed = shot(2)
     video(shots, os.path.join(out, "phone.mp4"), 2)
+    toured = phone_pages(os.path.join(out, "pages"))
     return [("Phone: Home shows the demo laptop", True),
             ("Phone: tapping the laptop opens the orbit menu", moved(home, opened) > 8),
             ("Phone: the planets go round on their own", moved(opened, last, (.05, .2, .95, .7)) > 0.6),
-            ("Phone: Back closes the menu again", back and moved(home, closed) < 3)]
+            ("Phone: Back closes the menu again", back and moved(home, closed) < 3),
+            ("Phone: every tab and Settings open, in dark and light", toured)]
+
+
+def phone_pages(folder):
+    """Every tab and the Settings sheet, in dark and light: pages/phone-<mode>-<page>.png. True if all opened."""
+    os.makedirs(folder, exist_ok=True)
+    ok = True
+    for mode in ("dark", "light"):
+        adb("shell", "cmd", "uimode", "night", "yes" if mode == "dark" else "no")
+        time.sleep(3)  # the app restarts its screen for the new mode
+        for page in ("Home", "Touchpad", "Monitor", "Apps", "Commands", "Settings"):
+            ui = wait_for('text="Home"', 15) or ""  # the tab bar: always there
+            where = bounds(ui, f'content-desc="{page}"') if page == "Settings" else bounds(ui, f'text="{page}"')
+            if not where:
+                ok = False
+                continue
+            adb("shell", "input", "tap", *map(str, where))
+            time.sleep(2.5)
+            with open(os.path.join(folder, f"phone-{mode}-{page.lower()}.png"), "wb") as f:
+                f.write(adb("exec-out", "screencap", "-p").stdout)
+            if page == "Settings":
+                adb("shell", "input", "keyevent", "KEYCODE_BACK")
+                time.sleep(1)
+    adb("shell", "cmd", "uimode", "night", "no")
+    return ok
 
 
 # ---------------------------------------------------------------- the page
