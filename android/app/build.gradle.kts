@@ -10,8 +10,8 @@ android {
         applicationId = "io.github.sbferdous.orbitlink"
         minSdk = 29
         targetSdk = 36
-        versionCode = 3
-        versionName = "0.1.2"
+        versionCode = 4
+        versionName = "0.1.3"
     }
     // Release key from the environment (CI secrets); the keystore itself never goes in the repo.
     // Without it, release builds fall back to the debug key so local builds still install.

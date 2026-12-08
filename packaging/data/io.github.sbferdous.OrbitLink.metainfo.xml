@@ -41,6 +41,13 @@
     <color type="primary" scheme_preference="dark">#1C1D20</color>
   </branding>
   <releases>
+    <release version="0.1.3" date="2026-12-09">
+      <description>
+        <p>The devices in the orbit menu now visibly travel round, and closing it leaves no ghost behind.</p>
+        <p>A coffee cup in the system tray while Caffeine Mode is on.</p>
+        <p>Sharing to Orbit Link works on Android 10 to 12, and Find my phone always stops cleanly.</p>
+      </description>
+    </release>
     <release version="0.1.2" date="2026-12-08">
       <description>
         <p>Tap the device on Home to see all your devices orbiting the one in your hand.</p>

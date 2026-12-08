@@ -1,5 +1,5 @@
 Name:           orbit-link
-Version:        0.1.2
+Version:        0.1.3
 Release:        1%{?dist}
 Summary:        Your Android phone and this computer, as one
 License:        GPL-3.0-or-later AND MIT AND OFL-1.1
@@ -84,6 +84,12 @@ if [ "$1" -eq 0 ]; then systemctl --global disable orbit-link.service >/dev/null
 %{_prefix}/lib/firewalld/services/orbit-link.xml
 
 %changelog
+* Wed Dec 09 2026 sbferdous - 0.1.3-1
+- Orbit menu: the devices visibly travel round; no ghost after closing it
+- Caffeine Mode shows a coffee cup in the system tray while it's on
+- Phone: sharing works on Android 10-12; Find my phone always stops cleanly
+- Webcam page text readable in light mode
+
 * Tue Dec 08 2026 sbferdous - 0.1.2-1
 - Orbit menu: tap the device on Home to see all your devices orbiting the one in your hand
 - Find my phone: rising alarm, torch, vibration and voice; stop it from the computer
