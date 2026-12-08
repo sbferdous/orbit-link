@@ -18,13 +18,11 @@ gi.require_version("Gsk", "4.0")
 from gi.repository import Adw, Gdk, Gio, GLib, Graphene, Gsk, Gtk, Pango  # noqa: E402
 
 YEAR = 24.0       # seconds for the innermost planet to go round once; outer ones are slower (Kepler)
-CAM_PITCH = 0.32  # the camera starts a little above the sun, looking down at it
+CAM_PITCH = 0.42  # how far above the orbits' plane the camera looks from (radians)
 CAM_DIST = 9.0    # how far the camera sits from the sun, in orbit units: smaller = stronger perspective
 SUN_SCALE = 1.15
-
-# each orbit's own tilt, like planets': (inclination, and the direction it tilts towards), in degrees.
-# Nearly flat, steep, edge-on from the top, 45° — so paths cross and come from every side.
-ORBITS = [(12, 0), (58, 35), (35, 140), (82, 250), (45, 300), (70, 95), (25, 200), (88, 160)]
+SUN_LIFT = 44     # the sun stands this many pixels above the plane, so the nearest orbit clears it
+FOLLOW = 7.0      # how quickly the camera swings to the chosen device (per second): a swoop, not a cut
 
 
 class Spring:
@@ -67,16 +65,18 @@ def start_angle(i):
 
 
 def orbit_radius(i):
-    return 2.0 + 0.75 * i
+    return 2.4 + 0.7 * i
 
 
 def orbit_point(i, theta, r):
-    """Where on orbit i (radius r) angle theta is, in world space: x right, y up, z away from the viewer."""
-    inc, node = (math.radians(v) for v in ORBITS[i % len(ORBITS)])
-    x, z = r * math.cos(theta), r * math.sin(theta)
-    y, z = -z * math.sin(inc), z * math.cos(inc)              # tilt the orbit by its inclination
-    return (x * math.cos(node) + z * math.sin(node), y,     # then turn the tilt to its own direction
-            -x * math.sin(node) + z * math.cos(node))
+    """Where on orbit i (radius r) angle theta is, in world space: x right, y up, z away from the viewer.
+    Every orbit lies in one plane around the sun, each at its own distance, like the solar system."""
+    return r * math.cos(theta), 0.0, r * math.sin(theta)
+
+
+def facing(theta):
+    """The camera yaw that puts a planet at angle theta straight in front of the viewer."""
+    return -math.pi / 2 - theta
 
 
 def view(P, yaw, pitch):
@@ -209,8 +209,8 @@ class OrbitMenu(Gtk.Widget):
         t = self.now()
         self.open_s = Spring(0, 0, t)
         self.t_open = t
-        self.cam = [0.0, CAM_PITCH]     # yaw, pitch the camera shows now
-        self.cam_to = [0.0, CAM_PITCH]  # where scrolling and dragging have sent it; it follows quickly
+        self.yaw = 0.0          # where the camera looks from now; it follows the selected planet
+        self.drag_yaw = None    # while dragging, the camera goes where the finger puts it instead
         self.cam_t = t
         self.sel = 0           # the planet with its details shown (hover, arrows)
         self.chosen = None
@@ -230,8 +230,8 @@ class OrbitMenu(Gtk.Widget):
         hover = Gtk.EventControllerMotion()
         hover.connect("motion", self.on_hover)
         self.add_controller(hover)
-        scroll = Gtk.EventControllerScroll(flags=Gtk.EventControllerScrollFlags.BOTH_AXES)
-        scroll.connect("scroll", lambda _c, dx, dy: self.turn(dy * 0.22, dx * 0.12) or True)
+        scroll = Gtk.EventControllerScroll(flags=Gtk.EventControllerScrollFlags.BOTH_AXES | Gtk.EventControllerScrollFlags.DISCRETE)
+        scroll.connect("scroll", lambda _c, dx, dy: self.select(1 if (dy or dx) > 0 else -1) or True)
         self.add_controller(scroll)
         keys = Gtk.EventControllerKey()
         keys.connect("key-pressed", self.on_key)
@@ -281,11 +281,16 @@ class OrbitMenu(Gtk.Widget):
         return start_angle(i) + orbit_speed(i, len(self.devices)) * run
 
     def camera(self, t):
-        """The camera follows where it was sent within about a tenth of a second."""
-        k = 1 - math.exp(-max(0.0, t - self.cam_t) * 20) if self.motion else 1.0
-        self.cam = [c + (to - c) * k for c, to in zip(self.cam, self.cam_to)]
+        """Yaw this frame: swinging round (the short way) to keep the selected planet in front."""
+        if self.drag_yaw is not None:
+            self.yaw = self.drag_yaw
+        elif self.devices:
+            want = facing(self.theta(self.sel, t))
+            want = self.yaw + math.remainder(want - self.yaw, 2 * math.pi)
+            k = 1 - math.exp(-max(0.0, t - self.cam_t) * FOLLOW) if self.motion else 1.0
+            self.yaw += (want - self.yaw) * k
         self.cam_t = t
-        return self.cam
+        return self.yaw, CAM_PITCH
 
     # ---- what callers use ----
     def open(self, devices, current, origin):
@@ -293,7 +298,8 @@ class OrbitMenu(Gtk.Widget):
         self.devices, self.current, self.origin, self.chosen = devices, current, origin, None
         self.sel = 0
         self.t_open = self.cam_t = self.now()
-        self.cam, self.cam_to = [0.0, CAM_PITCH], [0.0, CAM_PITCH]
+        self.drag_yaw = None
+        self.yaw = facing(self.theta(0, self.t_open))  # opens with the first device in front
         self.open_s = self.spring(self.open_s.value(self.now()), 1, w=11.0, z=0.8)
         self.set_can_target(True)
         self.grab_focus()
@@ -304,14 +310,6 @@ class OrbitMenu(Gtk.Widget):
             return
         self.chosen = chosen
         self.open_s = self.spring(self.open_s.value(self.now()), 0, w=15.0, z=0.92)
-        self.animate()
-
-    def turn(self, dyaw, dpitch):
-        """Swing the camera round the sun (radians); it can look from below up to straight down."""
-        if not self.is_open:
-            return
-        self.cam_to[0] += dyaw
-        self.cam_to[1] = max(-1.2, min(1.45, self.cam_to[1] + dpitch))
         self.animate()
 
     def select(self, d):
@@ -345,28 +343,29 @@ class OrbitMenu(Gtk.Widget):
 
     def on_drag_begin(self, _g, x, y):
         self.dragging = False
-        self.drag_last = (0.0, 0.0)
 
     def on_drag_update(self, _g, dx, dy):
-        if not self.dragging and math.hypot(dx, dy) < 6:
+        if not self.dragging and abs(dx) < 6:
             return  # a tap, not a turn
-        self.dragging = True
-        k = 3.2 / max(self.get_width(), 1)  # dragging across the window turns the camera about half round
-        self.turn(-(dx - self.drag_last[0]) * k, (dy - self.drag_last[1]) * k)
-        self.drag_last = (dx, dy)
+        if not self.dragging:
+            self.dragging, self.drag_yaw0 = True, self.yaw
+        self.drag_yaw = self.drag_yaw0 + dx * 3.2 / max(self.get_width(), 1)  # the system turns with the finger
+        self.animate()
 
     def on_drag_end(self, *_):
+        if self.drag_yaw is not None:  # let go: the planet nearest the front is the one shown
+            t = self.now()
+            n = len(self.devices)
+            self.sel = min(range(n), key=lambda i: view(orbit_point(i, self.theta(i, t), 1.0), self.yaw, CAM_PITCH)[2]
+                           ) if n else 0
+            self.drag_yaw = None
         GLib.idle_add(lambda: setattr(self, "dragging", False))  # the click after a drag is not a pick
 
     def on_key(self, _c, keyval, _code, _state):
-        if keyval in (Gdk.KEY_Right, Gdk.KEY_Tab):
+        if keyval in (Gdk.KEY_Right, Gdk.KEY_Down, Gdk.KEY_Tab):
             self.select(1)
-        elif keyval == Gdk.KEY_Left:
+        elif keyval in (Gdk.KEY_Left, Gdk.KEY_Up):
             self.select(-1)
-        elif keyval == Gdk.KEY_Up:
-            self.turn(0, 0.2)
-        elif keyval == Gdk.KEY_Down:
-            self.turn(0, -0.2)
         elif keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter, Gdk.KEY_space) and self.devices:
             self.pick(self.sel)
         elif keyval == Gdk.KEY_Escape:
@@ -377,7 +376,7 @@ class OrbitMenu(Gtk.Widget):
 
     # ---- drawing ----
     def centre(self):
-        return self.get_width() / 2, self.get_height() * 0.47
+        return self.get_width() / 2, self.get_height() * 0.40
 
     def lens(self):
         """Pixels per world unit at the sun's distance, sized so the outermost orbit fits the window."""
@@ -388,6 +387,7 @@ class OrbitMenu(Gtk.Widget):
         """World point → (screen x, screen y, perspective scale, depth: <0 in front of the sun)."""
         x, y, z = view(P, *cam)
         cx, cy = self.centre()
+        cy += SUN_LIFT
         s = CAM_DIST / (CAM_DIST + z)
         f = self.lens()
         return cx + x * f * s, cy - y * f * s, s, z
@@ -438,7 +438,7 @@ class OrbitMenu(Gtk.Widget):
         for it in planets:  # names last, so no planet covers one
             self.draw_name(snap, *it, a)
         if self.devices and self.chosen is None:
-            self.text(snap, "scroll or drag to look around · click a device to switch · esc to close",
+            self.text(snap, "scroll to bring the next device forward · click to switch · esc to close",
                       f"{self.pal['sans']} 10", self.pal["faint"], a * 0.9, cx, H - 34)
 
     def orbit_paths(self, i, cam, a):
@@ -623,10 +623,9 @@ def demo(record=None):
 def run_script(win, menu, open_menu, out, fake, fps=30):
     """A scripted visit, rendered frame by frame against a fake clock: open, turn, turn back, pick."""
     os.makedirs(out, exist_ok=True)
-    script = [(0.5, None), (0.0, open_menu), (2.0, None)] + \
-        [x for _ in range(14) for x in [(0.0, lambda: menu.turn(0.09, 0.0)), (1 / fps, None)]] + [(1.0, None)] + \
-        [x for _ in range(10) for x in [(0.0, lambda: menu.turn(0.0, 0.09)), (1 / fps, None)]] + [(1.2, None)] + \
-        [(0.0, lambda: menu.select(2)), (1.2, None), (0.0, lambda: menu.pick(menu.sel)), (1.3, None)]
+    script = [(0.5, None), (0.0, open_menu), (1.6, None), (0.0, lambda: menu.select(1)), (1.3, None),
+              (0.0, lambda: menu.select(1)), (1.3, None), (0.0, lambda: menu.select(1)), (1.3, None),
+              (0.0, lambda: menu.select(-1)), (1.3, None), (0.0, lambda: menu.pick(menu.sel)), (1.3, None)]
     frames = []  # one entry per frame: the action to run first (or None)
     for hold, act in script:
         if act:
@@ -666,14 +665,10 @@ def selftest():
     s = Spring(0, 1, 0)
     assert s.value(-1) == 0 and abs(s.value(3) - 1) < 1e-3 and s.done(3) and not s.done(0.05)
     assert max(s.value(k / 100) for k in range(100)) > 1.0, "a slight overshoot is the swoop"
-    flat = view(orbit_point(0, 1.0, 2.0), 0.0, 0.0)
-    assert abs(view(orbit_point(3, 0.0, 0.0), 0.3, 0.3)[0]) < 1e-12, "the sun stays at the centre"
-
-    ORBITS.insert(0, (90, 0))  # an orbit standing upright, seen from the side: a full circle facing us
-    q = view(orbit_point(0, math.pi / 2, 2.0), 0.0, 0.0)
-    assert abs(q[1] + 2.0) < 1e-9 and abs(q[2]) < 1e-9
-    ORBITS.pop(0)
-    assert abs(math.hypot(*flat) - 2.0) < 1e-9, "turning the camera never changes distances"
+    for th in (0.0, 1.0, 4.0):  # the camera's facing() puts that planet nearest the viewer
+        near = view(orbit_point(2, th, 3.0), facing(th), CAM_PITCH)[2]
+        assert all(near <= view(orbit_point(2, th + k / 10, 3.0), facing(th), CAM_PITCH)[2] + 1e-9 for k in range(63))
+        assert abs(view(orbit_point(2, th, 3.0), facing(th), CAM_PITCH)[0]) < 1e-9, "and straight ahead"
     assert orbit_speed(0, 5) > orbit_speed(1, 5) > orbit_speed(4, 5) > 0, "inner planets are faster"
     assert abs(orbit_speed(0, 5) * YEAR - 2 * math.pi) < 1e-9
     v = Spring(0, 1, 0, v0=5).velocity(0.0)
