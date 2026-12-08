@@ -35,6 +35,7 @@ import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.ScreenShare
 import androidx.compose.material.icons.rounded.Screenshot
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
@@ -366,10 +367,14 @@ private fun QuickActions(st: JSONObject) {
     val slept by OrbitLink.sleeping.collectAsState()
     val haptic = LocalHapticFeedback.current
     fun run(id: String, done: String) = OrbitLink.act(JSONObject().put("t", "run").put("cmd", id), done)
+    val ctx = androidx.compose.ui.platform.LocalContext.current
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         listOf(
             Triple(Icons.Rounded.Lock, (if (st.optBoolean("locked")) "Locked" else "Lock") to st.optBoolean("locked")) { run("lock", "Laptop locked") },
             Triple(Icons.Rounded.Bedtime, (if (slept && link != LinkState.Online) "Asleep" else "Sleep") to (slept && link != LinkState.Online)) { sleep = true },
+            Triple(Icons.Rounded.ScreenShare, "Screen" to false) {  // the laptop's own screen, lid open or closed
+                ctx.startActivity(android.content.Intent(ctx, ScreenActivity::class.java).putExtra("view", true))
+            },
             Triple(Icons.Rounded.Screenshot, "Screenshot" to false) { run("screenshot", "Screenshot taken") },
             Triple(Icons.Rounded.VolumeOff, (if (st.optJSONObject("volume")?.optBoolean("muted") == true) "Muted" else "Mute") to
                 (st.optJSONObject("volume")?.optBoolean("muted") == true)) { run("mute", "Sound toggled") },

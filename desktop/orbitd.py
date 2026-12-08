@@ -976,6 +976,13 @@ class Hub:
             fut.cancel()
         self.waiters.clear()
         await self.broadcast(self.snapshot())
+        asyncio.create_task(self.stop_view_later())
+
+    async def stop_view_later(self):
+        """The phone dropped off while showing this laptop's screen: stop sharing it unless it's back in a minute."""
+        await asyncio.sleep(60)
+        if not self.ws and read_json(os.path.join(CONF_DIR, "screen.json"), {}).get("mode") == "view":
+            await exe(sys.executable, "-I", SCREEN, "off", timeout=25)
 
     async def ask(self, msg, timeout=20):
         if not self.ws:
@@ -1320,7 +1327,7 @@ class Server:
             do = m.get("do")
             if do == "layout":
                 args = ["layout", str(m.get("side", "")), str(m.get("orient", "")), str(m.get("text", ""))]
-            elif do in ("terminal", "move", "status"):
+            elif do in ("terminal", "move", "status", "view"):
                 args = [do]
             else:
                 args = ["on", str(m.get("size", ""))[:20]] if m.get("on") else ["off"]
@@ -1329,6 +1336,8 @@ class Server:
                 res = json.loads(out.splitlines()[-1])
             except (ValueError, IndexError):
                 res = {"error": out}
+            if do == "view" and res.get("viewing"):  # never watched unseen
+                await notify("Your phone is viewing this screen", "It stops when you close it on the phone")
             return {"t": "screen", "ok": ok, **res}
         elif t == "subscribe":
             return None

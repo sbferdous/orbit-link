@@ -61,8 +61,12 @@ import org.json.JSONObject
 import kotlin.concurrent.thread
 import kotlin.math.abs
 
-/** The phone as the laptop's second screen, drawn by Orbit itself (no VNC app needed). */
+/**
+ * The phone as the laptop's second screen, drawn by Orbit itself (no VNC app needed).
+ * With the extra "view": the laptop's own screen instead, lid open or closed; it stops when this closes.
+ */
 class ScreenActivity : ComponentActivity() {
+    private val viewing by lazy { intent.getBooleanExtra("view", false) }
     private lateinit var fb: FbView
     private var rfb: Rfb? = null
     private var status by mutableStateOf("Connecting…")
@@ -89,13 +93,16 @@ class ScreenActivity : ComponentActivity() {
 
     private fun start() {
         status = "Connecting…"
-        OrbitLink.request(JSONObject().put("t", "screen").put("do", "status")) { r ->
+        OrbitLink.request(JSONObject().put("t", "screen").put("do", if (viewing) "view" else "status")) { r ->
             layout = r.optJSONObject("layout") ?: JSONObject()
             runOnUiThread {
-                requestedOrientation = if (layout.optBoolean("portrait")) ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+                requestedOrientation = if (!viewing && layout.optBoolean("portrait")) ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
                 else ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
             }
-            if (!r.optBoolean("on")) { status = "The second screen is off. Turn it on from Home."; return@request }
+            if (viewing && !r.optBoolean("viewing")) {
+                status = r.optString("error").ifEmpty { "Couldn't show the laptop's screen" }; return@request
+            }
+            if (!viewing && !r.optBoolean("on")) { status = "The second screen is off. Turn it on from Home."; return@request }
             val tls = OrbitLink.pinnedTls() ?: run { status = "Pair with the laptop first"; return@request }
             thread(name = "rfb") {
                 val c = Rfb(OrbitLink.host(), r.optInt("port", 47393), r.optString("user"), r.optString("password"), tls)
@@ -119,6 +126,7 @@ class ScreenActivity : ComponentActivity() {
 
     override fun onDestroy() {
         rfb?.close()
+        if (viewing && isFinishing) OrbitLink.request(JSONObject().put("t", "screen").put("on", false)) {}  // stop sharing
         super.onDestroy()
     }
 
@@ -151,9 +159,9 @@ class ScreenActivity : ComponentActivity() {
             Row(Modifier.align(Alignment.TopEnd).padding(top = 10.dp, end = 12.dp).clip(RoundedCornerShape(11.dp))
                 .background(Color(0xE61A1B1E)).padding(4.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                 Tool(Icons.Rounded.Keyboard, "Keyboard") { fb.keyboard() }
-                Tool(Icons.Rounded.Terminal, "Open a terminal here") { screenDo(JSONObject().put("do", "terminal")) }
-                Tool(Icons.AutoMirrored.Rounded.OpenInNew, "Move the laptop's window here") { screenDo(JSONObject().put("do", "move")) }
-                Tool(Icons.Rounded.TextFields, "Text size") {
+                if (!viewing) Tool(Icons.Rounded.Terminal, "Open a terminal here") { screenDo(JSONObject().put("do", "terminal")) }
+                if (!viewing) Tool(Icons.AutoMirrored.Rounded.OpenInNew, "Move the laptop's window here") { screenDo(JSONObject().put("do", "move")) }
+                if (!viewing) Tool(Icons.Rounded.TextFields, "Text size") {
                     val next = mapOf("S" to "M", "M" to "L", "L" to "S")[layout.optString("text", "M")] ?: "M"
                     layout.put("text", next)
                     OrbitLink.toast.value = "Text size $next"

@@ -2,6 +2,7 @@
 """Phone as a second screen: a virtual (headless) output on the compositor, streamed by wayvnc.
 
     screen.py on [WIDTHxHEIGHT]   create the output at the phone's size and start streaming
+    screen.py view                stream the laptop's own screen to the phone instead (works with the lid closed)
     screen.py off                 stop streaming and remove the output
     screen.py status              print {"on", "port", "user", "password", "output", "size", "layout"} as JSON
     screen.py layout SIDE ORIENT TEXT   where the phone sits (left/right/top/bottom), portrait/landscape, S/M/L;
@@ -135,9 +136,11 @@ def status():
             st = json.load(f)
     except (OSError, ValueError):
         pass
-    on = active()
-    return {"on": on, "port": PORT, "user": USER, "password": st.get("password", "") if on else "",
-            "output": st.get("output", ""), "size": st.get("size", ""), "layout": load_layout()}
+    live = active()
+    viewing = live and st.get("mode") == "view"
+    return {"on": live and not viewing, "viewing": viewing, "port": PORT, "user": USER,
+            "password": st.get("password", "") if live else "", "output": st.get("output", ""),
+            "size": st.get("size", ""), "layout": load_layout()}
 
 
 def session_env():
@@ -152,6 +155,8 @@ def session_env():
 
 def start(size):
     if active():
+        if status()["viewing"]:
+            raise RuntimeError("The phone is showing the laptop's screen right now; close that first")
         return status()
     if not shutil.which("wayvnc"):
         raise RuntimeError("wayvnc isn't installed (sudo dnf install wayvnc)")
@@ -169,6 +174,44 @@ def start(size):
         raise RuntimeError(f"Couldn't create a virtual screen: {out}")
     name = new[0]
     arrange(name, size, layout)
+    return serve(name, {"size": f"{w}x{h}", "compositor": comp})
+
+
+def main_output(outs):
+    """The laptop's own screen in wlr-randr JSON: the built-in panel if it's on, else any real enabled output."""
+    real = [o for o in outs if o.get("enabled") and not o["name"].startswith(("HEADLESS", "VIRTUAL"))]
+    return next((o for o in real if o["name"].startswith(("eDP", "LVDS", "DSI"))), real[0] if real else None)
+
+
+def view():
+    """The laptop's screen on the phone. Mango and most setups keep the panel running with the lid closed
+    (Caffeine Mode); where the lid turns it off, a virtual screen stands in so the windows have somewhere to be."""
+    st = status()
+    if st["viewing"]:
+        return st
+    if st["on"]:
+        raise RuntimeError("The phone is a second screen right now; turn that off first")
+    if not shutil.which("wayvnc"):
+        raise RuntimeError("wayvnc isn't installed (sudo dnf install wayvnc)")
+    ok, out = sh("wlr-randr", "--json")
+    main = main_output(json.loads(out)) if ok else None
+    if main:
+        return serve(main["name"], {"mode": "view", "size": "x".join(map(str, logical(main) or ()))})
+    comp = compositor()
+    if not comp:
+        raise RuntimeError("The laptop's screen is off and this compositor can't make a virtual one")
+    before = outputs()
+    {"mango": lambda: sh("mmsg", "dispatch", "create_virtual_output"), "sway": lambda: sh("swaymsg", "create_output"),
+     "hyprland": lambda: sh("hyprctl", "output", "create", "headless")}[comp]()
+    new = sorted(outputs() - before)
+    if not new:
+        raise RuntimeError("The laptop's screen is off and a virtual one couldn't be made")
+    sh("wlr-randr", "--output", new[0], "--custom-mode", "1920x1080", "--scale", "1.25")
+    return serve(new[0], {"mode": "view", "size": "1920x1080", "compositor": comp})
+
+
+def serve(name, state):
+    """Stream output `name` with wayvnc (one-time password, TLS) as the orbit-screen unit."""
     password = secrets.token_urlsafe(12)
     os.makedirs(CONF_DIR, exist_ok=True)
     fd = os.open(VNC_CONF, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -177,7 +220,7 @@ def start(size):
                 f"certificate_file={TLS_DIR}/cert.pem\nprivate_key_file={TLS_DIR}/key.pem\n")
     fd = os.open(STATE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w") as f:
-        json.dump({"output": name, "password": password, "size": f"{w}x{h}", "compositor": comp}, f)
+        json.dump({"output": name, "password": password, **state}, f)
     wl, rt = session_env()
     ok, out = sh("systemd-run", "--user", f"--unit={UNIT}", "--collect", "-p", "MemoryMax=300M",
                  "-p", "Nice=5", f"--setenv=WAYLAND_DISPLAY={wl}", f"--setenv=XDG_RUNTIME_DIR={rt}",
@@ -273,12 +316,16 @@ if __name__ == "__main__":
         assert clean_layout({"side": "up", "text": "XL"}) == DEFAULT_LAYOUT
         assert logical({"modes": [{"width": 2400, "height": 1080, "current": True}], "scale": 2,
                         "transform": "90"}) == (540, 1200)
+        assert main_output([{"name": "HEADLESS-1", "enabled": True}, {"name": "HDMI-A-1", "enabled": True},
+                            {"name": "eDP-1", "enabled": True}])["name"] == "eDP-1"
+        assert main_output([{"name": "eDP-1", "enabled": False}, {"name": "DP-2", "enabled": True}])["name"] == "DP-2"
+        assert main_output([{"name": "eDP-1", "enabled": False}]) is None
         print("screen selftest ok")
         sys.exit(0)
     cmd = sys.argv[1] if len(sys.argv) > 1 else "status"
     try:
         res = start(parse_size(sys.argv[2] if len(sys.argv) > 2 else "")) if cmd == "on" else \
-            stop() if cmd == "off" else set_layout(*(sys.argv[2:5] + ["", "", ""])[:3]) if cmd == "layout" else \
+            view() if cmd == "view" else stop() if cmd == "off" else set_layout(*(sys.argv[2:5] + ["", "", ""])[:3]) if cmd == "layout" else \
             terminal() if cmd == "terminal" else move_here() if cmd == "move" else status()
     except RuntimeError as e:
         print(json.dumps({"on": False, "error": str(e)}))
