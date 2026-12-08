@@ -199,9 +199,9 @@ fun OrbitMenuLayer() {
         val n = planets.size
         val yaw = m.camera(t, n)
         val cx = size.width / 2
-        val cy = size.height * .40f
-        val oy = cy + 44 * dp  // the sun stands above its plane so the nearest orbit clears it
-        val lens = min(size.width * .42f, size.height * .36f) / orbitRadius(max(n - 1, 0)).toFloat()
+        val cy = size.height * .34f
+        val oy = cy + 100 * dp  // the sun stands above its plane so the nearest planet passes below it
+        val lens = min(size.width * .46f, size.height * .36f) / orbitRadius(max(n - 1, 0)).toFloat()
         fun project(th: Double, r: Double): FloatArray {
             val v = view(th, r, yaw, CAM_PITCH)
             val s = (CAM_DIST / (CAM_DIST + v[2])).toFloat()
@@ -232,7 +232,7 @@ fun OrbitMenuLayer() {
             val q = project(th, orbitRadius(i) * max(0f, pi))
             val near = (.5f - q[3] / (2 * orbitRadius(n).toFloat())).coerceIn(0f, 1f)
             var x = q[0]; var y = q[1]
-            var scale = .72f * q[2] * (.35f + .65f * pi.coerceIn(0f, 1f))
+            var scale = .62f * q[2] * (.35f + .65f * pi.coerceIn(0f, 1f))
             var alpha = (.45f + .55f * near) * (pi * 1.4f).coerceIn(0f, 1f)
             var z = q[3]
             if (i == 0) {  // to and from the card
