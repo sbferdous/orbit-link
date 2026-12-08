@@ -15,10 +15,11 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 gi.require_version("Graphene", "1.0")
 gi.require_version("Gsk", "4.0")
-from gi.repository import Adw, Gdk, GLib, Graphene, Gsk, Gtk, Pango  # noqa: E402
+from gi.repository import Adw, Gdk, Gio, GLib, Graphene, Gsk, Gtk, Pango  # noqa: E402
 
-FRONT = math.pi / 2  # angle of the slot nearest the viewer (bottom of the ellipse)
-OFFSET = 70  # the orbit's centre sits this far below the centre device, so the front one clears it
+TILT = 0.38      # orbits are circles seen from above at an angle: height = width × TILT
+LIFT = 60        # the orbits' centre sits this far below the sun, so it stands on its system
+YEAR = 24.0      # seconds for the innermost planet to go round once; outer ones are slower (Kepler)
 
 
 class Spring:
@@ -49,14 +50,15 @@ class Spring:
         return dt > 0 and math.exp(-self.z * self.w * dt) * reach < 1e-3
 
 
-def slot_angle(i, n, rot):
-    """Where device i of n sits on the orbit, turned by rot (radians)."""
-    return FRONT + i * 2 * math.pi / n + rot
+def orbit_speed(i, n):
+    """Radians per second for planet i of n: Kepler's third law, so inner planets lap the outer ones."""
+    r = 1 + i * 0.55
+    return 2 * math.pi / YEAR / r ** 1.5
 
 
-def front_index(n, rot):
-    """The device nearest the front slot."""
-    return min(range(n), key=lambda i: abs(math.remainder(slot_angle(i, n, rot) - FRONT, 2 * math.pi)))
+def start_angle(i):
+    """Spread the planets out (golden angle), so they never start lined up."""
+    return math.pi / 2 + i * 2.39996
 
 
 def rgba(hexstr, alpha=1.0):
@@ -165,26 +167,30 @@ def fill_screen(snap, x, y, w, h, pal, screen):
 
 
 class OrbitMenu(Gtk.Widget):
-    """Covers its parent; open() it from the on-screen model, and on_choose(device) is called on a pick.
+    """A small solar system over its parent: the device the card shows is the sun, every other device a
+    planet on its own orbit, always slowly going round. open() it from the card's model; on_choose(device)
+    is called with the planet picked (or None when closed).
 
-    devices: dicts with name, kind (phone|laptop|desktop), online (bool), status (text), screen (texture
-    or None). current: the one the card shows, drawn in the centre.
+    devices: dicts with name, kind (phone|laptop|desktop), online (bool), status (text), screen (a
+    Gdk.Texture wallpaper, a colour string, or None). current: the device drawn as the sun.
     """
 
     def __init__(self, palette, on_choose=None, clock=None):
         super().__init__(focusable=True, can_target=False, overflow=Gtk.Overflow.HIDDEN)
         self.pal, self.on_choose = palette, on_choose
-        self.clock = clock  # tests and recordings pass a fake clock; live runs use the frame clock
+        self.clock = clock  # recordings pass a fake clock; live runs use the frame clock
         self.devices, self.current, self.origin = [], None, (0.0, 0.0, 1.0)
         t = self.now()
         self.open_s = Spring(0, 0, t)
-        self.rot_s = Spring(0, 0, t)
+        self.t_open = t
+        self.spin = 0.0        # extra turn added by dragging, shared by every planet
+        self.spin_v = 0.0      # what a flick leaves behind; it fades back to the normal pace
+        self.spin_t = t
+        self.sel = 0           # the planet with its details shown (hover, arrows)
         self.chosen = None
         self.hits = []
         self.tick_id = 0
-        self.drag_rot = None
-        self.dragged = False
-        self.pending = None  # (time, device): fold the ring once the pick has turned to the front
+        self.dragging = False
         self.motion = Gtk.Settings.get_default().get_property("gtk-enable-animations")
 
         click = Gtk.GestureClick()
@@ -195,8 +201,11 @@ class OrbitMenu(Gtk.Widget):
         drag.connect("drag-update", self.on_drag_update)
         drag.connect("drag-end", self.on_drag_end)
         self.add_controller(drag)
+        hover = Gtk.EventControllerMotion()
+        hover.connect("motion", self.on_hover)
+        self.add_controller(hover)
         scroll = Gtk.EventControllerScroll(flags=Gtk.EventControllerScrollFlags.BOTH_AXES | Gtk.EventControllerScrollFlags.DISCRETE)
-        scroll.connect("scroll", lambda _c, dx, dy: self.step(1 if (dy or dx) > 0 else -1) or True)
+        scroll.connect("scroll", lambda _c, dx, dy: self.select(1 if (dy or dx) > 0 else -1) or True)
         self.add_controller(scroll)
         keys = Gtk.EventControllerKey()
         keys.connect("key-pressed", self.on_key)
@@ -209,10 +218,10 @@ class OrbitMenu(Gtk.Widget):
         fc = self.get_frame_clock()
         return fc.get_frame_time() / 1e6 if fc else GLib.get_monotonic_time() / 1e6
 
-    def spring(self, frm, to, v0=0.0, delay=0.0, w=15.0, z=0.8):
-        if not self.motion:  # "reduce motion": jump straight to the end
+    def spring(self, frm, to, w=15.0, z=0.8):
+        if not self.motion:  # "reduce motion": no swoop
             return Spring(to, to, self.now())
-        return Spring(frm, to, self.now() + delay, v0, w, z)
+        return Spring(frm, to, self.now(), 0.0, w, z)
 
     def animate(self):
         if not self.tick_id and not self.clock:
@@ -221,37 +230,43 @@ class OrbitMenu(Gtk.Widget):
 
     def on_tick(self, *_):
         t = self.now()
-        self.poll(t)
         self.queue_draw()
-        if (self.open_s.done(t - 0.045 * len(self.devices)) and self.rot_s.done(t) and self.drag_rot is None
-                and self.pending is None):
+        # planets keep turning while the menu is open, so ticking only stops once it has closed
+        if not self.is_open and self.open_s.done(t):
             self.tick_id = 0
             self.settled(t)
             return GLib.SOURCE_REMOVE
         return GLib.SOURCE_CONTINUE
 
     def settled(self, t):
-        if self.open_s.to == 0 and self.get_can_target():  # finished closing
+        if self.get_can_target():
             self.set_can_target(False)
             chosen, self.chosen = self.chosen, None
             if self.on_choose:
                 self.on_choose(chosen)
 
-    def poll(self, t):
-        if self.pending and t >= self.pending[0]:
-            d, self.pending = self.pending[1], None
-            self.close(d)
-
     @property
     def is_open(self):
         return self.open_s.to == 1
+
+    def angle(self, i, t):
+        """Where planet i is now: its own steady orbit, plus whatever the user has spun."""
+        if self.motion:
+            dt = t - self.spin_t
+            self.spin += self.spin_v * (1 - math.exp(-3 * dt)) / 3  # a flick coasts, then fades
+            self.spin_v *= math.exp(-3 * dt)
+            self.spin_t = t
+        run = (t - self.t_open) if self.motion else 0.0
+        return start_angle(i) + orbit_speed(i, len(self.devices)) * run + self.spin
 
     # ---- what callers use ----
     def open(self, devices, current, origin):
         """origin: (x, y, scale) of the card's model in this widget's coordinates, to lift it from there."""
         self.devices, self.current, self.origin, self.chosen = devices, current, origin, None
-        self.rot_s = Spring(0, 0, self.now())
-        self.open_s = self.spring(self.open_s.value(self.now()), 1, w=13.0, z=0.78)
+        self.sel = 0
+        self.t_open = self.spin_t = self.now()
+        self.spin, self.spin_v = 0.0, 0.0
+        self.open_s = self.spring(self.open_s.value(self.now()), 1, w=11.0, z=0.8)
         self.set_can_target(True)
         self.grab_focus()
         self.animate()
@@ -260,75 +275,64 @@ class OrbitMenu(Gtk.Widget):
         if not self.is_open:
             return
         self.chosen = chosen
-        self.open_s = self.spring(self.open_s.value(self.now()), 0, w=16.0, z=0.9)
+        self.open_s = self.spring(self.open_s.value(self.now()), 0, w=15.0, z=0.92)
         self.animate()
 
-    def step(self, d):
-        """Turn the ring by one device: +1 brings the next one to the front."""
-        n = len(self.devices)
-        if not self.is_open or n < 2:
-            return
-        t = self.now()
-        target = round((self.rot_s.to) / (2 * math.pi / n)) * (2 * math.pi / n) - d * 2 * math.pi / n
-        self.rot_s = self.spring(self.rot_s.value(t), target, self.rot_s.velocity(t), w=16.0, z=0.85)
-        self.animate()
+    def select(self, d):
+        if self.is_open and self.devices:
+            self.sel = (self.sel + d) % len(self.devices)
+            self.queue_draw()
 
     def pick(self, i):
-        """Bring device i to the front, then fold the ring back into the card showing it."""
-        n = len(self.devices)
-        t = self.now()
-        rot = self.rot_s.value(t)
-        d = math.remainder(FRONT - slot_angle(i, n, rot), 2 * math.pi)
-        if abs(d) > 0.05:
-            self.rot_s = self.spring(rot, rot + d, self.rot_s.velocity(t), w=18.0, z=0.9)
-            self.pending = (t + (0.17 if self.motion else 0), self.devices[i])
-        else:
-            self.close(self.devices[i])
-        self.animate()
+        """Planet i becomes the sun: it glides into the card while the rest of the system folds away."""
+        self.close(self.devices[i])
 
     # ---- input ----
-    def on_click(self, gesture, _n, x, y):
-        if self.dragged or not self.is_open:
-            return
-        for (rx, ry, rw, rh), i in reversed(self.hits):  # topmost first
+    def hit(self, x, y):
+        for (rx, ry, rw, rh), i in reversed(self.hits):  # nearest planet first
             if rx <= x <= rx + rw and ry <= y <= ry + rh:
-                self.pick(i)
-                return
-        self.close()
+                return i
+        return None
+
+    def on_hover(self, _c, x, y):
+        i = self.hit(x, y)
+        if i is not None and i != self.sel:
+            self.sel = i
+            self.queue_draw()
+        self.set_cursor(Gdk.Cursor.new_from_name("pointer" if i is not None else "default"))
+
+    def on_click(self, _g, _n, x, y):
+        if self.dragging or not self.is_open:
+            return
+        i = self.hit(x, y)
+        self.pick(i) if i is not None else self.close()
 
     def on_drag_begin(self, _g, x, y):
-        self.drag_x0, self.drag_rot0, self.drag_rot = x, self.rot_s.value(self.now()), None
-        self.dragged = False
-        self.drag_last = (self.now(), self.drag_rot0)
+        self.dragging = False
+        self.drag_last = (self.now(), 0.0)
 
-    def on_drag_update(self, g, dx, _dy):
-        if self.drag_rot is None and abs(dx) < 6:
-            return  # a tap, not a swipe
-        self.dragged = True
-        self.drag_rot = self.drag_rot0 - dx / self.radius()[0] * 1.15  # finger and ring move together
+    def on_drag_update(self, _g, dx, _dy):
+        if not self.dragging and abs(dx) < 6:
+            return  # a tap, not a spin
+        self.dragging = True
         t = self.now()
-        self.drag_vel = (self.drag_rot - self.drag_last[1]) / max(t - self.drag_last[0], 1 / 240)
-        self.drag_last = (t, self.drag_rot)
-        self.rot_s = Spring(self.drag_rot, self.drag_rot, t)
+        step = (dx - self.drag_last[1]) / self.radius(0)[0] * -1.2  # the system turns under the finger
+        self.angle(0, t)  # settle the coasting spin up to now
+        self.spin += step
+        self.spin_v = step / max(t - self.drag_last[0], 1 / 240) * 0.6
+        self.drag_last = (t, dx)
         self.animate()
 
     def on_drag_end(self, *_):
-        if self.drag_rot is None:
-            return
-        n, step = len(self.devices), 2 * math.pi / max(len(self.devices), 1)
-        v = max(-12.0, min(12.0, self.drag_vel))
-        target = round((self.drag_rot + v * 0.12) / step) * step  # a flick carries on to the next slot
-        self.rot_s = self.spring(self.drag_rot, target, v, w=14.0, z=0.82)
-        self.drag_rot = None
-        self.animate()
+        GLib.idle_add(lambda: setattr(self, "dragging", False))  # the click after a drag is not a pick
 
     def on_key(self, _c, keyval, _code, _state):
-        if keyval in (Gdk.KEY_Right, Gdk.KEY_Down):
-            self.step(1)
+        if keyval in (Gdk.KEY_Right, Gdk.KEY_Down, Gdk.KEY_Tab):
+            self.select(1)
         elif keyval in (Gdk.KEY_Left, Gdk.KEY_Up):
-            self.step(-1)
+            self.select(-1)
         elif keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter, Gdk.KEY_space) and self.devices:
-            self.pick(front_index(len(self.devices), self.rot_s.value(self.now())))
+            self.pick(self.sel)
         elif keyval == Gdk.KEY_Escape:
             self.close()
         else:
@@ -336,74 +340,83 @@ class OrbitMenu(Gtk.Widget):
         return True
 
     # ---- drawing ----
-    def radius(self):
-        w, h = self.get_width(), self.get_height()
-        rx = min(w * 0.36, 430)
-        return rx, rx * 0.34
-
     def centre(self):
-        return self.get_width() / 2, self.get_height() * 0.40
+        return self.get_width() / 2, self.get_height() * 0.42
+
+    def radius(self, i):
+        """Orbit i's half-width and half-height: the first clears the sun, the last nearly fills the width."""
+        n = max(len(self.devices), 1)
+        inner = 240.0
+        outer = max(inner + 40, min(self.get_width() * 0.46, 600))
+        rx = inner + (outer - inner) * (i / (n - 1) if n > 1 else 0)
+        return rx, rx * TILT
 
     def do_snapshot(self, snap):
         t = self.now()
-        p = self.open_s.value(t)  # 0 closed … 1 open; can overshoot a little, which is the swoop
+        p = self.open_s.value(t)  # 0 closed … 1 open; overshoots a little, which is the swoop
         if p <= 0.001 and not self.is_open:
             return
         W, H = self.get_width(), self.get_height()
         cx, cy = self.centre()
-        rx, ry = self.radius()
+        oy = cy + LIFT
         a = max(0.0, min(1.0, p))
         snap.append_color(rgba(self.pal["bg"], 0.96 * a), rect(0, 0, W, H))
 
-        n = len(self.devices)
-        rot = self.drag_rot if self.drag_rot is not None else self.rot_s.value(t)
-        items = []
+        planets = []
         for i, d in enumerate(self.devices):
-            # each device follows its own, slightly later spring, so they arrive one after another
-            pi_ = p if self.chosen is not None else Spring(0, 1, self.open_s.t0 + 0.045 * i, 0, 13.0, 0.74).value(t) \
-                if self.open_s.to == 1 else p
+            # each planet rides out on its own slightly later spring: they arrive one after another
+            pi_ = Spring(0, 1, self.open_s.t0 + 0.05 * i, 0, 11.0, 0.74).value(t) if self.is_open else p
             pi_ = max(-0.2, pi_)
-            ang = slot_angle(i, n, rot) - (1 - pi_) * 1.6  # sweep in along the orbit, not straight out
+            rx, ry = self.radius(i)
+            ang = self.angle(i, t) - (1 - pi_) * 1.8  # sweep out along the orbit, not straight out
             r = max(0.0, pi_)
-            x, y = cx + rx * r * math.cos(ang), cy + OFFSET + ry * r * math.sin(ang)
-            depth = (math.sin(ang) + 1) / 2  # 1 at the front, 0 at the back
-            scale = (0.62 + 0.55 * depth) * (0.35 + 0.65 * max(0.0, min(1.0, pi_)))
-            alpha = (0.30 + 0.70 * depth) * max(0.0, min(1.0, pi_ * 1.4))
-            if d is self.chosen:  # the pick glides into the card's place while the rest fold away
-                q = 1 - max(0.0, min(1.0, p))
-                ox, oy, os_ = self.origin
-                x, y = x + (ox - x) * q, y + (oy - y) * q
+            x, y = cx + rx * r * math.cos(ang), oy + ry * r * math.sin(ang)
+            depth = (math.sin(ang) + 1) / 2  # 1 nearest the viewer, 0 behind the sun
+            scale = (0.50 + 0.32 * depth) * (0.35 + 0.65 * max(0.0, min(1.0, pi_)))
+            alpha = (0.45 + 0.55 * depth) * max(0.0, min(1.0, pi_ * 1.4))
+            if d is self.chosen:  # the pick glides into the card while the system folds away
+                q = 1 - a
+                ox, oy_, os_ = self.origin
+                x, y = x + (ox - x) * q, y + (oy_ - y) * q
                 scale += (os_ - scale) * q
-                alpha = max(alpha, 1.0)
-                depth = 2
-            items.append((depth, i, d, x, y, scale, alpha))
+                alpha, depth = 1.0, 2.0
+            planets.append((depth, i, d, x, y, scale, alpha))
 
-        self.draw_orbit(snap, cx, cy + OFFSET, rx * min(1.0, a), ry * min(1.0, a), a, back=True)
-        items.sort(key=lambda it: it[0])
         self.hits = []
-        back = [it for it in items if it[0] < 0.5]
-        front = [it for it in items if it[0] >= 0.5]
-        for it in back:
-            self.draw_item(snap, *it)
-        self.draw_centre(snap, p, cx, cy)
-        self.draw_orbit(snap, cx, cy + OFFSET, rx * min(1.0, a), ry * min(1.0, a), a, back=False)
-        for it in front:
-            self.draw_item(snap, *it)
-        if n and self.chosen is None:
-            self.draw_label(snap, items, rot, a, cx, cy + OFFSET + ry)
+        for i in range(len(self.devices)):  # far halves of every orbit, behind the sun
+            self.draw_orbit(snap, i, cx, oy, a, back=True)
+        planets.sort(key=lambda it: it[0])
+        for it in planets:
+            if it[0] < 0.5:
+                self.draw_planet(snap, *it)
+        self.draw_sun(snap, p, cx, cy)
+        for i in range(len(self.devices)):  # near halves, in front of it
+            self.draw_orbit(snap, i, cx, oy, a, back=False)
+        for it in planets:
+            if it[0] >= 0.5:
+                self.draw_planet(snap, *it)
+        for it in planets:  # names last, so no planet covers one
+            self.draw_name(snap, *it, a)
+        if self.devices and self.chosen is None:
+            self.text(snap, "drag to spin · click a device to switch · esc to close", f"{self.pal['sans']} 10",
+                      self.pal["faint"], a * 0.9, cx, H - 34)
 
-    def draw_orbit(self, snap, cx, cy, rx, ry, a, back):
+    def draw_orbit(self, snap, i, cx, cy, a, back):
+        rx, ry = self.radius(i)
+        rx, ry = rx * a, ry * a  # orbits grow out with the opening
         if rx < 1:
             return
         b = Gsk.PathBuilder.new()
-        span = range(0, 65) if back else range(64, 129)  # back half: the top of the ellipse
+        span = range(0, 97) if back else range(96, 193)  # back half: the top of the ellipse
         for k in span:
-            ang = math.pi + k * math.pi / 64
+            ang = math.pi + k * math.pi / 96
             px, py = cx + rx * math.cos(ang), cy + ry * math.sin(ang)
             b.move_to(px, py) if k == span.start else b.line_to(px, py)
-        snap.append_stroke(b.to_path(), Gsk.Stroke.new(1.2), rgba(self.pal["ink"], (0.07 if back else 0.12) * a))
+        on = self.devices[i].get("online", True)
+        strength = (0.06 if back else 0.11) * (1.0 if on else 0.6) * (1.6 if i == self.sel else 1.0)
+        snap.append_stroke(b.to_path(), Gsk.Stroke.new(1.2), rgba(self.pal["ink"], strength * a))
 
-    def draw_item(self, snap, depth, i, d, x, y, scale, alpha):
+    def draw_planet(self, snap, depth, i, d, x, y, scale, alpha):
         if scale <= 0.02 or alpha <= 0.01:
             return
         w, h = SIZE[d["kind"]]
@@ -411,44 +424,43 @@ class OrbitMenu(Gtk.Widget):
         snap.push_opacity(min(1.0, alpha) * (1.0 if d.get("online", True) else 0.55))
         snap.translate(point(x, y))
         snap.scale(scale, scale)
-        draw_device(snap, d["kind"], self.pal, d.get("screen"), lift=min(1.0, max(0.0, depth - 0.5)) * 0.6)
+        draw_device(snap, d["kind"], self.pal, d.get("screen"), lift=min(1.0, max(0.0, depth - 0.4)) * 0.6)
         snap.pop()
         snap.restore()
         self.hits.append(((x - w * scale / 2, y - h * scale / 2, w * scale, h * scale), i))
 
-    def draw_centre(self, snap, p, cx, cy):
-        """The device the card shows: lifted off the card into the middle of the orbit."""
+    def draw_name(self, snap, depth, i, d, x, y, scale, alpha, a):
+        if self.chosen is not None or alpha <= 0.05:
+            return
+        top = y + SIZE[d["kind"]][1] * scale / 2 + 8
+        on = d.get("online", True)
+        if i != self.sel:
+            self.text(snap, d["name"], f"{self.pal['sans']} 10", self.pal["muted"], min(1.0, alpha) * 0.8 * a, x, top)
+            return
+        self.text(snap, d["name"], f"{self.pal['sans']} Bold 13", self.pal["ink"], a, x, top)
+        state = d.get("status") or ("online" if on else "away")
+        w = self.text(snap, state, f"{self.pal['mono']} 9", self.pal["muted"], a, x + 7, top + 20)
+        dot, lx = 6, x + 7 - w / 2 - 12
+        col = self.pal["ok"] if on else self.pal["faint"]  # colour only for a real state
+        snap.push_rounded_clip(rounded(lx, top + 25, dot, dot, dot / 2))
+        snap.append_color(rgba(col, a), rect(lx, top + 25, dot, dot))
+        snap.pop()
+
+    def draw_sun(self, snap, p, cx, cy):
+        """The device the card shows: lifted off the card into the middle of its system."""
         if not self.current:
             return
         q = max(0.0, min(1.0, p))
         ox, oy, os_ = self.origin
-        target = 1.75
-        x, y = ox + (cx - ox) * p, oy + (cy - 30 - oy) * p
-        s = os_ + (target - os_) * p
+        x, y = ox + (cx - ox) * p, oy + (cy - oy) * p
+        s = os_ + (1.45 - os_) * p
         snap.save()
-        snap.push_opacity(1.0 if self.chosen is None else q)  # gives way when another device is picked
+        snap.push_opacity(1.0 if self.chosen is None else q)  # gives way when a planet is picked
         snap.translate(point(x, y))
         snap.scale(s, s)
         draw_device(snap, self.current["kind"], self.pal, self.current.get("screen"), lift=q)
         snap.pop()
         snap.restore()
-
-    def draw_label(self, snap, items, rot, a, cx, y):
-        i = front_index(len(self.devices), rot)
-        d = self.devices[i]
-        h = SIZE[d["kind"]][1] * 1.17
-        top = y + h / 2 + 20
-        self.text(snap, d["name"], f"{self.pal['sans']} Bold 15", self.pal["ink"], a, cx, top)
-        state = d.get("status") or ("online" if d.get("online", True) else "away")
-        lay = self.text(snap, state, f"{self.pal['mono']} 10", self.pal["muted"], a, cx + 8, top + 24)
-        dot = 7
-        lx = cx + 8 - lay / 2 - dot - 7
-        col = self.pal["ok"] if d.get("online", True) else self.pal["faint"]  # colour only for a real state
-        snap.push_rounded_clip(rounded(lx, top + 30, dot, dot, dot / 2))
-        snap.append_color(rgba(col, a), rect(lx, top + 30, dot, dot))
-        snap.pop()
-        self.text(snap, "swipe to turn · click to switch · esc to close", f"{self.pal['sans']} 10",
-                  self.pal["faint"], a * 0.9, cx, self.get_height() - 34)
 
     def text(self, snap, s, font, color, a, cx, y):
         lay = self.create_pango_layout(s)
@@ -496,7 +508,9 @@ def palette(dark):
 
 
 def demo(record=None):
-    app = Adw.Application(application_id="io.github.sbferdous.OrbitLink.MenuDemo")
+    # NON_UNIQUE: a recording must not hand itself to a demo that is already open
+    app = Adw.Application(application_id="io.github.sbferdous.OrbitLink.MenuDemo",
+                          flags=Gio.ApplicationFlags.NON_UNIQUE if record else Gio.ApplicationFlags.DEFAULT_FLAGS)
     fake = {"t": 0.0}
 
     def activate(app):
@@ -560,9 +574,8 @@ def demo(record=None):
 def run_script(win, menu, open_menu, out, fake, fps=30):
     """A scripted visit, rendered frame by frame against a fake clock: open, turn, turn back, pick."""
     os.makedirs(out, exist_ok=True)
-    script = [(0.5, None), (0.0, open_menu), (1.1, None), (0.0, lambda: menu.step(1)), (0.8, None),
-              (0.0, lambda: menu.step(1)), (0.8, None), (0.0, lambda: menu.step(-1)), (0.9, None),
-              (0.0, lambda: menu.pick(front_index(len(menu.devices), menu.rot_s.to))), (1.4, None)]
+    script = [(0.5, None), (0.0, open_menu), (2.4, None), (0.0, lambda: menu.select(1)), (1.0, None),
+              (0.0, lambda: menu.select(1)), (1.2, None), (0.0, lambda: menu.pick(menu.sel)), (1.3, None)]
     frames = []  # one entry per frame: the action to run first (or None)
     for hold, act in script:
         if act:
@@ -580,7 +593,6 @@ def run_script(win, menu, open_menu, out, fake, fps=30):
         if act:
             act()
             return True  # let the action's first frame lay out before capturing
-        menu.poll(fake["t"])
         if menu.open_s.to == 0 and menu.get_can_target() and menu.open_s.done(fake["t"]):
             menu.settled(fake["t"])
         snap = Gtk.Snapshot()
@@ -603,9 +615,8 @@ def selftest():
     s = Spring(0, 1, 0)
     assert s.value(-1) == 0 and abs(s.value(3) - 1) < 1e-3 and s.done(3) and not s.done(0.05)
     assert max(s.value(k / 100) for k in range(100)) > 1.0, "a slight overshoot is the swoop"
-    assert front_index(5, 0) == 0
-    assert front_index(5, -2 * math.pi / 5) == 1  # turning the ring by one slot brings the next device
-    assert front_index(4, math.pi) == 2
+    assert orbit_speed(0, 5) > orbit_speed(1, 5) > orbit_speed(4, 5) > 0, "inner planets are faster"
+    assert abs(orbit_speed(0, 5) * YEAR - 2 * math.pi) < 1e-9
     v = Spring(0, 1, 0, v0=5).velocity(0.0)
     assert 4.5 < v < 5.5
     print("orbitmenu selftest ok")
