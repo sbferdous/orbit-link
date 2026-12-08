@@ -21,6 +21,8 @@ all:
 check:
 	python3 -I desktop/system.py --selftest
 	python3 -I desktop/orbitd.py --selftest
+	python3 -I desktop/screen.py --selftest
+	python3 -I desktop/orbit.py --selftest
 
 # the app itself, the launcher, the menu entry, the icon, the store listing and the user service
 install-app:
