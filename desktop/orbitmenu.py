@@ -210,7 +210,8 @@ class OrbitMenu(Gtk.Widget):
         t = self.now()
         self.open_s = Spring(0, 0, t)
         self.t_open = t
-        self.yaw = 0.0          # where the camera looks from now; it follows the selected planet
+        self.yaw = 0.0          # where the camera looks from now
+        self.goal = None        # where it is swinging to (a device just chosen), or None: stay put
         self.drag_yaw = None    # while dragging, the camera goes where the finger puts it instead
         self.cam_t = t
         self.sel = 0           # the planet with its details shown (hover, arrows)
@@ -288,14 +289,12 @@ class OrbitMenu(Gtk.Widget):
         return start_angle(i) + orbit_speed(i, len(self.devices)) * run
 
     def camera(self, t):
-        """Yaw this frame: swinging round (the short way) to keep the selected planet in front."""
+        """Yaw this frame: swinging towards the last chosen device, then holding still while the planets go round."""
         if self.drag_yaw is not None:
             self.yaw = self.drag_yaw
-        elif self.devices:
-            want = facing(self.theta(self.sel, t))
-            want = self.yaw + math.remainder(want - self.yaw, 2 * math.pi)
+        elif self.goal is not None:
             k = 1 - math.exp(-max(0.0, t - self.cam_t) * FOLLOW) if self.motion else 1.0
-            self.yaw += (want - self.yaw) * k
+            self.yaw += (self.goal - self.yaw) * k
         self.cam_t = t
         return self.yaw, CAM_PITCH
 
@@ -311,6 +310,7 @@ class OrbitMenu(Gtk.Widget):
         self.t_open = self.cam_t = self.now()
         self.drag_yaw = None
         self.yaw = facing(self.theta(0, self.t_open))  # opens with the first device in front
+        self.goal = None
         self.open_s = self.spring(self.open_s.value(self.now()), 1, w=11.0, z=0.8)
         self.set_can_target(True)
         self.grab_focus()
@@ -325,9 +325,13 @@ class OrbitMenu(Gtk.Widget):
         self.animate()
 
     def select(self, d):
+        """Scroll and arrows: choose the next device and swing the view round to bring it to the front."""
         if self.is_open and self.devices:
             self.sel = (self.sel + d) % len(self.devices)
-            self.queue_draw()
+            t = self.now()
+            want = facing(self.theta(self.sel, t + 0.4))  # where it will be once the swing settles
+            self.goal = self.yaw + math.remainder(want - self.yaw, 2 * math.pi)  # the short way round
+            self.animate()
 
     def pick(self, i):
         """Planet i becomes the sun: it glides into the card while the rest of the system folds away."""
@@ -370,7 +374,7 @@ class OrbitMenu(Gtk.Widget):
             n = len(self.devices)
             self.sel = min(range(n), key=lambda i: view(orbit_point(i, self.theta(i, t), 1.0), self.yaw, CAM_PITCH)[2]
                            ) if n else 0
-            self.drag_yaw = None
+            self.drag_yaw, self.goal = None, None  # stay where the hand left it
         GLib.idle_add(lambda: setattr(self, "dragging", False))  # the click after a drag is not a pick
 
     def on_key(self, _c, keyval, _code, _state):

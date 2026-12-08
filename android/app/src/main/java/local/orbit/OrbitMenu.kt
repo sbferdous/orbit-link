@@ -36,7 +36,6 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.sp
 import kotlin.math.PI
-import kotlin.math.IEEErem
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.exp
@@ -71,7 +70,6 @@ internal const val YEAR = 24.0      // seconds for the innermost planet to go ro
 internal const val CAM_PITCH = .42  // how far above the orbits' plane the view looks from
 internal const val CAM_DIST = 9.0   // camera distance in orbit units: smaller = stronger perspective
 private const val SUN_SCALE = 1.15f
-private const val FOLLOW = 7.0      // how fast the view swings to the chosen device
 
 internal fun orbitSpeed(i: Int) = 2 * PI / YEAR / (1 + i * .55).pow(1.5)  // Kepler: inner planets lap outer ones
 internal fun startAngle(i: Int) = PI / 2 + i * 2.39996                     // golden angle: never lined up
@@ -123,14 +121,9 @@ private class Motion {
 
     fun theta(i: Int, t: Double) = startAngle(i) + orbitSpeed(i) * (t - tOpen)
 
+    /** The view moves only under the finger; otherwise it holds still and the planets go round. */
     fun camera(t: Double, n: Int): Double {
-        val d = dragYaw
-        if (d != null) yaw = d
-        else if (n > 0) {
-            val want = facing(theta(sel, t))
-            val target = yaw + (want - yaw).IEEErem(2 * PI)  // the short way round
-            yaw += (target - yaw) * (1 - exp(-max(0.0, t - camT) * FOLLOW))
-        }
+        dragYaw?.let { yaw = it }
         camT = t
         return yaw
     }
