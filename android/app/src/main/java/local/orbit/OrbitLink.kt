@@ -151,10 +151,11 @@ object OrbitLink {
             override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
         }
 
-    private fun client(fp: String): OkHttpClient {
+    private fun client(fp: String, host: String? = null): OkHttpClient {
         val tm = pinned(fp)
         val ssl = SSLContext.getInstance("TLS").apply { init(null, arrayOf(tm), null) }
         return OkHttpClient.Builder()
+            .apply { host?.let(::wifiFor)?.let { socketFactory(it.socketFactory) } }
             .sslSocketFactory(ssl.socketFactory, tm)
             .hostnameVerifier { _, _ -> true } // identity comes from the pinned fingerprint, not a hostname
             .connectTimeout(4, TimeUnit.SECONDS)
@@ -222,7 +223,7 @@ object OrbitLink {
         state.value = LinkState.Connecting
         val fp = p.getString("fp", "")!!
         val req = Request.Builder().url("wss://${p.getString("host", "")}:${p.getInt("port", 47391)}/").build()
-        ws = client(fp).newWebSocket(req, object : WebSocketListener() {
+        ws = client(fp, p.getString("host", "")).newWebSocket(req, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 webSocket.send(JSONObject().put("t", "hello").put("token", token).toString())
             }
@@ -298,27 +299,47 @@ object OrbitLink {
 
     /** The laptop's IP may have changed: ask the LAN, and accept only a reply carrying our pinned fingerprint. */
     private fun rediscover() {
-        val p = prefs()
-        val fp = p.getString("fp", null) ?: return
-        runCatching {
-            DatagramSocket().use { s ->
-                s.broadcast = true
-                val q = "ORBIT?".toByteArray()
-                for (to in broadcastTargets()) runCatching { s.send(DatagramPacket(q, q.size, to, 47392)) }
-                val end = System.currentTimeMillis() + 1500
-                while (true) {  // read every answer: another Orbit laptop on the network may reply first
-                    s.soTimeout = (end - System.currentTimeMillis()).toInt().takeIf { it > 0 } ?: break
-                    val pkt = DatagramPacket(ByteArray(1024), 1024)
-                    s.receive(pkt)
-                    val r = runCatching { JSONObject(String(pkt.data, 0, pkt.length)) }.getOrNull() ?: continue
-                    if (r.optString("fp") == fp) {
-                        p.edit { putString("host", pkt.address.hostAddress); putInt("port", r.optInt("port", 47391)) }
-                        break
-                    }
-                }
+        val fp = prefs().getString("fp", null) ?: return
+        // unbound first (covers the phone's own hotspot), then from each Wi-Fi network itself: on a Wi-Fi
+        // without internet Android sends unbound traffic over mobile data instead
+        val nets = listOf<android.net.Network?>(null) + wifiNetworks()
+        for (net in nets) if (runCatching { ask(fp, net) }.getOrDefault(false)) return
+    }
+
+    private fun ask(fp: String, net: android.net.Network?): Boolean = DatagramSocket().use { s ->
+        net?.bindSocket(s)
+        s.broadcast = true
+        val q = "ORBIT?".toByteArray()
+        for (to in broadcastTargets()) runCatching { s.send(DatagramPacket(q, q.size, to, 47392)) }
+        val end = System.currentTimeMillis() + 1000
+        while (true) {  // read every answer: another Orbit laptop on the network may reply first
+            s.soTimeout = (end - System.currentTimeMillis()).toInt().takeIf { it > 0 } ?: return false
+            val pkt = DatagramPacket(ByteArray(1024), 1024)
+            runCatching { s.receive(pkt) }.onFailure { return false }
+            val r = runCatching { JSONObject(String(pkt.data, 0, pkt.length)) }.getOrNull() ?: continue
+            if (r.optString("fp") == fp) {
+                prefs().edit { putString("host", pkt.address.hostAddress); putInt("port", r.optInt("port", 47391)) }
+                return true
             }
         }
+        @Suppress("UNREACHABLE_CODE") false
     }
+
+    private fun wifiNetworks(): List<android.net.Network> = runCatching {
+        val cm = app.getSystemService(android.net.ConnectivityManager::class.java)
+        @Suppress("DEPRECATION") cm.allNetworks.filter {
+            cm.getNetworkCapabilities(it)?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) == true
+        }
+    }.getOrDefault(emptyList())
+
+    /** The Wi-Fi network the laptop's address is on, so the link uses it even when Android prefers mobile data. */
+    private fun wifiFor(host: String): android.net.Network? = runCatching {
+        val cm = app.getSystemService(android.net.ConnectivityManager::class.java)
+        val addr = InetAddress.getByName(host).address
+        wifiNetworks().firstOrNull { n ->
+            cm.getLinkProperties(n)?.linkAddresses?.any { inPrefix(it.address.address, addr, it.prefixLength) } == true
+        }
+    }.getOrNull()
 
     /**
      * Where to ask: 255.255.255.255, which Android sends out of the default network only, and each local
@@ -406,6 +427,16 @@ object OrbitLink {
 
     /** The phone's wallpaper changed: the laptop draws it on its phone, so send the new one. */
     fun wallpaperChanged() { ownWall.value = null; if (online) scope.launch { sendWallpaperIfChanged() } }
+}
+
+/** Whether two addresses share their first `bits` bits (the same subnet). */
+internal fun inPrefix(a: ByteArray, b: ByteArray, bits: Int): Boolean {
+    if (a.size != b.size || bits > a.size * 8) return false
+    for (i in 0 until bits) {
+        val m = 0x80 ushr (i % 8)
+        if ((a[i / 8].toInt() and m) != (b[i / 8].toInt() and m)) return false
+    }
+    return true
 }
 
 internal fun JSONArray?.objects(): List<JSONObject> =
