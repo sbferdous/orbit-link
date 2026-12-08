@@ -104,6 +104,10 @@ class MainActivity : ComponentActivity() {
         PhoneSide.init(this)
         LinkService.start(this)
         Updates.check(this)
+        // debug builds only: `am start -n local.orbit/.MainActivity --ez demo true` shows Home with a sample
+        // laptop, for screenshots without pairing
+        if (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0 &&
+            intent.getBooleanExtra("demo", false)) OrbitLink.demo()
         setContent {
             val dark = Orbit.look.dark
             LaunchedEffect(dark) {
@@ -199,6 +203,7 @@ fun OrbitApp() {
     if (settings) SettingsSheet({ settings = false; tour = true }) { settings = false }
     if (notesOpen) NotesSheet { notesOpen = false }
     if (tour) TourSheet { tour = false; prefs.edit().putBoolean("toured", true).apply() }
+    OrbitMenuLayer()  // over everything, in root coordinates like the card it flies from
 }
 
 @Composable

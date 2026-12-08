@@ -77,6 +77,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.boundsInRoot
 import org.json.JSONObject
 
 /** Home: the laptop drawn with its live wallpaper, then cards that each do something on it. */
@@ -169,7 +171,7 @@ private fun LaptopDrawing(model: String, screenOn: Boolean, openScreen: () -> Un
                 ) { Box(Modifier.padding(5.dp).size(4.dp).clip(CircleShape).background(Color(0xFF2A2C30))) }
             }
         }
-        val laptop = @Composable { Laptop(lapW, wall) }
+        val laptop = @Composable { OrbitLaptop(lapW, wall) }
         Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
             when (side) {
                 "left" -> Row(verticalAlignment = Alignment.Top) { phone(); laptop() }
@@ -185,9 +187,45 @@ private fun LaptopDrawing(model: String, screenOn: Boolean, openScreen: () -> Un
     }
 }
 
+/**
+ * The laptop on Home; tap it and it flies out into the orbit menu, round this phone (the sun: the
+ * device in your hand), with the other devices on their own orbits.
+ */
 @Composable
-private fun Laptop(width: androidx.compose.ui.unit.Dp, wall: android.graphics.Bitmap?) {
-    Column(Modifier.width(width / .86f), horizontalAlignment = Alignment.CenterHorizontally) {
+private fun OrbitLaptop(width: androidx.compose.ui.unit.Dp, wall: android.graphics.Bitmap?) {
+    var bounds by remember { mutableStateOf(androidx.compose.ui.geometry.Rect.Zero) }
+    val own by OrbitLink.ownWall.collectAsState()
+    val state by OrbitLink.state.collectAsState()
+    val name by OrbitLink.laptopName.collectAsState()
+    val stats by OrbitLink.stats.collectAsState()
+    val haptic = LocalHapticFeedback.current
+    LaunchedEffect(Unit) { if (OrbitLink.ownWall.value == null) OrbitLink.loadOwnWall() }
+    Laptop(width, wall, Modifier
+        .onGloballyPositioned { bounds = it.boundsInRoot() }
+        .graphicsLayer { alpha = if (OrbitMenu.visible) 0f else 1f }  // the menu draws it while open
+        .clickable(onClickLabel = "Show your devices") {
+            haptic.performHapticFeedback(HapticFeedbackType.ContextClick)
+            val online = state == LinkState.Online
+            val cpu = stats?.optInt("cpu") ?: 0
+            // shortcut: no battery means a desktop; a chassis field from the laptop would be exact
+            val kind = if (stats?.optJSONObject("battery") == null) "desktop" else "laptop"
+            val me = "${android.os.Build.MANUFACTURER.replaceFirstChar { it.uppercase() }} ${android.os.Build.MODEL}"
+            OrbitMenu.show(
+                OrbitDevice(me, "phone", true, "this phone", own?.asImageBitmap()),
+                listOf(OrbitDevice(name.ifEmpty { "Laptop" }, kind, online,
+                    if (online) "online · CPU $cpu%" else "away", wall?.asImageBitmap())),
+                bounds,
+            ) { d ->
+                // shortcut: one laptop per phone until multi-device support; say what the pick is
+                OrbitLink.toast.value = if (d.online) "${d.name} is the computer shown here"
+                    else "${d.name} isn't connected. Open Orbit Link on it to connect"
+            }
+        })
+}
+
+@Composable
+private fun Laptop(width: androidx.compose.ui.unit.Dp, wall: android.graphics.Bitmap?, modifier: Modifier = Modifier) {
+    Column(modifier.width(width / .86f), horizontalAlignment = Alignment.CenterHorizontally) {
         Box(
             Modifier.width(width).aspectRatio(16f / 10f).clip(LID).background(Color(0xFF0B0C0D))
                 .border(1.dp, Color(0xFF3A3D42), LID).padding(6.dp),

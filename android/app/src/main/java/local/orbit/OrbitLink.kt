@@ -198,6 +198,15 @@ object OrbitLink {
 
     fun host(): String = prefs().getString("host", "") ?: ""
 
+    /** Debug builds only (see MainActivity): pretend a laptop is connected, for screenshots. */
+    fun demo() {
+        laptopName.value = "ThinkPad"
+        stats.value = JSONObject().put("model", "ThinkPad T480").put("cpu", 7)
+            .put("battery", JSONObject().put("pct", 81).put("status", "Discharging"))
+            .put("mem", JSONObject().put("pct", 41))
+        state.value = LinkState.Online
+    }
+
     fun forget() {
         disconnect()
         prefs().edit { listOf("host", "port", "fp", "token", "name", "wall_hash").forEach(::remove) } // keep theme and pointer speed
@@ -294,19 +303,32 @@ object OrbitLink {
         runCatching {
             DatagramSocket().use { s ->
                 s.broadcast = true
-                s.soTimeout = 1500
                 val q = "ORBIT?".toByteArray()
-                s.send(DatagramPacket(q, q.size, InetAddress.getByName("255.255.255.255"), 47392))
-                val buf = ByteArray(1024)
-                val pkt = DatagramPacket(buf, buf.size)
-                s.receive(pkt)
-                val r = JSONObject(String(pkt.data, 0, pkt.length))
-                if (r.optString("fp") == fp) {
-                    p.edit { putString("host", pkt.address.hostAddress); putInt("port", r.optInt("port", 47391)) }
+                for (to in broadcastTargets()) runCatching { s.send(DatagramPacket(q, q.size, to, 47392)) }
+                val end = System.currentTimeMillis() + 1500
+                while (true) {  // read every answer: another Orbit laptop on the network may reply first
+                    s.soTimeout = (end - System.currentTimeMillis()).toInt().takeIf { it > 0 } ?: break
+                    val pkt = DatagramPacket(ByteArray(1024), 1024)
+                    s.receive(pkt)
+                    val r = runCatching { JSONObject(String(pkt.data, 0, pkt.length)) }.getOrNull() ?: continue
+                    if (r.optString("fp") == fp) {
+                        p.edit { putString("host", pkt.address.hostAddress); putInt("port", r.optInt("port", 47391)) }
+                        break
+                    }
                 }
             }
         }
     }
+
+    /**
+     * Where to ask: 255.255.255.255, which Android sends out of the default network only, and each local
+     * network's own broadcast address. When the phone is the hotspot the laptop has joined, the default
+     * network is mobile data, so only the hotspot's own address reaches the laptop.
+     */
+    private fun broadcastTargets(): List<InetAddress> = listOf(InetAddress.getByName("255.255.255.255")) + runCatching {
+        java.net.NetworkInterface.getNetworkInterfaces().toList().filter { it.isUp && !it.isLoopback }
+            .flatMap { i -> i.interfaceAddresses.mapNotNull { it.broadcast } }
+    }.getOrDefault(emptyList())
 
     // ---------- requests ----------
     fun send(m: JSONObject) {
@@ -349,12 +371,24 @@ object OrbitLink {
     fun canReadWallpaper() = Build.VERSION.SDK_INT < 30 || Environment.isExternalStorageManager()
 
     @Suppress("MissingPermission")
-    private fun sendWallpaperIfChanged(force: Boolean = false) {
-        if (!canReadWallpaper()) return
-        val d = runCatching { android.app.WallpaperManager.getInstance(app).drawable }.getOrNull() ?: return
-        val src = (d as? BitmapDrawable)?.bitmap ?: Bitmap.createBitmap(
+    private fun wallpaper(): Bitmap? {
+        if (!canReadWallpaper()) return null
+        val d = runCatching { android.app.WallpaperManager.getInstance(app).drawable }.getOrNull() ?: return null
+        return (d as? BitmapDrawable)?.bitmap ?: Bitmap.createBitmap(
             d.intrinsicWidth.coerceAtLeast(1), d.intrinsicHeight.coerceAtLeast(1), Bitmap.Config.ARGB_8888
         ).also { b -> Canvas(b).let { d.setBounds(0, 0, it.width, it.height); d.draw(it) } }
+    }
+
+    /** This phone's own wallpaper, small, for the orbit menu's sun; null without wallpaper access. */
+    val ownWall = MutableStateFlow<Bitmap?>(null)
+    fun loadOwnWall() = scope.launch {
+        val src = wallpaper() ?: return@launch
+        val k = minOf(1f, 480f / src.width)
+        ownWall.value = Bitmap.createScaledBitmap(src, (src.width * k).toInt().coerceAtLeast(1), (src.height * k).toInt().coerceAtLeast(1), true)
+    }
+
+    private fun sendWallpaperIfChanged(force: Boolean = false) {
+        val src = wallpaper() ?: return
         val scale = minOf(1f, 1080f / src.width)
         val bmp = Bitmap.createScaledBitmap(src, (src.width * scale).toInt(), (src.height * scale).toInt(), true)
         val out = ByteArrayOutputStream()
@@ -371,7 +405,7 @@ object OrbitLink {
     fun sendWallpaper() = scope.launch { sendWallpaperIfChanged(force = true) }
 
     /** The phone's wallpaper changed: the laptop draws it on its phone, so send the new one. */
-    fun wallpaperChanged() { if (online) scope.launch { sendWallpaperIfChanged() } }
+    fun wallpaperChanged() { ownWall.value = null; if (online) scope.launch { sendWallpaperIfChanged() } }
 }
 
 internal fun JSONArray?.objects(): List<JSONObject> =
