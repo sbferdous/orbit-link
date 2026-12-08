@@ -17,9 +17,14 @@ gi.require_version("Graphene", "1.0")
 gi.require_version("Gsk", "4.0")
 from gi.repository import Adw, Gdk, Gio, GLib, Graphene, Gsk, Gtk, Pango  # noqa: E402
 
-TILT = 0.38      # orbits are circles seen from above at an angle: height = width × TILT
-LIFT = 60        # the orbits' centre sits this far below the sun, so it stands on its system
-YEAR = 24.0      # seconds for the innermost planet to go round once; outer ones are slower (Kepler)
+YEAR = 24.0       # seconds for the innermost planet to go round once; outer ones are slower (Kepler)
+CAM_PITCH = 0.32  # the camera starts a little above the sun, looking down at it
+CAM_DIST = 9.0    # how far the camera sits from the sun, in orbit units: smaller = stronger perspective
+SUN_SCALE = 1.15
+
+# each orbit's own tilt, like planets': (inclination, and the direction it tilts towards), in degrees.
+# Nearly flat, steep, edge-on from the top, 45° — so paths cross and come from every side.
+ORBITS = [(12, 0), (58, 35), (35, 140), (82, 250), (45, 300), (70, 95), (25, 200), (88, 160)]
 
 
 class Spring:
@@ -59,6 +64,27 @@ def orbit_speed(i, n):
 def start_angle(i):
     """Spread the planets out (golden angle), so they never start lined up."""
     return math.pi / 2 + i * 2.39996
+
+
+def orbit_radius(i):
+    return 2.0 + 0.75 * i
+
+
+def orbit_point(i, theta, r):
+    """Where on orbit i (radius r) angle theta is, in world space: x right, y up, z away from the viewer."""
+    inc, node = (math.radians(v) for v in ORBITS[i % len(ORBITS)])
+    x, z = r * math.cos(theta), r * math.sin(theta)
+    y, z = -z * math.sin(inc), z * math.cos(inc)              # tilt the orbit by its inclination
+    return (x * math.cos(node) + z * math.sin(node), y,     # then turn the tilt to its own direction
+            -x * math.sin(node) + z * math.cos(node))
+
+
+def view(P, yaw, pitch):
+    """World → camera space for a camera circling the sun: yaw turns round it, pitch looks down on it."""
+    x, y, z = P
+    x, z = x * math.cos(yaw) - z * math.sin(yaw), x * math.sin(yaw) + z * math.cos(yaw)
+    y, z = y * math.cos(pitch) + z * math.sin(pitch), -y * math.sin(pitch) + z * math.cos(pitch)
+    return x, y, z
 
 
 def rgba(hexstr, alpha=1.0):
@@ -167,9 +193,9 @@ def fill_screen(snap, x, y, w, h, pal, screen):
 
 
 class OrbitMenu(Gtk.Widget):
-    """A small solar system over its parent: the device the card shows is the sun, every other device a
-    planet on its own orbit, always slowly going round. open() it from the card's model; on_choose(device)
-    is called with the planet picked (or None when closed).
+    """A small solar system over its parent, in 3D: the device the card shows is the sun, every other
+    device a planet on its own tilted orbit, always going round. Scrolling or dragging swings the camera
+    around the sun. open() it from the card's model; on_choose(device) gets the planet picked (or None).
 
     devices: dicts with name, kind (phone|laptop|desktop), online (bool), status (text), screen (a
     Gdk.Texture wallpaper, a colour string, or None). current: the device drawn as the sun.
@@ -183,9 +209,9 @@ class OrbitMenu(Gtk.Widget):
         t = self.now()
         self.open_s = Spring(0, 0, t)
         self.t_open = t
-        self.spin = 0.0        # extra turn added by dragging, shared by every planet
-        self.spin_v = 0.0      # what a flick leaves behind; it fades back to the normal pace
-        self.spin_t = t
+        self.cam = [0.0, CAM_PITCH]     # yaw, pitch the camera shows now
+        self.cam_to = [0.0, CAM_PITCH]  # where scrolling and dragging have sent it; it follows quickly
+        self.cam_t = t
         self.sel = 0           # the planet with its details shown (hover, arrows)
         self.chosen = None
         self.hits = []
@@ -204,8 +230,8 @@ class OrbitMenu(Gtk.Widget):
         hover = Gtk.EventControllerMotion()
         hover.connect("motion", self.on_hover)
         self.add_controller(hover)
-        scroll = Gtk.EventControllerScroll(flags=Gtk.EventControllerScrollFlags.BOTH_AXES | Gtk.EventControllerScrollFlags.DISCRETE)
-        scroll.connect("scroll", lambda _c, dx, dy: self.select(1 if (dy or dx) > 0 else -1) or True)
+        scroll = Gtk.EventControllerScroll(flags=Gtk.EventControllerScrollFlags.BOTH_AXES)
+        scroll.connect("scroll", lambda _c, dx, dy: self.turn(dy * 0.22, dx * 0.12) or True)
         self.add_controller(scroll)
         keys = Gtk.EventControllerKey()
         keys.connect("key-pressed", self.on_key)
@@ -249,23 +275,25 @@ class OrbitMenu(Gtk.Widget):
     def is_open(self):
         return self.open_s.to == 1
 
-    def angle(self, i, t):
-        """Where planet i is now: its own steady orbit, plus whatever the user has spun."""
-        if self.motion:
-            dt = t - self.spin_t
-            self.spin += self.spin_v * (1 - math.exp(-3 * dt)) / 3  # a flick coasts, then fades
-            self.spin_v *= math.exp(-3 * dt)
-            self.spin_t = t
+    def theta(self, i, t):
+        """How far round its own orbit planet i is now."""
         run = (t - self.t_open) if self.motion else 0.0
-        return start_angle(i) + orbit_speed(i, len(self.devices)) * run + self.spin
+        return start_angle(i) + orbit_speed(i, len(self.devices)) * run
+
+    def camera(self, t):
+        """The camera follows where it was sent within about a tenth of a second."""
+        k = 1 - math.exp(-max(0.0, t - self.cam_t) * 20) if self.motion else 1.0
+        self.cam = [c + (to - c) * k for c, to in zip(self.cam, self.cam_to)]
+        self.cam_t = t
+        return self.cam
 
     # ---- what callers use ----
     def open(self, devices, current, origin):
         """origin: (x, y, scale) of the card's model in this widget's coordinates, to lift it from there."""
         self.devices, self.current, self.origin, self.chosen = devices, current, origin, None
         self.sel = 0
-        self.t_open = self.spin_t = self.now()
-        self.spin, self.spin_v = 0.0, 0.0
+        self.t_open = self.cam_t = self.now()
+        self.cam, self.cam_to = [0.0, CAM_PITCH], [0.0, CAM_PITCH]
         self.open_s = self.spring(self.open_s.value(self.now()), 1, w=11.0, z=0.8)
         self.set_can_target(True)
         self.grab_focus()
@@ -276,6 +304,14 @@ class OrbitMenu(Gtk.Widget):
             return
         self.chosen = chosen
         self.open_s = self.spring(self.open_s.value(self.now()), 0, w=15.0, z=0.92)
+        self.animate()
+
+    def turn(self, dyaw, dpitch):
+        """Swing the camera round the sun (radians); it can look from below up to straight down."""
+        if not self.is_open:
+            return
+        self.cam_to[0] += dyaw
+        self.cam_to[1] = max(-1.2, min(1.45, self.cam_to[1] + dpitch))
         self.animate()
 
     def select(self, d):
@@ -309,28 +345,28 @@ class OrbitMenu(Gtk.Widget):
 
     def on_drag_begin(self, _g, x, y):
         self.dragging = False
-        self.drag_last = (self.now(), 0.0)
+        self.drag_last = (0.0, 0.0)
 
-    def on_drag_update(self, _g, dx, _dy):
-        if not self.dragging and abs(dx) < 6:
-            return  # a tap, not a spin
+    def on_drag_update(self, _g, dx, dy):
+        if not self.dragging and math.hypot(dx, dy) < 6:
+            return  # a tap, not a turn
         self.dragging = True
-        t = self.now()
-        step = (dx - self.drag_last[1]) / self.radius(0)[0] * -1.2  # the system turns under the finger
-        self.angle(0, t)  # settle the coasting spin up to now
-        self.spin += step
-        self.spin_v = step / max(t - self.drag_last[0], 1 / 240) * 0.6
-        self.drag_last = (t, dx)
-        self.animate()
+        k = 3.2 / max(self.get_width(), 1)  # dragging across the window turns the camera about half round
+        self.turn(-(dx - self.drag_last[0]) * k, (dy - self.drag_last[1]) * k)
+        self.drag_last = (dx, dy)
 
     def on_drag_end(self, *_):
         GLib.idle_add(lambda: setattr(self, "dragging", False))  # the click after a drag is not a pick
 
     def on_key(self, _c, keyval, _code, _state):
-        if keyval in (Gdk.KEY_Right, Gdk.KEY_Down, Gdk.KEY_Tab):
+        if keyval in (Gdk.KEY_Right, Gdk.KEY_Tab):
             self.select(1)
-        elif keyval in (Gdk.KEY_Left, Gdk.KEY_Up):
+        elif keyval == Gdk.KEY_Left:
             self.select(-1)
+        elif keyval == Gdk.KEY_Up:
+            self.turn(0, 0.2)
+        elif keyval == Gdk.KEY_Down:
+            self.turn(0, -0.2)
         elif keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter, Gdk.KEY_space) and self.devices:
             self.pick(self.sel)
         elif keyval == Gdk.KEY_Escape:
@@ -341,15 +377,20 @@ class OrbitMenu(Gtk.Widget):
 
     # ---- drawing ----
     def centre(self):
-        return self.get_width() / 2, self.get_height() * 0.42
+        return self.get_width() / 2, self.get_height() * 0.47
 
-    def radius(self, i):
-        """Orbit i's half-width and half-height: the first clears the sun, the last nearly fills the width."""
-        n = max(len(self.devices), 1)
-        inner = 240.0
-        outer = max(inner + 40, min(self.get_width() * 0.46, 600))
-        rx = inner + (outer - inner) * (i / (n - 1) if n > 1 else 0)
-        return rx, rx * TILT
+    def lens(self):
+        """Pixels per world unit at the sun's distance, sized so the outermost orbit fits the window."""
+        r_max = orbit_radius(max(len(self.devices) - 1, 0))
+        return min(self.get_width() * 0.40, self.get_height() * 0.38) / r_max
+
+    def project(self, P, cam):
+        """World point → (screen x, screen y, perspective scale, depth: <0 in front of the sun)."""
+        x, y, z = view(P, *cam)
+        cx, cy = self.centre()
+        s = CAM_DIST / (CAM_DIST + z)
+        f = self.lens()
+        return cx + x * f * s, cy - y * f * s, s, z
 
     def do_snapshot(self, snap):
         t = self.now()
@@ -358,65 +399,73 @@ class OrbitMenu(Gtk.Widget):
             return
         W, H = self.get_width(), self.get_height()
         cx, cy = self.centre()
-        oy = cy + LIFT
         a = max(0.0, min(1.0, p))
-        snap.append_color(rgba(self.pal["bg"], 0.96 * a), rect(0, 0, W, H))
+        cam = self.camera(t)
+        snap.append_color(rgba(self.pal["bg"], a), rect(0, 0, W, H))
 
         planets = []
         for i, d in enumerate(self.devices):
             # each planet rides out on its own slightly later spring: they arrive one after another
             pi_ = Spring(0, 1, self.open_s.t0 + 0.05 * i, 0, 11.0, 0.74).value(t) if self.is_open else p
             pi_ = max(-0.2, pi_)
-            rx, ry = self.radius(i)
-            ang = self.angle(i, t) - (1 - pi_) * 1.8  # sweep out along the orbit, not straight out
-            r = max(0.0, pi_)
-            x, y = cx + rx * r * math.cos(ang), oy + ry * r * math.sin(ang)
-            depth = (math.sin(ang) + 1) / 2  # 1 nearest the viewer, 0 behind the sun
-            scale = (0.50 + 0.32 * depth) * (0.35 + 0.65 * max(0.0, min(1.0, pi_)))
-            alpha = (0.45 + 0.55 * depth) * max(0.0, min(1.0, pi_ * 1.4))
+            th = self.theta(i, t) - (1 - pi_) * 1.8  # sweep out along the orbit, not straight out
+            x, y, s, z = self.project(orbit_point(i, th, orbit_radius(i) * max(0.0, pi_)), cam)
+            near = max(0.0, min(1.0, 0.5 - z / (2 * orbit_radius(len(self.devices)))))  # 1 nearest, 0 far
+            scale = 0.72 * s * (0.35 + 0.65 * max(0.0, min(1.0, pi_)))
+            alpha = (0.45 + 0.55 * near) * max(0.0, min(1.0, pi_ * 1.4))
             if d is self.chosen:  # the pick glides into the card while the system folds away
                 q = 1 - a
                 ox, oy_, os_ = self.origin
                 x, y = x + (ox - x) * q, y + (oy_ - y) * q
                 scale += (os_ - scale) * q
-                alpha, depth = 1.0, 2.0
-            planets.append((depth, i, d, x, y, scale, alpha))
+                alpha, z = 1.0, -99.0
+            planets.append((z, i, d, x, y, scale, alpha, near))
 
         self.hits = []
-        for i in range(len(self.devices)):  # far halves of every orbit, behind the sun
-            self.draw_orbit(snap, i, cx, oy, a, back=True)
-        planets.sort(key=lambda it: it[0])
+        paths = [self.orbit_paths(i, cam, a) for i in range(len(self.devices))]
+        for i, (back, _front) in enumerate(paths):  # the halves of every orbit beyond the sun
+            self.stroke(snap, back, i, a, 0.09)
+        planets.sort(key=lambda it: -it[0])  # far to near
         for it in planets:
-            if it[0] < 0.5:
+            if it[0] >= 0:
                 self.draw_planet(snap, *it)
         self.draw_sun(snap, p, cx, cy)
-        for i in range(len(self.devices)):  # near halves, in front of it
-            self.draw_orbit(snap, i, cx, oy, a, back=False)
+        for i, (_back, front) in enumerate(paths):  # and the halves on this side, over it
+            self.stroke(snap, front, i, a, 0.17)
         for it in planets:
-            if it[0] >= 0.5:
+            if it[0] < 0:
                 self.draw_planet(snap, *it)
         for it in planets:  # names last, so no planet covers one
             self.draw_name(snap, *it, a)
         if self.devices and self.chosen is None:
-            self.text(snap, "drag to spin · click a device to switch · esc to close", f"{self.pal['sans']} 10",
-                      self.pal["faint"], a * 0.9, cx, H - 34)
+            self.text(snap, "scroll or drag to look around · click a device to switch · esc to close",
+                      f"{self.pal['sans']} 10", self.pal["faint"], a * 0.9, cx, H - 34)
 
-    def draw_orbit(self, snap, i, cx, cy, a, back):
-        rx, ry = self.radius(i)
-        rx, ry = rx * a, ry * a  # orbits grow out with the opening
-        if rx < 1:
+    def orbit_paths(self, i, cam, a):
+        """Orbit i as two paths: the stretches beyond the sun, and those on the viewer's side."""
+        if a < 0.01:
+            return None, None
+        r = orbit_radius(i) * a  # orbits grow out with the opening
+        back, front = Gsk.PathBuilder.new(), Gsk.PathBuilder.new()
+        prev = None
+        for k in range(129):
+            x, y, _s, z = self.project(orbit_point(i, k * 2 * math.pi / 128, r), cam)
+            b = back if z >= 0 else front
+            if prev is None or (prev >= 0) != (z >= 0):
+                b.move_to(x, y)  # each stretch starts where the orbit crosses the sun's plane
+            else:
+                b.line_to(x, y)
+            prev = z
+        return back.to_path(), front.to_path()
+
+    def stroke(self, snap, path, i, a, strength):
+        if path is None or path.is_empty():
             return
-        b = Gsk.PathBuilder.new()
-        span = range(0, 97) if back else range(96, 193)  # back half: the top of the ellipse
-        for k in span:
-            ang = math.pi + k * math.pi / 96
-            px, py = cx + rx * math.cos(ang), cy + ry * math.sin(ang)
-            b.move_to(px, py) if k == span.start else b.line_to(px, py)
         on = self.devices[i].get("online", True)
-        strength = (0.06 if back else 0.11) * (1.0 if on else 0.6) * (1.6 if i == self.sel else 1.0)
-        snap.append_stroke(b.to_path(), Gsk.Stroke.new(1.2), rgba(self.pal["ink"], strength * a))
+        strength *= (1.0 if on else 0.6) * (1.8 if i == self.sel else 1.0)
+        snap.append_stroke(path, Gsk.Stroke.new(1.2), rgba(self.pal["ink"], strength * a))
 
-    def draw_planet(self, snap, depth, i, d, x, y, scale, alpha):
+    def draw_planet(self, snap, z, i, d, x, y, scale, alpha, near):
         if scale <= 0.02 or alpha <= 0.01:
             return
         w, h = SIZE[d["kind"]]
@@ -424,12 +473,12 @@ class OrbitMenu(Gtk.Widget):
         snap.push_opacity(min(1.0, alpha) * (1.0 if d.get("online", True) else 0.55))
         snap.translate(point(x, y))
         snap.scale(scale, scale)
-        draw_device(snap, d["kind"], self.pal, d.get("screen"), lift=min(1.0, max(0.0, depth - 0.4)) * 0.6)
+        draw_device(snap, d["kind"], self.pal, d.get("screen"), lift=near * 0.6)
         snap.pop()
         snap.restore()
         self.hits.append(((x - w * scale / 2, y - h * scale / 2, w * scale, h * scale), i))
 
-    def draw_name(self, snap, depth, i, d, x, y, scale, alpha, a):
+    def draw_name(self, snap, z, i, d, x, y, scale, alpha, near, a):
         if self.chosen is not None or alpha <= 0.05:
             return
         top = y + SIZE[d["kind"]][1] * scale / 2 + 8
@@ -453,7 +502,7 @@ class OrbitMenu(Gtk.Widget):
         q = max(0.0, min(1.0, p))
         ox, oy, os_ = self.origin
         x, y = ox + (cx - ox) * p, oy + (cy - oy) * p
-        s = os_ + (1.45 - os_) * p
+        s = os_ + (SUN_SCALE - os_) * p
         snap.save()
         snap.push_opacity(1.0 if self.chosen is None else q)  # gives way when a planet is picked
         snap.translate(point(x, y))
@@ -574,8 +623,10 @@ def demo(record=None):
 def run_script(win, menu, open_menu, out, fake, fps=30):
     """A scripted visit, rendered frame by frame against a fake clock: open, turn, turn back, pick."""
     os.makedirs(out, exist_ok=True)
-    script = [(0.5, None), (0.0, open_menu), (2.4, None), (0.0, lambda: menu.select(1)), (1.0, None),
-              (0.0, lambda: menu.select(1)), (1.2, None), (0.0, lambda: menu.pick(menu.sel)), (1.3, None)]
+    script = [(0.5, None), (0.0, open_menu), (2.0, None)] + \
+        [x for _ in range(14) for x in [(0.0, lambda: menu.turn(0.09, 0.0)), (1 / fps, None)]] + [(1.0, None)] + \
+        [x for _ in range(10) for x in [(0.0, lambda: menu.turn(0.0, 0.09)), (1 / fps, None)]] + [(1.2, None)] + \
+        [(0.0, lambda: menu.select(2)), (1.2, None), (0.0, lambda: menu.pick(menu.sel)), (1.3, None)]
     frames = []  # one entry per frame: the action to run first (or None)
     for hold, act in script:
         if act:
@@ -615,6 +666,14 @@ def selftest():
     s = Spring(0, 1, 0)
     assert s.value(-1) == 0 and abs(s.value(3) - 1) < 1e-3 and s.done(3) and not s.done(0.05)
     assert max(s.value(k / 100) for k in range(100)) > 1.0, "a slight overshoot is the swoop"
+    flat = view(orbit_point(0, 1.0, 2.0), 0.0, 0.0)
+    assert abs(view(orbit_point(3, 0.0, 0.0), 0.3, 0.3)[0]) < 1e-12, "the sun stays at the centre"
+
+    ORBITS.insert(0, (90, 0))  # an orbit standing upright, seen from the side: a full circle facing us
+    q = view(orbit_point(0, math.pi / 2, 2.0), 0.0, 0.0)
+    assert abs(q[1] + 2.0) < 1e-9 and abs(q[2]) < 1e-9
+    ORBITS.pop(0)
+    assert abs(math.hypot(*flat) - 2.0) < 1e-9, "turning the camera never changes distances"
     assert orbit_speed(0, 5) > orbit_speed(1, 5) > orbit_speed(4, 5) > 0, "inner planets are faster"
     assert abs(orbit_speed(0, 5) * YEAR - 2 * math.pi) < 1e-9
     v = Spring(0, 1, 0, v0=5).velocity(0.0)
