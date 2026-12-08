@@ -1,0 +1,213 @@
+# Orbit Link protocol
+
+How Orbit Link devices find each other, pair, and talk. Part 1 describes **version 1**, what 0.1.x speaks today between one phone and one computer. Part 2 is the design of **version 2**: every phone and computer you own connected at once (your *Orbit*). Version 2 is a design and isn't implemented yet; comments and issues are welcome.
+
+Anyone may build a client from this document: a GNOME or KDE widget, a command-line tool, another phone platform.
+
+---
+
+# Part 1: version 1 (0.1.x)
+
+## Ports and transport
+| What | Where |
+|---|---|
+| Link | **WebSocket over TLS** (TLS 1.2 or newer), TCP port **47391**, on the computer |
+| Discovery | UDP port **47392**, on the computer |
+| Messages | One JSON object per WebSocket text frame; every object has a type in `t` |
+
+The computer's certificate is self-signed (EC, made once, kept in `~/.config/orbit/tls/`). The phone **pins its SHA-256 fingerprint**, learned from the pairing QR code, and refuses any other certificate. No certificate authority is involved.
+
+## Discovery
+When the phone can't reach the computer at its last address (for example, after the router hands out a new IP), it broadcasts the ASCII bytes `ORBIT?` to UDP port 47392. Each computer answers:
+```json
+{"orbit": 1, "port": 47391, "fp": "<sha-256 hex of its certificate>", "host": "<hostname>"}
+```
+The phone connects only to the answer whose `fp` matches the pinned one.
+
+## Pairing
+1. The computer's window writes a one-time code: six characters from `ABCDEFGHJKLMNPQRSTUVWXYZ23456789`, valid 5 minutes, burned after 5 wrong tries, renewed while the pairing dialog is open.
+2. It shows the code as a QR code:
+   ```
+   orbit://pair?h=<ip>&p=<port>&f=<cert fingerprint>&c=<code>&n=<computer name>
+   ```
+3. The phone connects, pinning `f`, and sends `{"t": "pair", "code": "<code>", "name": "<phone name>"}`.
+4. The computer answers `{"t": "paired", "ok": true, "token": "<random 256-bit token>", "host": "<hostname>"}`. It stores only a **hash** of the token (`devices.json`).
+5. From then on the phone opens every link with `{"t": "hello", "token": "<token>"}` and gets `{"t": "hello", "ok": true, "host": "<hostname>"}`. On `ok: false` the computer has forgotten the phone, and the phone returns to pairing.
+
+Until `hello` succeeds, the computer accepts only `hello` and `pair`.
+
+## Requests and replies
+- **Phone → computer:** the phone may add an `id`; the computer copies it into its reply.
+- **Computer → phone:** the computer adds `rid`; the phone copies it into its reply.
+- Messages without `id`/`rid` are one-way events.
+- `{"t": "ping"}` → `{"t": "pong"}` keeps idle links alive.
+
+## Files
+Either side sends a file as:
+```
+{"t": "file_begin", "fid": "<id>", "name": "<file name>", "size": <bytes>}
+{"t": "file_chunk", "fid": "<id>", "data": "<base64, up to 192 KiB of file data>"}   … repeated
+{"t": "file_end",   "fid": "<id>"}
+```
+The receiver writes to `<name>.part` and renames it at the end. Received files go to `~/Downloads/Orbit/` on the computer.
+
+## Messages
+Field details live in the handlers: `desktop/orbitd.py` (`Server.handler`, `Hub`) and `android/app/src/main/java/local/orbit/` (`OrbitLink.kt`, `PhoneSide.kt`).
+
+**Phone → computer: controlling the computer**
+| Type | Purpose |
+|---|---|
+| `move`, `scroll`, `button`, `key`, `text` | Touchpad and keyboard |
+| `volume`, `brightness`, `media` | Computer volume, screen brightness, media players |
+| `apps`, `launch`, `appicon`, `icon` | List and open the computer's apps |
+| `commands`, `command_save`, `command_delete`, `run` | Your command buttons |
+| `stats`, `top`, `kill`, `monitor`, `subscribe` | CPU/RAM monitor and processes (`subscribe` starts a stats stream) |
+| `insomnia`, `awake`, `hotspot` | Caffeine Mode (stay awake with the lid closed), joining the phone's hotspot |
+| `screen` | Phone as a second screen |
+| `wallpaper`, `lapwall`, `lapart` | Wallpapers and album art shown on the other side |
+
+**Phone → computer: the phone's own data**
+| Type | Purpose |
+|---|---|
+| `phone` | Battery, signal, and other phone status |
+| `notif`, `notif_gone`, `notifs` | Phone notifications appearing, going away, the full list |
+| `sms_new` | A new text message |
+| `clip` | The phone's clipboard changed |
+| `notes`, `note_save`, `note_delete` | Shared notes |
+
+**Computer → phone** (sent on behalf of the computer's window)
+| Type | Purpose |
+|---|---|
+| `sms_threads`, `sms_thread`, `sms_send` | Read and send texts |
+| `calls`, `call` | Call log, start a call |
+| `notif_reply`, `notif_dismiss`, `notif_action` | Act on a phone notification |
+| `gallery`, `albums`, `photo` | Browse photos |
+| `files`, `pull` | Browse and fetch phone files |
+| `app_icons`, `contact_photos` | Icons and pictures for the window |
+| `media_ctl`, `media_vol`, `media_seek` | Control the phone's media |
+| `ring`, `torch`, `ringer`, `dnd` | Find the phone, torch, ringer mode, Do Not Disturb |
+| `clip_set`, `phone_stats`, `adb_wifi` | Set the phone's clipboard, phone stats, enable wireless adb for mirroring |
+
+**Computer → phone: events**: `alert`, `toast`, `received`, `clips`, `notes`, `snapshot`, `ack`.
+
+## The window socket (computer only)
+The computer's window talks to its background service over a Unix socket at `$XDG_RUNTIME_DIR/orbit/orbitd.sock`, one JSON object per line. The first line is a state snapshot. Requests carry an `id`, which the service uses for reply matching and strips before forwarding anything to the phone. Only the same user can open the socket.
+
+## Security summary
+- The phone trusts exactly one certificate (pinned); the computer trusts exactly the phones it paired (token hashes).
+- Pairing codes are one-time, short-lived, compared in constant time, and burned after 5 failures.
+- Everything stays on your local network. There's no server and no account.
+
+---
+
+# Part 2: version 2 (design, not implemented)
+
+## Goals
+1. **Pair once:** add a device to any one of your devices, and all of them trust it.
+2. **Always connected:** every device keeps a live link to every other device on the network, so switching between them is instant (only the view changes; nothing reconnects).
+3. **One thing, once:** a notification, clipboard change or file goes to the right place without echoing around the network.
+4. **Version 1 keeps working** while devices upgrade.
+
+## Words
+| Word | Meaning |
+|---|---|
+| **Device** | One phone, laptop or desktop running Orbit Link |
+| **Device ID** | SHA-256 of the device's public key, hex. Stable for the life of the device's key. |
+| **Orbit** | Your group of devices that trust each other |
+| **Member log** | The signed list of who was added to, and removed from, the Orbit |
+| **Link** | One encrypted WebSocket between two devices |
+
+## 1. Identity: every device has a key
+- Every device, the phone included, makes its own long-term key pair (EC P-256) and a self-signed certificate.
+- Links use **mutual TLS**: both sides present their certificate, and both check the other's device ID against the member log. This replaces v1's tokens.
+
+## 2. The Orbit and its member log
+The Orbit has a random 256-bit **Orbit secret**, created by the first device and given only to members.
+
+The member log is a list of signed records:
+```json
+{"op": "add", "id": "<device id>", "cert": "<base64 DER>", "name": "Pixel", "kind": "phone",
+ "by": "<id of the device that added it>", "at": 1765190000, "sig": "<signature by 'by'>"}
+{"op": "remove", "id": "<device id>", "by": "<device id>", "at": 1765199999, "sig": "<…>"}
+```
+- The first record is the founding device adding itself.
+- A record is valid only if `by` was a member when it was signed.
+- Devices **merge** logs on every connect (union of records). A `remove` wins over any `add` of the same device, so a removed device can't be re-added by an old copy of the log.
+- Removing a device from **any** member reaches the others on their next contact (seconds on the same network). They close its links and refuse it from then on.
+
+## 3. Pairing a new device
+Same QR flow as v1, from any member:
+```
+orbit://pair?h=<ip>&p=<port>&f=<cert fingerprint>&c=<one-time code>&n=<name>&v=2
+```
+1. The new device connects (pinning `f`) and sends `{"t": "pair", "v": 2, "code": "…", "cert": "<its certificate>", "name": "…", "kind": "phone|laptop|desktop"}`.
+2. The member checks the code, signs an `add` record for it, and replies with the full member log and the Orbit secret.
+3. The new device now trusts, and is trusted by, every member. It connects to the others as it discovers them.
+
+## 4. Discovery
+- **mDNS / DNS-SD:** each computer advertises `_orbitlink._tcp` on port 47391 with TXT records `v=2` and `tag=<orbit tag>`.
+- **Orbit tag** = first 8 bytes of HMAC-SHA256(Orbit secret, UTC date), hex. Members recognise each other; strangers on the network see a value that changes daily, so nobody can track your devices or learn their names.
+- The v1 UDP broadcast stays, answering `ORBIT?` as before, plus `ORBIT2?` with `{"orbit": 2, "port": …, "tag": …}`.
+
+## 5. Who connects to whom
+- **Phones always dial computers.** Phones don't listen for connections; that saves battery and works with Android's background limits.
+- **Computer ↔ computer:** the device with the lower device ID dials, so there's exactly one link per pair.
+- **Phone ↔ phone:** relayed through any computer that has links to both (see `to` below). Direct phone links may come later.
+- One background connection service on the phone carries all its links.
+
+## 6. Envelope
+Every v2 message:
+```json
+{"v": 2, "t": "<type>", "from": "<device id>", "to": "<device id>|*", "id": "<request id>", "re": "<id being answered>", …}
+```
+- `from` is checked against the link's certificate; a mismatch drops the link.
+- `to` is optional on direct links. When set to another device, a computer with a link to it forwards the message unchanged. `*` means every member.
+- `id`/`re` replace v1's `id`/`rid` and work the same in both directions.
+
+## 7. Hello and capabilities
+After TLS, each side sends:
+```json
+{"v": 2, "t": "hello", "from": "…", "name": "Living room PC", "kind": "desktop",
+ "os": "fedora-43", "model": "…", "app": "0.2.0",
+ "caps": ["input", "media", "clipboard", "files", "screen", "sms", "calls", "find", "pointer_share"]}
+```
+`caps` lists what this device can do; the other side's interface hides what's missing instead of failing.
+
+## 8. Presence and smart focus
+Each device broadcasts presence on change, at most once a second:
+```json
+{"t": "presence", "active": true, "last_input": 1765190000, "screen_on": true, "battery": 81, "charging": false}
+```
+**The focused computer** is the one with the most recent `last_input`; ties go to the lower device ID. Every device computes the same answer, so no coordination is needed. The user can override it by swiping to another device in the interface.
+
+## 9. One thing, once
+| Thing | Rule |
+|---|---|
+| **Clipboard** | `{"t": "clip", "cid": "<random>", "at": <ms>, "text": …}` to `*`. Each device remembers recent `cid`s and never re-sends one, so nothing echoes. The newest `at` wins. |
+| **Phone notifications** | The phone sends `notif` to `*`. Only the **focused** computer pops it up; the others list it silently. `notif_gone` to `*` removes it everywhere. |
+| **Texts and calls** | Any device can ask; the request goes `to` the phone with the SIM. With two phones, the sender picks which. |
+| **Files** | As v1 (`file_begin`/`file_chunk`/`file_end`), plus `"sha256"` in `file_end`, checked before the rename. |
+
+## 10. Computer ↔ computer
+**Shared pointer and keyboard:** move the mouse off a screen edge, and it continues on the neighbouring computer.
+```json
+{"t": "screens", "outputs": [{"w": 2560, "h": 1440, "scale": 1.25}], "neighbors": {"right": "<device id>"}}
+{"t": "pointer_enter", "edge": "left", "pos": 0.42}
+{"t": "pointer_leave", "edge": "left", "pos": 0.40}
+```
+While the pointer is on another computer, v1's `move`/`scroll`/`button`/`key`/`text` are sent to it, and the clipboard follows.
+
+**Continue on…:**
+```json
+{"t": "handoff", "kind": "url|file|media", "url": "…", "position_ms": 81234}
+```
+
+## 11. Compatibility with version 1
+- A v2 computer still accepts v1 phones (`hello` with `token`) and speaks v1 to them.
+- When a v1-paired phone upgrades, it sends its new certificate inside its first token-authenticated `hello`. The computer signs an `add` record for it and retires the token, so the user doesn't pair again.
+- `v` absent means version 1.
+
+## 12. Open questions
+- Exact retry and backoff timings for links on flaky Wi‑Fi.
+- Whether phone ↔ phone should ever link directly (Wi‑Fi Direct) instead of via a computer.
+- An optional relay for reaching devices outside the local network: self-hosted, and off by default.
