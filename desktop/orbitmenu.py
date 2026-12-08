@@ -271,6 +271,7 @@ class OrbitMenu(Gtk.Widget):
     def settled(self, t):
         if self.get_can_target():
             self.set_can_target(False)
+            self.queue_draw()  # paint the empty frame, or the last one stays over the page
             chosen, self.chosen = self.chosen, None
             if self.on_choose:
                 self.on_choose(chosen)
@@ -411,7 +412,7 @@ class OrbitMenu(Gtk.Widget):
     def do_snapshot(self, snap):
         t = self.now()
         p = self.open_s.value(t)  # 0 closed … 1 open; overshoots a little, which is the swoop
-        if p <= 0.001 and not self.is_open:
+        if not self.is_open and (p <= 0.001 or not self.get_can_target()):  # folded and handed back
             return
         W, H = self.get_width(), self.get_height()
         cx, cy = self.centre()

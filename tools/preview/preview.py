@@ -83,6 +83,12 @@ def laptop(record_dir=None):
     orbit.DEVICES = os.path.join(home, "devices.json")
     fake = {"t": 0.0}
 
+    def still_clock(win):  # a fixed time, so recordings differ only where the app does
+        for label, text in ((win.ph_clock, "09:41"), (win.ph_time, "09:41"), (win.ph_date, "Wednesday, 9 December")):
+            label.set_label(text)
+        return True
+    orbit.Window.tick_clock = still_clock  # before the window exists: its timer binds this one
+
     class Preview(orbit.App):
         def do_activate(self):
             win = orbit.Window(self)
@@ -121,6 +127,9 @@ def laptop(record_dir=None):
                     return True
                 if m.get_can_target() and m.closed(fake["t"]):
                     m.settled(fake["t"])
+                    # on screen GTK keeps showing the menu's last picture until it is asked for a new
+                    # one; this frame is the one that must already be empty
+                    open(os.path.join(record_dir, "handed-back"), "w").write(str(n[0]))
                 snap = Gtk.Snapshot()
                 Gtk.WidgetPaintable(widget=win).snapshot(snap, win.get_width(), win.get_height())
                 node = snap.to_node()
@@ -131,7 +140,8 @@ def laptop(record_dir=None):
                 win.get_renderer().render_texture(node, None).save_to_png(os.path.join(record_dir, f"{n[0]:04d}.png"))
                 n[0] += 1
                 fake["t"] += 1 / FPS
-                m.queue_draw()
+                if m.get_can_target():  # the live app repaints only while the menu is up; so does this
+                    m.queue_draw()
                 return True
 
             GLib.timeout_add(2500, lambda: GLib.timeout_add(16, tick) and False)
@@ -150,7 +160,13 @@ def record_laptop(out):
     # the menu opens at 1 s; it has settled by 3 s; by 7 s every planet has travelled visibly
     return [("Laptop: clicking the phone opens the orbit menu", moved(f(0.5), f(3.0)) > 8),
             ("Laptop: the planets go round on their own", moved(f(3.0), f(7.0), (.2, .15, .8, .85)) > 0.6),
-            ("Laptop: picking a device closes the menu again", moved(f(0.5), f(12.5)) < 3)]
+            # the drawn phone on the page must be exactly as before, nothing left over it
+            ("Laptop: picking a device closes the menu cleanly", moved(f(0.5), handed_back(frames), (.28, .15, .5, .85)) < 0.5)]
+
+
+def handed_back(frames):
+    with open(os.path.join(frames, "handed-back")) as f:
+        return os.path.join(frames, f"{int(f.read()):04d}.png")
 
 
 # ---------------------------------------------------------------- the phone app
