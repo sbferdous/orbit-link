@@ -76,6 +76,38 @@ from_source() {
     rm -rf "$tmp"
 }
 
+from_repo() {
+    if has fedora; then
+        as_root dnf install -y dnf-plugins-core && as_root dnf copr enable -y "$COPR" && as_root dnf install -y orbit-link
+    elif has ubuntu; then
+        # Ubuntu, Mint, Pop!_OS, Zorin, elementary… (needs 24.04 or newer underneath)
+        base=${UBUNTU_CODENAME:-${VERSION_CODENAME:-}}
+        case "$base" in focal|jammy) fail "Orbit Link needs Ubuntu 24.04 or newer (libadwaita 1.5).";; esac
+        as_root apt-get update -q && as_root apt-get install -y software-properties-common &&
+            as_root add-apt-repository -y "$PPA" && as_root apt-get install -y orbit-link
+    elif has debian; then
+        [ "$ID" != debian ] || [ "$VER_MAJOR" -ge 13 ] 2>/dev/null || fail "Orbit Link needs Debian 13 (trixie) or newer."
+        tmp=$(mktemp -d)
+        run sh -c "curl -fsSL -o '$tmp/orbit-link.deb' \
+            \$(curl -fsSL https://api.github.com/repos/$REPO/releases/latest | grep -o 'https://[^\"]*_all\\.deb' | head -1)" &&
+            as_root apt-get install -y "$tmp/orbit-link.deb"
+        st=$?; rm -rf "$tmp"; return $st
+    elif has arch; then
+        if command -v paru >/dev/null 2>&1; then run paru -S --noconfirm "$AUR"
+        elif command -v yay >/dev/null 2>&1; then run yay -S --noconfirm "$AUR"
+        else
+            [ "$(id -u)" != 0 ] || fail "On Arch, run this as your normal user (makepkg refuses root)."
+            tmp=$(mktemp -d)
+            as_root pacman -S --needed --noconfirm base-devel git &&
+                run git clone --depth 1 "https://aur.archlinux.org/$AUR.git" "$tmp/$AUR" &&
+                run sh -c "cd '$tmp/$AUR' && makepkg -si --noconfirm"
+            st=$?; rm -rf "$tmp"; return $st
+        fi
+    else
+        return 1  # no package repo for this system
+    fi
+}
+
 if [ "$SOURCE" = 1 ]; then
     from_source
 elif has fedora && [ -e /run/ostree-booted ]; then
@@ -85,38 +117,9 @@ elif has fedora && [ -e /run/ostree-booted ]; then
     as_root rpm-ostree install -y orbit-link
     say "Restart the computer to finish, then open Orbit Link from your apps."
     exit 0
-elif has fedora; then
-    as_root dnf install -y dnf-plugins-core
-    as_root dnf copr enable -y "$COPR"
-    as_root dnf install -y orbit-link
-elif has ubuntu; then
-    # Ubuntu, Mint, Pop!_OS, Zorin, elementary… (needs 24.04 or newer underneath)
-    base=${UBUNTU_CODENAME:-${VERSION_CODENAME:-}}
-    case "$base" in focal|jammy) fail "Orbit Link needs Ubuntu 24.04 or newer (libadwaita 1.5).";; esac
-    as_root apt-get update -q
-    as_root apt-get install -y software-properties-common
-    as_root add-apt-repository -y "$PPA"
-    as_root apt-get install -y orbit-link
-elif has debian; then
-    [ "$ID" != debian ] || [ "$VER_MAJOR" -ge 13 ] 2>/dev/null || fail "Orbit Link needs Debian 13 (trixie) or newer."
-    tmp=$(mktemp -d)
-    run sh -c "curl -fsSL -o '$tmp/orbit-link.deb' \
-        \$(curl -fsSL https://api.github.com/repos/$REPO/releases/latest | grep -o 'https://[^\"]*_all\\.deb' | head -1)"
-    as_root apt-get install -y "$tmp/orbit-link.deb"
-    rm -rf "$tmp"
-elif has arch; then
-    if command -v paru >/dev/null 2>&1; then run paru -S --noconfirm "$AUR"
-    elif command -v yay >/dev/null 2>&1; then run yay -S --noconfirm "$AUR"
-    else
-        [ "$(id -u)" != 0 ] || fail "On Arch, run this as your normal user (makepkg refuses root)."
-        as_root pacman -S --needed --noconfirm base-devel git
-        tmp=$(mktemp -d)
-        run git clone --depth 1 "https://aur.archlinux.org/$AUR.git" "$tmp/$AUR"
-        run sh -c "cd '$tmp/$AUR' && makepkg -si --noconfirm"
-        rm -rf "$tmp"
-    fi
 else
-    from_source
+    # a missing or unreachable package repo falls back to the per-user install instead of failing
+    from_repo || { say "The package repository didn't work; installing from source instead."; from_source; }
 fi
 
 # start it for this session too (packages enable it for everyone from the next login)
