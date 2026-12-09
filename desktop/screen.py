@@ -228,7 +228,22 @@ def serve(name, state):
     if not ok:
         stop()
         raise RuntimeError(f"wayvnc didn't start: {out}")
+    listening(PORT)  # answer only once the phone can connect: it dials in straight away
     return status()
+
+
+def listening(port, seconds=8):
+    """Wait until something accepts connections on `port` here; True if it did in time."""
+    import socket
+    import time
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        try:
+            socket.create_connection(("127.0.0.1", port), 0.5).close()
+            return True
+        except OSError:
+            time.sleep(0.15)
+    return False
 
 
 def set_layout(side, orient, text):
@@ -320,6 +335,7 @@ if __name__ == "__main__":
                             {"name": "eDP-1", "enabled": True}])["name"] == "eDP-1"
         assert main_output([{"name": "eDP-1", "enabled": False}, {"name": "DP-2", "enabled": True}])["name"] == "DP-2"
         assert main_output([{"name": "eDP-1", "enabled": False}]) is None
+        assert not listening(1, 0.3)  # nothing listens on port 1
         print("screen selftest ok")
         sys.exit(0)
     cmd = sys.argv[1] if len(sys.argv) > 1 else "status"

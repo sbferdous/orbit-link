@@ -849,30 +849,25 @@ class Awake:
                 return False
             self.warned = False
             self.watch = asyncio.create_task(self.battery_watch())
-            await self.tray(True)
         elif not on and self.on:
             self.proc.terminate()
             await self.proc.wait()
             self.proc = None
             if self.watch:
                 self.watch.cancel()
-            await self.tray(False)
         write_json(AWAKE, {"on": bool(on)})
         await self.hub.broadcast({"t": "awake", "on": self.on})
         return True
 
-    async def tray(self, on):
-        """The coffee cup in the system tray while it's on (tray.py); no tray on this desktop is fine."""
-        if on and (self.cup is None or self.cup.returncode is not None):
-            try:
-                self.cup = await asyncio.create_subprocess_exec(
-                    sys.executable, "-I", os.path.join(os.path.dirname(os.path.abspath(__file__)), "tray.py"),
-                    env=ENV, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
-            except OSError:
-                self.cup = None
-        elif not on and self.cup is not None and self.cup.returncode is None:
-            self.cup.terminate()
-            await self.cup.wait()
+    async def tray(self):
+        """The coffee cup in the system tray for as long as the service runs (tray.py): it shows Caffeine Mode
+        and turns it on and off. No tray on this desktop is fine."""
+        try:
+            self.cup = await asyncio.create_subprocess_exec(
+                sys.executable, "-I", os.path.join(os.path.dirname(os.path.abspath(__file__)), "tray.py"),
+                env=ENV, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
+        except OSError:
+            self.cup = None
 
     async def battery_watch(self):
         while self.on:
@@ -1210,6 +1205,7 @@ class Hub:
         os.chmod(SOCK, 0o600)
         if read_json(AWAKE, {}).get("on"):
             await self.awake.set(True)  # survive a restart of the service
+        await self.awake.tray()
 
 
 # ---------------- server ----------------
