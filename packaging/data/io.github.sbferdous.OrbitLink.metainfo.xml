@@ -41,6 +41,13 @@
     <color type="primary" scheme_preference="dark">#1C1D20</color>
   </branding>
   <releases>
+    <release version="0.1.5" date="2026-12-09">
+      <description>
+        <p>The laptop's screen on the phone gets a joystick, mouse buttons, a scroll strip and pinch to zoom; the controls can be moved and resized.</p>
+        <p>The tray cup turns Caffeine Mode on and off.</p>
+        <p>The background service restarts itself after an update.</p>
+      </description>
+    </release>
     <release version="0.1.4" date="2026-12-09">
       <description>
         <p>See the laptop's screen on the phone and control it, even with the lid closed.</p>

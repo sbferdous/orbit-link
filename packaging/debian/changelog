@@ -1,3 +1,12 @@
+orbit-link (0.1.5-1) noble; urgency=medium
+
+  * Laptop screen on the phone: joystick, mouse buttons, scroll, pinch to
+    zoom, movable controls; connects on the first try.
+  * The tray cup turns Caffeine Mode on and off.
+  * The background service restarts itself after an update.
+
+ -- sbferdous <sbferdous@users.noreply.github.com>  Wed, 09 Dec 2026 12:00:00 +0000
+
 orbit-link (0.1.4-1) noble; urgency=medium
 
   * See the laptop's screen on the phone and control it, even with the lid

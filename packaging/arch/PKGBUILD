@@ -1,6 +1,6 @@
 # Maintainer: sbferdous <sbferdous@users.noreply.github.com>
 pkgname=orbit-link
-pkgver=0.1.4
+pkgver=0.1.5
 pkgrel=1
 pkgdesc="Your Android phone and this computer, as one: notifications, messages, files, mirroring, webcam, remote"
 arch=('any')
