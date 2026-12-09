@@ -21,6 +21,24 @@ import android.view.inputmethod.InputMethodManager
 import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.IntOffset
+import kotlin.math.roundToInt
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -35,7 +53,12 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DoNotTouch
+import androidx.compose.material.icons.rounded.OpenWith
+import androidx.compose.material.icons.rounded.SportsEsports
+import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.TextFields
@@ -73,6 +96,10 @@ class ScreenActivity : ComponentActivity() {
     private var ctrl by mutableStateOf(false)
     private var alt by mutableStateOf(false)
     private var layout = JSONObject()
+    private val prefs by lazy { getSharedPreferences("orbit", MODE_PRIVATE) }
+    private var pad by mutableStateOf(true)  // joystick and mouse buttons on screen
+    private var touch by mutableStateOf(false)  // touches are the mouse (else they zoom and look around)
+    private var adjusting by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -84,6 +111,9 @@ class ScreenActivity : ComponentActivity() {
             systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         }
         fb = FbView(this)
+        pad = prefs.getBoolean("screen_pad", true)
+        touch = prefs.getBoolean("screen_touch", !pad)
+        fb.touchInput = touch
         val root = FrameLayout(this)
         root.addView(fb)
         root.addView(ComposeView(this).apply { setContent { Overlay() } })
@@ -147,9 +177,22 @@ class ScreenActivity : ComponentActivity() {
         if (!r.optBoolean("ok")) OrbitLink.toast.value = r.optString("error").ifEmpty { "The laptop couldn't do that" }
     }
 
+    private fun showPad(on: Boolean) {
+        pad = on
+        if (on) useTouch(false)  // the joystick drives; fingers zoom and look around
+        prefs.edit().putBoolean("screen_pad", on).apply()
+    }
+
+    private fun useTouch(on: Boolean) {
+        touch = on
+        fb.touchInput = on
+        prefs.edit().putBoolean("screen_touch", on).apply()
+    }
+
     @Composable
     private fun Overlay() {
         Box(Modifier.fillMaxSize()) {
+            if (pad) PadControls()
             if (status.isNotEmpty()) Column(Modifier.align(Alignment.Center).clip(RoundedCornerShape(14.dp))
                 .background(Color(0xEE1A1B1E)).padding(18.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(status, color = Color(0xFFECECEC))
@@ -158,6 +201,14 @@ class ScreenActivity : ComponentActivity() {
             }
             Row(Modifier.align(Alignment.TopEnd).padding(top = 10.dp, end = 12.dp).clip(RoundedCornerShape(11.dp))
                 .background(Color(0xE61A1B1E)).padding(4.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                Tool(Icons.Rounded.SportsEsports, if (pad) "Hide the joystick" else "Show the joystick", pad) { showPad(!pad) }
+                Tool(if (touch) Icons.Rounded.TouchApp else Icons.Rounded.DoNotTouch,
+                    if (touch) "Touch input on: taps click" else "Touch input off: pinch to zoom, drag to look around", touch) {
+                    useTouch(!touch)
+                    OrbitLink.toast.value = if (touch) "Touch input on: taps click" else "Touch input off: pinch to zoom, drag to look around"
+                }
+                if (pad) Tool(if (adjusting) Icons.Rounded.Check else Icons.Rounded.OpenWith,
+                    if (adjusting) "Done adjusting" else "Move and resize the controls", adjusting) { adjusting = !adjusting }
                 Tool(Icons.Rounded.Keyboard, "Keyboard") { fb.keyboard() }
                 if (!viewing) Tool(Icons.Rounded.Terminal, "Open a terminal here") { screenDo(JSONObject().put("do", "terminal")) }
                 if (!viewing) Tool(Icons.AutoMirrored.Rounded.OpenInNew, "Move the laptop's window here") { screenDo(JSONObject().put("do", "move")) }
@@ -192,12 +243,129 @@ class ScreenActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun Tool(icon: ImageVector, label: String, onClick: () -> Unit) = Box(
-        Modifier.size(34.dp).clip(RoundedCornerShape(8.dp)).clickable(onClickLabel = label) {
+    private fun Tool(icon: ImageVector, label: String, on: Boolean = false, onClick: () -> Unit) = Box(
+        Modifier.size(34.dp).clip(RoundedCornerShape(8.dp)).background(if (on) Color(0x33FF5A1F) else Color.Transparent)
+            .clickable(onClickLabel = label) {
             fb.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY); onClick()
         },
         contentAlignment = Alignment.Center,
-    ) { Icon(icon, label, tint = Color(0xFFECECEC), modifier = Modifier.size(19.dp)) }
+    ) { Icon(icon, label, tint = if (on) Color(0xFFFF7A45) else Color(0xFFECECEC), modifier = Modifier.size(19.dp)) }
+
+    /** Joystick on the left, mouse buttons and a scroll strip on the right; each can be moved and resized. */
+    @Composable
+    private fun PadControls() {
+        Box(Modifier.fillMaxSize().padding(start = 24.dp, end = 24.dp, bottom = 64.dp, top = 60.dp)) {
+            Adjustable("stick", Alignment.BottomStart) { Joystick() }
+            Adjustable("wheel", Alignment.BottomEnd, IntOffset(0, -100)) { Wheel() }
+            Adjustable("left", Alignment.BottomEnd, IntOffset(-82, 0)) { MouseButton("L", 1) }
+            Adjustable("right", Alignment.BottomEnd) { MouseButton("R", 4) }
+            if (adjusting) Text("Drag to move · pinch to resize · ✓ when done", color = Color(0xFFECECEC), fontSize = 13.sp,
+                modifier = Modifier.align(Alignment.TopCenter).clip(RoundedCornerShape(8.dp)).background(Color(0xE61A1B1E))
+                    .padding(horizontal = 12.dp, vertical = 6.dp))
+        }
+    }
+
+    /** A control placed from `anchor`, moved by `shift` dp by default; while adjusting, drag moves it, pinch resizes. */
+    @Composable
+    private fun androidx.compose.foundation.layout.BoxScope.Adjustable(
+        key: String, anchor: Alignment, shift: IntOffset = IntOffset.Zero, content: @Composable () -> Unit,
+    ) {
+        val d = LocalDensity.current.density
+        var off by remember { mutableStateOf(Offset(prefs.getFloat("pad_${key}_x", shift.x * d), prefs.getFloat("pad_${key}_y", shift.y * d))) }
+        var scale by remember { mutableFloatStateOf(prefs.getFloat("pad_${key}_s", 1f)) }
+        Box(Modifier.align(anchor).offset { IntOffset(off.x.roundToInt(), off.y.roundToInt()) }
+            .graphicsLayer { scaleX = scale; scaleY = scale; alpha = if (adjusting) .85f else 1f }) {
+            content()
+            if (adjusting) Box(Modifier.matchParentSize().border(1.5.dp, Color(0xFFFF7A45), RoundedCornerShape(12.dp))
+                .pointerInput(Unit) {
+                    detectTransformGestures { _, pan, zoom, _ ->
+                        off += pan * scale  // pan arrives in this control's own (scaled) units
+                        scale = (scale * zoom).coerceIn(.6f, 2.2f)
+                        prefs.edit().putFloat("pad_${key}_x", off.x).putFloat("pad_${key}_y", off.y)
+                            .putFloat("pad_${key}_s", scale).apply()
+                    }
+                })
+        }
+    }
+
+    @Composable
+    private fun Joystick() {
+        var knob by remember { mutableStateOf(Offset.Zero) }  // -1..1 each way
+        LaunchedEffect(Unit) {
+            var last = 0L
+            while (true) withFrameNanos { t ->
+                val mag = knob.getDistance().coerceAtMost(1f)
+                if (last != 0L && mag > .08f) {  // a small dead zone in the middle
+                    val speed = 1700f * mag * mag  // framebuffer px/s: slow and precise near the middle, fast at the edge
+                    val dt = (t - last) / 1e9f
+                    fb.moveBy(knob.x / mag * speed * dt, knob.y / mag * speed * dt)
+                }
+                last = t
+            }
+        }
+        Box(Modifier.size(140.dp).clip(CircleShape).background(Color(0x801A1B1E)).border(1.dp, Color(0x40FFFFFF), CircleShape)
+            .pointerInput(adjusting) {
+                if (adjusting) return@pointerInput
+                awaitEachGesture {
+                    val down = awaitFirstDown()
+                    fun at(p: Offset) {
+                        val v = (p - Offset(size.width / 2f, size.height / 2f)) / (size.width / 2f)
+                        knob = if (v.getDistance() > 1f) v / v.getDistance() else v
+                    }
+                    at(down.position); down.consume()
+                    while (true) {
+                        val c = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
+                        if (!c.pressed) break
+                        at(c.position); c.consume()
+                    }
+                    knob = Offset.Zero
+                }
+            }, contentAlignment = Alignment.Center) {
+            Box(Modifier.offset { IntOffset((knob.x * 44.dp.toPx()).roundToInt(), (knob.y * 44.dp.toPx()).roundToInt()) }
+                .size(56.dp).clip(CircleShape).background(Color(0xD9ECECEC)))
+        }
+    }
+
+    /** Held down = button down, so L held + joystick drags. */
+    @Composable
+    private fun MouseButton(label: String, mask: Int) {
+        var down by remember { mutableStateOf(false) }
+        Box(Modifier.size(68.dp).clip(CircleShape).background(if (down) Color(0xFFFF5A1F) else Color(0x991A1B1E))
+            .border(1.dp, Color(0x40FFFFFF), CircleShape)
+            .pointerInput(adjusting) {
+                if (adjusting) return@pointerInput
+                awaitEachGesture {
+                    awaitFirstDown().consume()
+                    down = true
+                    fb.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
+                    fb.button(mask, true)
+                    waitForUpOrCancellation()
+                    down = false
+                    fb.button(mask, false)
+                }
+            }, contentAlignment = Alignment.Center) {
+            Text(label, color = if (down) Color(0xFF111111) else Color(0xFFECECEC), fontSize = 18.sp, fontWeight = FontWeight.W600)
+        }
+    }
+
+    /** Drag up or down to scroll. */
+    @Composable
+    private fun Wheel() {
+        var acc by remember { mutableFloatStateOf(0f) }
+        Box(Modifier.size(width = 150.dp, height = 44.dp).clip(RoundedCornerShape(22.dp)).background(Color(0x991A1B1E))
+            .border(1.dp, Color(0x40FFFFFF), RoundedCornerShape(22.dp))
+            .pointerInput(adjusting) {
+                if (adjusting) return@pointerInput
+                detectDragGestures(onDragStart = { acc = 0f }) { ch, d ->
+                    ch.consume()
+                    acc += d.x - d.y  // up or right = scroll up
+                    val step = 18.dp.toPx()
+                    while (abs(acc) >= step) { fb.wheel(acc > 0); acc -= if (acc > 0) step else -step }
+                }
+            }, contentAlignment = Alignment.Center) {
+            Text("⇅  scroll", color = Color(0xFFB0B2B6), fontSize = 13.sp)
+        }
+    }
 
     @Composable
     private fun Key(label: String, on: Boolean = false, onClick: () -> Unit) = Text(
@@ -209,8 +377,10 @@ class ScreenActivity : ComponentActivity() {
 }
 
 /**
- * Draws the laptop's framebuffer fitted to the phone and turns touches into the mouse:
+ * Draws the laptop's framebuffer fitted to the phone. With touch input on, touches are the mouse:
  * tap = click, long-press = right-click, one-finger drag = scroll, two-finger drag = select (left-drag).
+ * With it off (the joystick drives the mouse), touches only look: pinch = zoom, drag = move around,
+ * double tap = zoom out. A zoomed view follows the cursor.
  * It is also the text target for the soft keyboard (no suggestions, no autocorrect: it's a terminal).
  */
 @SuppressLint("ViewConstructor")
@@ -222,6 +392,15 @@ class FbView(private val act: ScreenActivity) : View(act) {
     private val paint = Paint(Paint.FILTER_BITMAP_FLAG)
     private var scrollAcc = 0f
     private var dragging = false
+    var touchInput = true
+    private var zoom = 1f
+    private var k = 1f  // framebuffer px -> view px, this frame
+    private var tx = 0f
+    private var ty = 0f
+    private var cx = 0f  // the joystick's cursor, in framebuffer px
+    private var cy = 0f
+    private var held = 0  // mouse buttons down (RFB mask)
+    private val io = java.util.concurrent.Executors.newSingleThreadExecutor()  // pointer events, in order
 
     init {
         isFocusable = true
@@ -229,7 +408,45 @@ class FbView(private val act: ScreenActivity) : View(act) {
         setBackgroundColor(0xFF000000.toInt())
     }
 
-    fun attach(c: Rfb) { rfb = c; resize(c.width, c.height) }
+    fun attach(c: Rfb) { rfb = c; cx = c.width / 2f; cy = c.height / 2f; resize(c.width, c.height) }
+
+    /** The joystick: move the cursor by (dx, dy) framebuffer px, dragging if a button is held. */
+    fun moveBy(dx: Float, dy: Float) {
+        val c = rfb ?: return
+        val ox = cx.toInt(); val oy = cy.toInt()
+        cx = (cx + dx).coerceIn(0f, c.width - 1f)
+        cy = (cy + dy).coerceIn(0f, c.height - 1f)
+        if (zoom > 1f) follow()
+        if (cx.toInt() != ox || cy.toInt() != oy) pointer()
+    }
+
+    fun button(mask: Int, down: Boolean) {
+        held = if (down) held or mask else held and mask.inv()
+        pointer()
+    }
+
+    fun wheel(up: Boolean) {
+        val c = rfb ?: return
+        val x = cx.toInt(); val y = cy.toInt(); val h = held
+        io.execute { c.pointer(h or (if (up) 8 else 16), x, y); c.pointer(h, x, y) }
+    }
+
+    private fun pointer() {
+        val c = rfb ?: return
+        val x = cx.toInt(); val y = cy.toInt(); val h = held
+        io.execute { c.pointer(h, x, y) }
+    }
+
+    /** Keep the cursor inside the middle of a zoomed view. */
+    private fun follow() {
+        val vx = tx + cx * k; val vy = ty + cy * k
+        val mx = width * .18f; val my = height * .18f
+        if (vx < mx) tx += mx - vx else if (vx > width - mx) tx -= vx - (width - mx)
+        if (vy < my) ty += my - vy else if (vy > height - my) ty -= vy - (height - my)
+        postInvalidate()
+    }
+
+    private fun fit(b: Bitmap) = minOf(width / b.width.toFloat(), height / b.height.toFloat())
 
     fun resize(w: Int, h: Int) {
         bmp = Bitmap.createBitmap(maxOf(1, w), maxOf(1, h), Bitmap.Config.ARGB_8888)
@@ -246,10 +463,13 @@ class FbView(private val act: ScreenActivity) : View(act) {
 
     override fun onDraw(canvas: Canvas) {
         val b = bmp ?: return
-        val k = minOf(width / b.width.toFloat(), height / b.height.toFloat())
+        k = fit(b) * zoom
+        val cw = b.width * k; val ch = b.height * k
+        tx = if (cw <= width) (width - cw) / 2 else tx.coerceIn(width - cw, 0f)
+        ty = if (ch <= height) (height - ch) / 2 else ty.coerceIn(height - ch, 0f)
         m.reset()
         m.postScale(k, k)
-        m.postTranslate((width - b.width * k) / 2, (height - b.height * k) / 2)
+        m.postTranslate(tx, ty)
         m.invert(inv)
         canvas.drawBitmap(b, m, paint)
     }
@@ -263,14 +483,32 @@ class FbView(private val act: ScreenActivity) : View(act) {
     private fun click(e: MotionEvent, button: Int) {
         val c = rfb ?: return
         val (x, y) = fbPoint(e.x, e.y)
+        cx = x.toFloat(); cy = y.toFloat()
         thread { c.pointer(0, x, y); c.pointer(button, x, y); c.pointer(0, x, y) }
     }
 
+    private val scaler = android.view.ScaleGestureDetector(act, object : android.view.ScaleGestureDetector.SimpleOnScaleGestureListener() {
+        override fun onScale(d: android.view.ScaleGestureDetector): Boolean {
+            val b = bmp ?: return true
+            val nz = (zoom * d.scaleFactor).coerceIn(1f, 6f)
+            val fx = (d.focusX - tx) / k; val fy = (d.focusY - ty) / k  // the framebuffer point under the fingers stays put
+            zoom = nz
+            k = fit(b) * zoom
+            tx = d.focusX - fx * k; ty = d.focusY - fy * k
+            invalidate()
+            return true
+        }
+    })
+
     private val gestures = GestureDetector(act, object : GestureDetector.SimpleOnGestureListener() {
-        override fun onSingleTapConfirmed(e: MotionEvent): Boolean { click(e, 1); return true }
-        override fun onLongPress(e: MotionEvent) { performHapticFeedback(HAPTIC_FEEDBACK_ENABLED); click(e, 4) }
+        override fun onSingleTapConfirmed(e: MotionEvent): Boolean { if (touchInput) click(e, 1); return true }
+        override fun onDoubleTap(e: MotionEvent): Boolean { if (!touchInput) { zoom = 1f; invalidate() }; return true }
+        override fun onLongPress(e: MotionEvent) {
+            if (touchInput) { performHapticFeedback(HAPTIC_FEEDBACK_ENABLED); click(e, 4) }
+        }
         override fun onScroll(e1: MotionEvent?, e2: MotionEvent, dx: Float, dy: Float): Boolean {
             if (e2.pointerCount > 1) return false
+            if (!touchInput) { tx -= dx; ty -= dy; invalidate(); return true }  // looking around a zoomed screen
             val c = rfb ?: return true
             scrollAcc += dy
             val step = 48f * resources.displayMetrics.density / 2
@@ -286,6 +524,11 @@ class FbView(private val act: ScreenActivity) : View(act) {
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(e: MotionEvent): Boolean {
+        if (!touchInput) {
+            scaler.onTouchEvent(e)
+            if (!scaler.isInProgress) gestures.onTouchEvent(e)
+            return true
+        }
         val c = rfb
         if (c != null && e.pointerCount == 2 && e.actionMasked == MotionEvent.ACTION_MOVE) {
             val (x, y) = fbPoint((e.getX(0) + e.getX(1)) / 2, (e.getY(0) + e.getY(1)) / 2)

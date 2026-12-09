@@ -339,17 +339,33 @@ def phone_pages(folder):
     for mode in ("dark", "light"):
         adb("shell", "cmd", "uimode", "night", "yes" if mode == "dark" else "no")
         time.sleep(3)  # the app restarts its screen for the new mode
-        for page in ("Home", "Touchpad", "Monitor", "Apps", "Commands", "Settings"):
+        for page in ("Home", "Touchpad", "Monitor", "Apps", "Commands", "Settings", "Screen"):
             ui = wait_for('text="Home"', 15) or ""  # the tab bar: always there
+            if page == "Screen":  # the laptop-screen viewer, from Home's quick actions
+                adb("shell", "input", "tap", *map(str, bounds(ui, 'text="Home"') or (0, 0)))
+                time.sleep(1.5)
+                ui = screen_text()
             where = bounds(ui, f'content-desc="{page}"') if page == "Settings" else bounds(ui, f'text="{page}"')
             if not where:
                 ok = False
                 continue
+            if page == "Screen":  # the label sits under its button: press the button
+                dpi = int(adb("shell", "wm", "density", text=True).stdout.split()[-1])
+                where = (where[0], where[1] - 46 * dpi // 160)
             adb("shell", "input", "tap", *map(str, where))
             time.sleep(2.5)
+            if page == "Screen":  # Android's one-time "Viewing full screen" notice covers it at first
+                got = bounds(screen_text(), 'text="Got it"')
+                if got:
+                    adb("shell", "input", "tap", *map(str, got))
+                time.sleep(1.5)
             with open(os.path.join(folder, f"phone-{mode}-{page.lower()}.png"), "wb") as f:
                 f.write(adb("exec-out", "screencap", "-p").stdout)
-            if page == "Settings":
+            top = adb("shell", "dumpsys", "activity", "activities", text=True).stdout
+            if page == "Screen" and "ScreenActivity" not in top.split("topResumedActivity", 1)[-1][:200]:
+                ok = False  # the viewer didn't open; Back now would close the app
+                continue
+            if page in ("Settings", "Screen"):
                 adb("shell", "input", "keyevent", "KEYCODE_BACK")
                 time.sleep(1)
     adb("shell", "cmd", "uimode", "night", "no")
