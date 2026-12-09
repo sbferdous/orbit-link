@@ -126,5 +126,6 @@ fi
 if [ "$(id -u)" != 0 ] && command -v systemctl >/dev/null 2>&1; then
     run systemctl --user daemon-reload || true
     run systemctl --user enable --now orbit-link.service || true
+    run systemctl --user try-restart orbit-link.service || true  # an update: the running one has the old code
 fi
 say "Done. Open Orbit Link from your apps menu: its setup guide checks this computer and pairs your phone."

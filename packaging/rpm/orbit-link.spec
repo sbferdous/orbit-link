@@ -67,6 +67,16 @@ udevadm control --reload >/dev/null 2>&1 || :
 udevadm trigger --name-match=uinput >/dev/null 2>&1 || :
 firewall-cmd --reload >/dev/null 2>&1 || :
 
+%posttrans
+# a running service keeps the old code until it restarts: restart it for everyone logged in, under a short
+# sleep lock so a laptop kept awake with its lid closed (Caffeine Mode) doesn't suspend in between
+users=$(loginctl list-users --no-legend 2>/dev/null | awk '{print $2}')
+if [ -n "$users" ]; then
+    systemd-run --collect systemd-inhibit --what=sleep:idle:handle-lid-switch --who="Orbit Link" \
+        --why="Updating Orbit Link" --mode=block sleep 20 >/dev/null 2>&1 || :
+    for u in $users; do systemctl --user -M "$u@" try-restart orbit-link.service >/dev/null 2>&1 || :; done
+fi
+
 %preun
 %systemd_user_preun orbit-link.service
 if [ "$1" -eq 0 ]; then systemctl --global disable orbit-link.service >/dev/null 2>&1 || :; fi
