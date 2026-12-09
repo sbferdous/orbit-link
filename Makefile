@@ -1,7 +1,7 @@
 # Orbit Link: one install layout for every package (rpm, deb, Arch) and for install.sh.
 #   make install DESTDIR=… PREFIX=/usr        a system package
 #   make install-user                          just this user, into ~/.local (no root; the setup guide fixes the rest)
-VERSION   = 0.1.3
+VERSION   = 0.1.4
 APPID     = io.github.sbferdous.OrbitLink
 PREFIX   ?= /usr
 DESTDIR  ?=

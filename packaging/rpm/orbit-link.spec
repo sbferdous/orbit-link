@@ -1,5 +1,5 @@
 Name:           orbit-link
-Version:        0.1.3
+Version:        0.1.4
 Release:        1%{?dist}
 Summary:        Your Android phone and this computer, as one
 License:        GPL-3.0-or-later AND MIT AND OFL-1.1
@@ -84,6 +84,10 @@ if [ "$1" -eq 0 ]; then systemctl --global disable orbit-link.service >/dev/null
 %{_prefix}/lib/firewalld/services/orbit-link.xml
 
 %changelog
+* Wed Dec 09 2026 sbferdous - 0.1.4-1
+- See the laptop's screen on the phone and control it, even with the lid closed (Home > Screen)
+- orbit-link from the terminal: status, send, clip, ring, caffeine
+
 * Wed Dec 09 2026 sbferdous - 0.1.3-1
 - Orbit menu: the devices visibly travel round; no ghost after closing it
 - Caffeine Mode shows a coffee cup in the system tray while it's on

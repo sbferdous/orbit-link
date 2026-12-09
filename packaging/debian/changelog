@@ -1,3 +1,11 @@
+orbit-link (0.1.4-1) noble; urgency=medium
+
+  * See the laptop's screen on the phone and control it, even with the lid
+    closed (Home > Screen).
+  * orbit-link from the terminal: status, send, clip, ring, caffeine.
+
+ -- sbferdous <sbferdous@users.noreply.github.com>  Wed, 09 Dec 2026 09:00:00 +0000
+
 orbit-link (0.1.3-1) noble; urgency=medium
 
   * Orbit menu: the devices visibly travel round; no ghost after closing it.
