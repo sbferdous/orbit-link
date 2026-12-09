@@ -41,6 +41,14 @@
     <color type="primary" scheme_preference="dark">#1C1D20</color>
   </branding>
   <releases>
+    <release version="0.1.6" date="2026-12-09">
+      <description>
+        <p>A Files tab on the phone: send files, photos or whole folders to any laptop folder, and get laptop files and folders onto the phone, with progress and speed. Transfers are faster.</p>
+        <p>Laptop apps can open on the phone, sized like a phone app (Mango).</p>
+        <p>Apps opened from the phone no longer close right after starting.</p>
+        <p>Updates restart the background service on their own.</p>
+      </description>
+    </release>
     <release version="0.1.5" date="2026-12-09">
       <description>
         <p>The laptop's screen on the phone gets a joystick, mouse buttons, a scroll strip and pinch to zoom; the controls can be moved and resized.</p>

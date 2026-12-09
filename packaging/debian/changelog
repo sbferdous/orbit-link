@@ -1,3 +1,13 @@
+orbit-link (0.1.6-1) noble; urgency=medium
+
+  * Files tab on the phone: send files, photos or folders to any laptop
+    folder; get laptop files and folders; progress and speed. Faster.
+  * Laptop apps can open on the phone, sized like a phone app (Mango).
+  * Apps opened from the phone no longer close right after starting.
+  * Updates restart the background service on their own.
+
+ -- sbferdous <sbferdous@users.noreply.github.com>  Wed, 09 Dec 2026 18:00:00 +0000
+
 orbit-link (0.1.5-1) noble; urgency=medium
 
   * Laptop screen on the phone: joystick, mouse buttons, scroll, pinch to

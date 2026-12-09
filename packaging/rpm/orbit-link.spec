@@ -1,5 +1,5 @@
 Name:           orbit-link
-Version:        0.1.5
+Version:        0.1.6
 Release:        1%{?dist}
 Summary:        Your Android phone and this computer, as one
 License:        GPL-3.0-or-later AND MIT AND OFL-1.1
@@ -94,6 +94,12 @@ if [ "$1" -eq 0 ]; then systemctl --global disable orbit-link.service >/dev/null
 %{_prefix}/lib/firewalld/services/orbit-link.xml
 
 %changelog
+* Wed Dec 09 2026 sbferdous - 0.1.6-1
+- Files tab on the phone: send files, photos or folders to any laptop folder; get laptop files and folders
+- Laptop apps can open on the phone, sized like a phone app (Mango)
+- Apps opened from the phone no longer close right after starting
+- Updates restart the background service on their own
+
 * Wed Dec 09 2026 sbferdous - 0.1.5-1
 - Laptop screen on the phone: joystick, mouse buttons, scroll, pinch to zoom, movable controls
 - The tray cup turns Caffeine Mode on and off
