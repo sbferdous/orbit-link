@@ -422,7 +422,7 @@ object PhoneSide {
     }
 
     // ---------------- files ----------------
-    private class Incoming(val uri: Uri, val out: OutputStream, val name: String, val size: Long, var got: Long = 0)
+    private class Incoming(val uri: Uri, val out: OutputStream, val name: String, val size: Long, val quiet: Boolean, var got: Long = 0)
 
     private val incoming = HashMap<String, Incoming>()
 
@@ -431,25 +431,24 @@ object PhoneSide {
         when (m.optString("t")) {
             "file_begin" -> {
                 val name = m.optString("name").substringAfterLast('/').trimStart('.').take(180).ifEmpty { "file" }
-                if (name.endsWith(".apk")) dropOldCopies(name)
+                val dir = cleanDir(m.optString("dir"))
+                if (name.endsWith(".apk") && dir.isEmpty()) dropOldCopies(name)
                 val values = ContentValues().apply {
                     put(MediaStore.Downloads.DISPLAY_NAME, name)
-                    put(MediaStore.Downloads.RELATIVE_PATH, "Download/Orbit")
+                    put(MediaStore.Downloads.RELATIVE_PATH, "Download/Orbit" + if (dir.isEmpty()) "" else "/$dir")
                     put(MediaStore.Downloads.IS_PENDING, 1)
                 }
                 val uri = app.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return
                 val out = app.contentResolver.openOutputStream(uri) ?: return
-                incoming[fid] = Incoming(uri, out, name, m.optLong("size"))
+                incoming[fid] = Incoming(uri, out, name, m.optLong("size"), dir.isNotEmpty() || m.optBoolean("quiet"))
+                Transfers.begin(fid, name, m.optLong("size"), up = false, folder = dir)
             }
-            "file_chunk" -> incoming[fid]?.let { f ->
-                val data = Base64.decode(m.optString("data"), Base64.DEFAULT)
-                f.got += data.size
-                if (f.got > f.size) { drop(fid); return }
-                f.out.write(data)
-            }
+            "file_chunk" -> chunk(fid, Base64.decode(m.optString("data"), Base64.DEFAULT))
             "file_end" -> incoming.remove(fid)?.let { f ->
                 f.out.close()
                 app.contentResolver.update(f.uri, ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }, null, null)
+                Transfers.finish(fid, true, f.uri)
+                if (f.quiet) return  // part of a folder: the Files tab shows it, no notification per file
                 val open = PendingIntent.getActivity(app, f.uri.hashCode(),
                     Intent(Intent.ACTION_VIEW, f.uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), PendingIntent.FLAG_IMMUTABLE)
                 notify(f.uri.hashCode(), Notification.Builder(app, CH_ALERT).setSmallIcon(R.drawable.ic_stat_orbit)
@@ -458,32 +457,61 @@ object PhoneSide {
         }
     }
 
+    /** File bytes, from a binary frame (12-byte id first) or an old-style base64 chunk. */
+    fun chunk(fid: String, data: ByteArray, off: Int = 0) {
+        val f = incoming[fid] ?: return
+        val n = data.size - off
+        f.got += n
+        if (f.got > f.size) { drop(fid); return }
+        f.out.write(data, off, n)
+        Transfers.progress(fid, f.got)
+    }
+
+    /** A folder path from the laptop, safe for MediaStore: no "..", no hidden parts, not too deep. */
+    fun cleanDir(d: String) = d.replace('\\', '/').split('/').map { it.trim().trimStart('.') }
+        .filter { it.isNotEmpty() }.take(16).joinToString("/") { it.take(120) }
+
     private fun drop(fid: String) = incoming.remove(fid)?.let { f ->
         runCatching { f.out.close() }
         app.contentResolver.delete(f.uri, null, null)
+        Transfers.finish(fid, false)
     }
 
     fun dropAllIncoming() = incoming.keys.toList().forEach(::drop)
 
-    /** Phone -> laptop, chunked so a large video never sits in memory. */
-    suspend fun sendFile(uri: Uri): Boolean {
+    /** Phone -> laptop, chunked so a large video never sits in memory. `dir` keeps a folder's shape on the
+     *  laptop; `to` is a laptop folder picked in the Files tab (else Downloads/Orbit). */
+    suspend fun sendFile(uri: Uri, dir: String = "", to: String = "", known: Pair<String, Long>? = null): Boolean {
         var name = uri.lastPathSegment?.takeIf { uri.scheme == "file" } ?: "file"
         var size = if (uri.scheme == "file") java.io.File(uri.path!!).length() else -1L
-        if (uri.scheme != "file") app.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use {
-            if (it.moveToFirst()) { name = it.getString(0) ?: name; size = it.getLong(1) }
+        if (known != null) { name = known.first; size = known.second }
+        else if (uri.scheme != "file") app.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use {
+            if (it.moveToFirst()) { name = it.getString(0) ?: name; size = if (it.isNull(1)) -1L else it.getLong(1) }
         }
+        val fid = java.util.UUID.randomUUID().toString().replace("-", "").take(12)
+        Transfers.begin(fid, name, size, up = true, folder = dir)
+        val ok = runCatching { sendBytes(uri, fid, name, size, dir, to) }.getOrDefault(false)
+        Transfers.finish(fid, ok)
+        return ok
+    }
+
+    private suspend fun sendBytes(uri: Uri, fid: String, name: String, size: Long, dir: String, to: String): Boolean {
         val input = app.contentResolver.openInputStream(uri) ?: return false
-        if (size < 0) size = Long.MAX_VALUE
-        val fid = java.util.UUID.randomUUID().toString().take(12)
         input.use { s ->
-            if (!OrbitLink.sendQueued(JSONObject().put("t", "file_begin").put("fid", fid).put("name", name).put("size", size))) return false
-            val buf = ByteArray(192 * 1024)
+            if (!OrbitLink.sendQueued(JSONObject().put("t", "file_begin").put("fid", fid).put("name", name)
+                    .put("size", if (size < 0) Long.MAX_VALUE else size).put("dir", dir).put("to", to))) return false
+            val head = fid.toByteArray()
+            val buf = ByteArray(256 * 1024)
+            var sent = 0L
             while (true) {
                 val n = s.read(buf)
                 if (n <= 0) break
-                val ok = OrbitLink.sendQueued(JSONObject().put("t", "file_chunk").put("fid", fid)
+                val ok = if (OrbitLink.laptopBin) OrbitLink.sendBytes(head, buf, n)  // raw bytes: no base64, no JSON
+                else OrbitLink.sendQueued(JSONObject().put("t", "file_chunk").put("fid", fid)
                     .put("data", Base64.encodeToString(buf, 0, n, Base64.NO_WRAP)))
                 if (!ok) return false
+                sent += n
+                Transfers.progress(fid, sent)
             }
             return OrbitLink.sendQueued(JSONObject().put("t", "file_end").put("fid", fid))
         }

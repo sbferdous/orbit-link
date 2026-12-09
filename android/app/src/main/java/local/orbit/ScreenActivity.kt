@@ -87,9 +87,15 @@ import kotlin.math.abs
 /**
  * The phone as the laptop's second screen, drawn by Orbit itself (no VNC app needed).
  * With the extra "view": the laptop's own screen instead, lid open or closed; it stops when this closes.
+ * With the extra "app" (a .desktop id): that laptop app alone, on a screen of its own made at this phone's exact
+ * size and density, so it looks and feels like a phone app; closing this sends it back to the laptop's screen.
  */
 class ScreenActivity : ComponentActivity() {
     private val viewing by lazy { intent.getBooleanExtra("view", false) }
+    private val appId by lazy { intent.getStringExtra("app") }
+    private val inApp get() = appId != null
+    private var launched = false  // the app is open: "Try again" only reconnects, it doesn't open another
+    private val key by lazy { if (inApp) "app_" else "" }  // apps keep their own joystick/touch choice
     private lateinit var fb: FbView
     private var rfb: Rfb? = null
     private var status by mutableStateOf("Connecting…")
@@ -111,28 +117,41 @@ class ScreenActivity : ComponentActivity() {
             systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         }
         fb = FbView(this)
-        pad = prefs.getBoolean("screen_pad", true)
-        touch = prefs.getBoolean("screen_touch", !pad)
+        pad = prefs.getBoolean("${key}screen_pad", !inApp)  // an app is used like a phone app: touch, no joystick
+        touch = prefs.getBoolean("${key}screen_touch", !pad)
         fb.touchInput = touch
         val root = FrameLayout(this)
-        root.addView(fb)
+        val d = resources.displayMetrics.density
+        // an app gets the space between the tool bar and the key row, so nothing covers it
+        root.addView(fb, FrameLayout.LayoutParams(-1, -1).apply { if (inApp) { topMargin = (54 * d).toInt(); bottomMargin = (46 * d).toInt() } })
         root.addView(ComposeView(this).apply { setContent { Overlay() } })
         setContentView(root)
-        start()
+        if (inApp) {
+            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LOCKED  // the app's screen was made this way up
+            status = "Opening ${intent.getStringExtra("title") ?: "the app"}…"
+            fb.post { start() }  // after layout: the app's screen is made exactly the size of this view
+        } else start()
     }
 
     private fun start() {
-        status = "Connecting…"
-        OrbitLink.request(JSONObject().put("t", "screen").put("do", if (viewing) "view" else "status")) { r ->
+        if (!inApp) status = "Connecting…"
+        val ask = JSONObject().put("t", "screen").put("do", if (inApp && !launched) "app" else if (viewing) "view" else "status")
+        if (inApp && !launched) ask.put("app", appId).put("size", "${fb.width}x${fb.height}").put("scale", resources.displayMetrics.density)
+        OrbitLink.request(ask) { r ->
             layout = r.optJSONObject("layout") ?: JSONObject()
-            runOnUiThread {
+            if (!inApp) runOnUiThread {
                 requestedOrientation = if (!viewing && layout.optBoolean("portrait")) ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
                 else ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
             }
+            if (inApp && !r.optBoolean("app")) {
+                status = r.optString("error").ifEmpty { if (launched) "The app's screen was closed" else "Couldn't open the app" }
+                return@request
+            }
+            launched = inApp
             if (viewing && !r.optBoolean("viewing")) {
                 status = r.optString("error").ifEmpty { "Couldn't show the laptop's screen" }; return@request
             }
-            if (!viewing && !r.optBoolean("on")) { status = "The second screen is off. Turn it on from Home."; return@request }
+            if (!viewing && !inApp && !r.optBoolean("on")) { status = "The second screen is off. Turn it on from Home."; return@request }
             val tls = OrbitLink.pinnedTls() ?: run { status = "Pair with the laptop first"; return@request }
             thread(name = "rfb") {
                 val c = Rfb(OrbitLink.host(), r.optInt("port", 47393), r.optString("user"), r.optString("password"), tls)
@@ -156,7 +175,7 @@ class ScreenActivity : ComponentActivity() {
 
     override fun onDestroy() {
         rfb?.close()
-        if (viewing && isFinishing) OrbitLink.request(JSONObject().put("t", "screen").put("on", false)) {}  // stop sharing
+        if ((viewing || inApp) && isFinishing) OrbitLink.request(JSONObject().put("t", "screen").put("on", false)) {}  // stop sharing
         super.onDestroy()
     }
 
@@ -180,13 +199,13 @@ class ScreenActivity : ComponentActivity() {
     private fun showPad(on: Boolean) {
         pad = on
         if (on) useTouch(false)  // the joystick drives; fingers zoom and look around
-        prefs.edit().putBoolean("screen_pad", on).apply()
+        prefs.edit().putBoolean("${key}screen_pad", on).apply()
     }
 
     private fun useTouch(on: Boolean) {
         touch = on
         fb.touchInput = on
-        prefs.edit().putBoolean("screen_touch", on).apply()
+        prefs.edit().putBoolean("${key}screen_touch", on).apply()
     }
 
     @Composable
@@ -210,9 +229,9 @@ class ScreenActivity : ComponentActivity() {
                 if (pad) Tool(if (adjusting) Icons.Rounded.Check else Icons.Rounded.OpenWith,
                     if (adjusting) "Done adjusting" else "Move and resize the controls", adjusting) { adjusting = !adjusting }
                 Tool(Icons.Rounded.Keyboard, "Keyboard") { fb.keyboard() }
-                if (!viewing) Tool(Icons.Rounded.Terminal, "Open a terminal here") { screenDo(JSONObject().put("do", "terminal")) }
-                if (!viewing) Tool(Icons.AutoMirrored.Rounded.OpenInNew, "Move the laptop's window here") { screenDo(JSONObject().put("do", "move")) }
-                if (!viewing) Tool(Icons.Rounded.TextFields, "Text size") {
+                if (!viewing && !inApp) Tool(Icons.Rounded.Terminal, "Open a terminal here") { screenDo(JSONObject().put("do", "terminal")) }
+                if (!viewing && !inApp) Tool(Icons.AutoMirrored.Rounded.OpenInNew, "Move the laptop's window here") { screenDo(JSONObject().put("do", "move")) }
+                if (!viewing && !inApp) Tool(Icons.Rounded.TextFields, "Text size") {
                     val next = mapOf("S" to "M", "M" to "L", "L" to "S")[layout.optString("text", "M")] ?: "M"
                     layout.put("text", next)
                     OrbitLink.toast.value = "Text size $next"

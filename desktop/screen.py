@@ -3,6 +3,7 @@
 
     screen.py on [WIDTHxHEIGHT]   create the output at the phone's size and start streaming
     screen.py view                stream the laptop's own screen to the phone instead (works with the lid closed)
+    screen.py app WxH SCALE ID    open laptop app ID (a .desktop id) on a screen of its own, the phone's exact size
     screen.py off                 stop streaming and remove the output
     screen.py status              print {"on", "port", "user", "password", "output", "size", "layout"} as JSON
     screen.py layout SIDE ORIENT TEXT   where the phone sits (left/right/top/bottom), portrait/landscape, S/M/L;
@@ -138,7 +139,8 @@ def status():
         pass
     live = active()
     viewing = live and st.get("mode") == "view"
-    return {"on": live and not viewing, "viewing": viewing, "port": PORT, "user": USER,
+    app = live and st.get("mode") == "app"
+    return {"on": live and not viewing and not app, "viewing": viewing, "app": app, "port": PORT, "user": USER,
             "password": st.get("password", "") if live else "", "output": st.get("output", ""),
             "size": st.get("size", ""), "layout": load_layout()}
 
@@ -155,8 +157,8 @@ def session_env():
 
 def start(size):
     if active():
-        if status()["viewing"]:
-            raise RuntimeError("The phone is showing the laptop's screen right now; close that first")
+        if status()["viewing"] or status()["app"]:
+            raise RuntimeError("The phone is showing the laptop right now; close that first")
         return status()
     if not shutil.which("wayvnc"):
         raise RuntimeError("wayvnc isn't installed (sudo dnf install wayvnc)")
@@ -189,7 +191,7 @@ def view():
     st = status()
     if st["viewing"]:
         return st
-    if st["on"]:
+    if st["on"] or st["app"]:
         raise RuntimeError("The phone is a second screen right now; turn that off first")
     if not shutil.which("wayvnc"):
         raise RuntimeError("wayvnc isn't installed (sudo dnf install wayvnc)")
@@ -208,6 +210,54 @@ def view():
         raise RuntimeError("The laptop's screen is off and a virtual one couldn't be made")
     sh("wlr-randr", "--output", new[0], "--custom-mode", "1920x1080", "--scale", "1.25")
     return serve(new[0], {"mode": "view", "size": "1920x1080", "compositor": comp})
+
+
+def app(size, scale, app_id):
+    """A laptop app on the phone, like a phone app: its own virtual screen at the phone's pixel size and density,
+    one window filling it (monocle), out of reach of the laptop's own pointer. Open again to add another app."""
+    st = status()
+    if st["on"] or st["viewing"]:
+        raise RuntimeError("The phone is already showing the laptop; close that first")
+    if compositor() != "mango":
+        raise RuntimeError("Opening laptop apps on the phone works on Mango for now")
+    if not st["app"]:
+        if not shutil.which("wayvnc"):
+            raise RuntimeError("wayvnc isn't installed (sudo dnf install wayvnc)")
+        before = outputs()
+        ok, out = sh("mmsg", "dispatch", "create_virtual_output")
+        new = sorted(outputs() - before)
+        if not ok or not new:
+            raise RuntimeError(f"Couldn't create a screen for the app: {out}")
+        name = new[0]
+        w, h = size
+        sh("wlr-randr", "--output", name, "--custom-mode", f"{w}x{h}", "--scale", str(scale))
+        ok, out = sh("wlr-randr", "--json")
+        far = sum((logical(o) or (0, 0))[0] for o in json.loads(out) if o.get("enabled")) + 4000 if ok else 10000
+        sh("wlr-randr", "--output", name, "--pos", f"{far},0")  # a gap: the laptop's mouse can't wander in
+    else:
+        name = st["output"]
+    sh("mmsg", "dispatch", f"focusmon,{name}")  # new windows open on the focused screen
+    sh("mmsg", "dispatch", "setlayout,monocle")
+    # its own scope, no pipes: the app must not hold this script's output open
+    ok = subprocess.run(["systemd-run", "--user", "--scope", "--collect", "--quiet", "gtk-launch", app_id],
+                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                        timeout=15).returncode == 0
+    out = "gtk-launch failed"
+    if not ok:
+        if not st["app"]:
+            stop()
+        raise RuntimeError(f"Couldn't open the app: {out}")
+    if st["app"]:
+        return st
+    return serve(name, {"mode": "app", "size": f"{size[0]}x{size[1]}", "compositor": "mango"})
+
+
+def clean_scale(s):
+    try:
+        v = float(s)
+    except (TypeError, ValueError):
+        return 2.0
+    return min(4.0, max(1.0, round(v * 4) / 4))
 
 
 def serve(name, state):
@@ -335,13 +385,15 @@ if __name__ == "__main__":
                             {"name": "eDP-1", "enabled": True}])["name"] == "eDP-1"
         assert main_output([{"name": "eDP-1", "enabled": False}, {"name": "DP-2", "enabled": True}])["name"] == "DP-2"
         assert main_output([{"name": "eDP-1", "enabled": False}]) is None
+        assert clean_scale("2.625") == 2.5 and clean_scale("9") == 4 and clean_scale("x") == 2
         assert not listening(1, 0.3)  # nothing listens on port 1
         print("screen selftest ok")
         sys.exit(0)
     cmd = sys.argv[1] if len(sys.argv) > 1 else "status"
     try:
         res = start(parse_size(sys.argv[2] if len(sys.argv) > 2 else "")) if cmd == "on" else \
-            view() if cmd == "view" else stop() if cmd == "off" else set_layout(*(sys.argv[2:5] + ["", "", ""])[:3]) if cmd == "layout" else \
+            view() if cmd == "view" else app(parse_size(sys.argv[2]), clean_scale(sys.argv[3]), sys.argv[4]) \
+            if cmd == "app" and len(sys.argv) == 5 else stop() if cmd == "off" else set_layout(*(sys.argv[2:5] + ["", "", ""])[:3]) if cmd == "layout" else \
             terminal() if cmd == "terminal" else move_here() if cmd == "move" else status()
     except RuntimeError as e:
         print(json.dumps({"on": False, "error": str(e)}))

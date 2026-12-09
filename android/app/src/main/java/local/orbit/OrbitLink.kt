@@ -225,10 +225,14 @@ object OrbitLink {
         val req = Request.Builder().url("wss://${p.getString("host", "")}:${p.getInt("port", 47391)}/").build()
         ws = client(fp, p.getString("host", "")).newWebSocket(req, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
-                webSocket.send(JSONObject().put("t", "hello").put("token", token).toString())
+                webSocket.send(JSONObject().put("t", "hello").put("token", token).put("bin", true).toString())
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) = handle(webSocket, JSONObject(text))
+
+            override fun onMessage(webSocket: WebSocket, bytes: okio.ByteString) {  // a file chunk: 12-byte id, then data
+                if (bytes.size > 12) PhoneSide.chunk(bytes.substring(0, 12).utf8(), bytes.toByteArray(), 12)
+            }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) = dropped(webSocket, true)
 
@@ -239,6 +243,7 @@ object OrbitLink {
     private fun handle(socket: WebSocket, m: JSONObject) {
         when (m.optString("t")) {
             "hello" -> if (m.optBoolean("ok")) {
+                laptopBin = m.optBoolean("bin")
                 state.value = LinkState.Online
                 sleeping.value = false
                 wallAsked = "" // a fetch cut off by the last disconnect may be retried
@@ -354,6 +359,18 @@ object OrbitLink {
     // ---------- requests ----------
     fun send(m: JSONObject) {
         ws?.send(m.toString())
+    }
+
+    @Volatile var laptopBin = false  // the laptop takes file chunks as binary frames
+
+    /** A binary file chunk: `head` (the 12-byte id) then n bytes of buf; waits like sendQueued. */
+    suspend fun sendBytes(head: ByteArray, buf: ByteArray, n: Int): Boolean {
+        val frame = okio.Buffer().write(head).write(buf, 0, n).readByteString()
+        while (true) {
+            val s = ws ?: return false
+            if (s.queueSize() < 4L * 1024 * 1024) return s.send(frame)
+            delay(15)
+        }
     }
 
     /** For big transfers: wait while OkHttp's outgoing buffer is full instead of failing. */

@@ -208,6 +208,21 @@ def selftest():
     with tempfile.TemporaryDirectory() as d:
         open(os.path.join(d, "x.txt"), "w").close()
         assert unique_path(d, "x.txt").endswith("x (1).txt") and unique_path(d, "y.txt").endswith("y.txt")
+        home_was = os.environ.get("HOME")
+        os.environ["HOME"] = d
+        try:
+            os.makedirs(os.path.join(d, "Docs", "deep"))
+            open(os.path.join(d, "Docs", "deep", "a.txt"), "w").close()
+            os.symlink("/etc", os.path.join(d, "Docs", "out"))
+            assert save_folder(os.path.join(d, "Docs"), "Trip/../day 1") == os.path.join(d, "Docs", "Trip", "day 1")
+            assert save_folder("/etc", "").startswith(d)  # outside home: Downloads/Orbit instead
+            assert save_folder(os.path.join(d, "Docs"), "out").startswith(d)  # a symlink out of home is refused
+            assert list_dir("/etc")["path"] == os.path.realpath(d)
+            assert [i["name"] for i in list_dir(os.path.join(d, "Docs"))["items"]][0] in ("deep", "out", "Trip")
+            assert walk_files(os.path.join(d, "Docs", "deep")) == [(os.path.join(d, "Docs", "deep", "a.txt"), "deep")]
+            assert all(not f.startswith("/etc") for f, _ in walk_files(os.path.join(d, "Docs")))
+        finally:
+            os.environ["HOME"] = home_was or ""
     n = clean_notif({"key": "k", "title": "t" * 500, "actions": ["a", "b", "c", "d"]})
     assert len(n["title"]) == 200 and len(n["actions"]) == 3 and n["clearable"]
     assert parse_pid_stat("42 (Web Content (x)) S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 99") == \
@@ -309,6 +324,18 @@ async def exe(*argv, timeout=10):
     except asyncio.TimeoutError:
         return False, "timed out"
     return p.returncode == 0, out.decode(errors="replace").strip()
+
+
+async def launch(*argv):
+    """Run a launcher (gtk-launch, xdg-open) in its own scope: the app it starts outlives the launcher and an
+    orbitd restart (a service unit would kill it when the launcher exits), and holds no pipe of ours open."""
+    p = await asyncio.create_subprocess_exec("systemd-run", "--user", "--scope", "--collect", "--quiet", *argv,
+                                             stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.DEVNULL,
+                                             stderr=asyncio.subprocess.DEVNULL, env=ENV)
+    try:
+        return await asyncio.wait_for(p.wait(), 20) == 0
+    except asyncio.TimeoutError:
+        return False
 
 
 # ---------------- input ----------------
@@ -764,7 +791,7 @@ def kill_ok(pid, me=None):
 RUN_DIR = os.path.join(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}"), "orbit")
 SOCK = os.path.join(RUN_DIR, "orbitd.sock")
 AWAKE = os.path.join(CONF_DIR, "awake.json")
-CHUNK = 192 * 1024
+CHUNK = 256 * 1024
 MAX_FILE = 4 * 1024 ** 3
 # requests the Orbit window may pass on to the phone; nothing else is forwarded
 TO_PHONE = {"sms_threads", "sms_thread", "sms_send", "ring", "ring_stop", "notif_reply", "notif_dismiss", "notif_action",
@@ -800,6 +827,64 @@ def safe_name(name):
     name = os.path.basename(str(name).replace("\\", "/")).strip().lstrip(".")
     name = re.sub(r"[\x00-\x1f]", "", name)[:180]
     return name or "file"
+
+
+def save_folder(to, rel):
+    """Where a file from the phone lands: `to` (a folder in home the phone browsed to) or Downloads/Orbit,
+    plus the folder path it had on the phone. Nothing outside home, whatever the phone says."""
+    home = os.path.realpath(os.path.expanduser("~"))
+    base = downloads_dir()
+    if to:
+        real = os.path.realpath(os.path.expanduser(str(to)))
+        if os.path.isdir(real) and os.path.commonpath([real, home]) == home:
+            base = real
+    parts = [safe_name(p) for p in str(rel or "").replace("\\", "/").split("/") if p.strip(" .")][:16]
+    folder = os.path.join(base, *parts)
+    os.makedirs(folder, exist_ok=True)
+    if os.path.commonpath([os.path.realpath(folder), home]) != home:  # a symlinked folder pointing out
+        folder = downloads_dir()
+        os.makedirs(folder, exist_ok=True)
+    return folder
+
+
+def list_dir(path, hidden=False):
+    """A folder in home for the phone's Files tab: folders first, then files, newest first within each."""
+    home = os.path.realpath(os.path.expanduser("~"))
+    real = os.path.realpath(os.path.expanduser(str(path))) if path else downloads_dir()
+    if not path:
+        os.makedirs(real, exist_ok=True)
+    if not os.path.isdir(real) or os.path.commonpath([real, home]) != home:
+        real = home
+    items = []
+    with os.scandir(real) as it:
+        for e in it:
+            if e.name.startswith(".") and not hidden:
+                continue
+            try:
+                st = e.stat()
+                items.append({"name": e.name, "dir": e.is_dir(), "size": 0 if e.is_dir() else st.st_size,
+                              "mtime": int(st.st_mtime)})
+            except OSError:
+                continue
+    items.sort(key=lambda i: (not i["dir"], -i["mtime"]))
+    return {"path": real, "home": home, "items": items[:2000]}
+
+
+def walk_files(path, limit=5000):
+    """(file, folder path relative to the picked item's parent) for a file or a whole folder, symlinks skipped."""
+    path = os.path.realpath(path)
+    if os.path.isfile(path):
+        return [(path, "")]
+    out, parent = [], os.path.dirname(path)
+    for root, dirs, files in os.walk(path):
+        dirs[:] = sorted(d for d in dirs if not os.path.islink(os.path.join(root, d)))
+        for f in sorted(files):
+            full = os.path.join(root, f)
+            if os.path.isfile(full) and not os.path.islink(full):
+                out.append((full, os.path.relpath(root, parent)))
+                if len(out) >= limit:
+                    return out
+    return out
 
 
 def unique_path(folder, name):
@@ -891,6 +976,7 @@ class Hub:
     def __init__(self):
         self.ws, self.name, self.ip, self.info, self.notifs, self.media = None, "", "", {}, {}, None
         self.locals, self.waiters, self.rid, self.incoming = set(), {}, 0, {}
+        self.bin = False  # the phone takes file chunks as binary frames (no base64)
         self.icons = os.path.join(RUN_DIR, "icons")
         self.awake = Awake(self)
         self.bat_said = ""
@@ -952,10 +1038,10 @@ class Hub:
                 pass
 
     # ----- the phone side -----
-    async def attach(self, ws, name):
+    async def attach(self, ws, name, binary=False):
         if self.ws and self.ws is not ws:
             await self.ws.close()
-        self.ws, self.name = ws, name
+        self.ws, self.name, self.bin = ws, name, binary
         self.ip = (ws.remote_address or ("",))[0]
         await self.broadcast(self.snapshot())
 
@@ -976,7 +1062,7 @@ class Hub:
     async def stop_view_later(self):
         """The phone dropped off while showing this laptop's screen: stop sharing it unless it's back in a minute."""
         await asyncio.sleep(60)
-        if not self.ws and read_json(os.path.join(CONF_DIR, "screen.json"), {}).get("mode") == "view":
+        if not self.ws and read_json(os.path.join(CONF_DIR, "screen.json"), {}).get("mode") in ("view", "app"):
             await exe(sys.executable, "-I", SCREEN, "off", timeout=25)
 
     async def ask(self, msg, timeout=20):
@@ -1069,41 +1155,53 @@ class Hub:
         elif t == "sms_new":
             await self.broadcast({"t": "sms_new", "thread": m.get("thread")})
         elif t == "file_begin":
-            folder = downloads_dir()
-            os.makedirs(folder, exist_ok=True)
             size = int(m.get("size") or 0)
             if not 0 <= size <= MAX_FILE or len(self.incoming) > 4:
                 return True
-            path = unique_path(folder, safe_name(m.get("name")))
-            self.incoming[clip(m.get("fid"), 40)] = {"path": path, "fh": open(path + ".part", "wb"), "size": size,
-                                                     "got": 0}
+            try:
+                folder = save_folder(m.get("to"), m.get("dir"))
+                path = unique_path(folder, safe_name(m.get("name")))
+                fh = open(path + ".part", "wb")
+            except OSError:
+                return True
+            self.incoming[clip(m.get("fid"), 40)] = {"path": path, "fh": fh, "size": size, "got": 0,
+                                                     "quiet": bool(m.get("dir"))}
         elif t == "file_chunk":
-            f = self.incoming.get(clip(m.get("fid"), 40))
-            if f:
-                try:
-                    data = base64.b64decode(m.get("data", ""), validate=True)
-                except ValueError:
-                    data = b""
-                f["got"] += len(data)
-                if f["got"] > f["size"]:
-                    f["fh"].close()
-                    os.remove(f["path"] + ".part")
-                    self.incoming.pop(clip(m.get("fid"), 40))
-                else:
-                    f["fh"].write(data)
+            try:
+                data = base64.b64decode(m.get("data", ""), validate=True)
+            except ValueError:
+                data = b""
+            self.chunk(clip(m.get("fid"), 40), data)
         elif t == "file_end":
             f = self.incoming.pop(clip(m.get("fid"), 40), None)
             if f:
                 f["fh"].close()
                 os.replace(f["path"] + ".part", f["path"])
                 name = os.path.basename(f["path"])
-                await notify("Received from phone", name, "folder-download")
+                if not f["quiet"]:  # files of a folder: one note at the end (files_done) instead of hundreds
+                    await notify("Received from phone", name, "folder-download")
                 await self.broadcast({"t": "received", "path": f["path"], "name": name})
+        elif t == "files_done":
+            await notify("Received from phone", f"{clip(m.get('name'), 120)} · {int(m.get('n') or 0)} files",
+                         "folder-download")
         else:
             return False
         return True
 
-    async def send_file(self, path):
+    def chunk(self, fid, data):
+        f = self.incoming.get(fid)
+        if not f:
+            return
+        f["got"] += len(data)
+        if f["got"] > f["size"]:
+            f["fh"].close()
+            os.remove(f["path"] + ".part")
+            self.incoming.pop(fid)
+        else:
+            f["fh"].write(data)
+
+    async def send_file(self, path, rel="", quiet=False):
+        """One file to the phone; `rel` is the folder it goes in under Download/Orbit there (for whole folders)."""
         if not self.ws:
             return {"ok": False, "msg": "The phone isn't connected"}
         try:
@@ -1111,15 +1209,23 @@ class Hub:
             fh = open(path, "rb")
         except OSError as e:
             return {"ok": False, "msg": str(e)}
-        fid = secrets.token_hex(6)
+        fid, ws = secrets.token_hex(6), self.ws
         with fh:
-            await self.ws.send(json.dumps({"t": "file_begin", "fid": fid, "name": os.path.basename(path),
-                                           "size": size}))
+            await ws.send(json.dumps({"t": "file_begin", "fid": fid, "name": os.path.basename(path),
+                                      "size": size, "dir": rel, "quiet": quiet}))
             while data := fh.read(CHUNK):
-                await self.ws.send(json.dumps({"t": "file_chunk", "fid": fid,
-                                               "data": base64.b64encode(data).decode()}))
-            await self.ws.send(json.dumps({"t": "file_end", "fid": fid}))
+                if self.bin:  # 12-byte id, then the bytes: a third smaller and no JSON to parse
+                    await ws.send(fid.encode() + data)
+                else:
+                    await ws.send(json.dumps({"t": "file_chunk", "fid": fid, "data": base64.b64encode(data).decode()}))
+            await ws.send(json.dumps({"t": "file_end", "fid": fid}))
         return {"ok": True}
+
+    async def send_tree(self, path):
+        """A file or a whole folder to the phone, one file after another."""
+        for full, rel in walk_files(path):
+            if not (await self.send_file(full, rel, quiet=True))["ok"]:  # the phone asked: its Files tab shows them
+                return
 
     # ----- the Orbit window side (unix socket, newline JSON) -----
     async def local_client(self, reader, writer):
@@ -1262,6 +1368,10 @@ class Server:
         stats_task = None
         try:
             async for raw in ws:
+                if isinstance(raw, bytes):  # a file chunk: 12-byte id, then data
+                    if device is not None and len(raw) > 12:
+                        self.hub.chunk(raw[:12].decode("ascii", "replace"), raw[12:])
+                    continue
                 try:
                     msg = json.loads(raw)
                     t = msg.get("t")
@@ -1270,10 +1380,11 @@ class Server:
                 if device is None:  # only hello/pair until authenticated
                     if t == "hello":
                         device = self.authorize(msg.get("token"))
-                        await ws.send(json.dumps({"t": "hello", "ok": bool(device), "host": socket.gethostname()}))
+                        await ws.send(json.dumps({"t": "hello", "ok": bool(device), "host": socket.gethostname(),
+                                                  "bin": True}))
                         if not device:
                             return
-                        await self.hub.attach(ws, device.get("name", "Phone"))
+                        await self.hub.attach(ws, device.get("name", "Phone"), bool(msg.get("bin")))
                     elif t == "pair":
                         token = self.pair(msg.get("code"), msg.get("name", "Phone"))
                         await ws.send(json.dumps({"t": "paired", "ok": bool(token), "token": token,
@@ -1325,6 +1436,11 @@ class Server:
                 args = ["layout", str(m.get("side", "")), str(m.get("orient", "")), str(m.get("text", ""))]
             elif do in ("terminal", "move", "status", "view"):
                 args = [do]
+            elif do == "app":  # a laptop app on the phone, on a screen of its own
+                app_id = str(m.get("app", ""))
+                if not any(a["id"] == app_id for a in self.laptop.apps()):  # only real, visible apps
+                    return {"t": "screen", "ok": False, "error": "That app isn't on the laptop"}
+                args = ["app", str(m.get("size", ""))[:20], str(m.get("scale", ""))[:8], app_id]
             else:
                 args = ["on", str(m.get("size", ""))[:20]] if m.get("on") else ["off"]
             ok, out = await exe(sys.executable, "-I", SCREEN, *args, timeout=25)
@@ -1334,6 +1450,8 @@ class Server:
                 res = {"error": out}
             if do == "view" and res.get("viewing"):  # never watched unseen
                 await notify("Your phone is viewing this screen", "It stops when you close it on the phone")
+            if do == "app" and res.get("app"):
+                await notify("A laptop app is open on your phone", "It comes back here when you close it on the phone")
             return {"t": "screen", "ok": ok, **res}
         elif t == "subscribe":
             return None
@@ -1391,14 +1509,31 @@ class Server:
                 return {"t": "ack", "ok": False, "msg": e.strerror}
         elif t == "apps":
             return {"t": "apps", "apps": self.laptop.apps()}
+        elif t == "lfiles":  # the phone's Files tab browsing this laptop's home
+            try:
+                return {"t": "lfiles", "ok": True, **list_dir(m.get("path", ""), bool(m.get("hidden")))}
+            except OSError as e:
+                return {"t": "lfiles", "ok": False, "msg": e.strerror}
+        elif t == "lpull":
+            home = os.path.realpath(os.path.expanduser("~"))
+            paths = [os.path.realpath(str(p)) for p in (m.get("paths") or [])[:200]]
+            paths = [p for p in paths if os.path.exists(p) and os.path.commonpath([p, home]) == home]
+            if not paths:
+                return {"t": "ack", "ok": False, "msg": "Nothing to send"}
+
+            async def pull():
+                for p in paths:
+                    await self.hub.send_tree(p)
+            asyncio.create_task(pull())  # the link keeps answering while the files stream
+            return {"t": "ack", "ok": True, "n": sum(len(walk_files(p)) for p in paths)}
         elif t == "icon":
             return {"t": "icon", "icon": m.get("icon", ""), "png": self.laptop.icon_png(str(m.get("icon", "")))}
         elif t == "launch":
             app_id = str(m.get("app", ""))
             if not any(a["id"] == app_id for a in self.laptop.apps()):  # only real, visible apps
                 return {"t": "ack", "ok": False}
-            ok, out = await exe("systemd-run", "--user", "--collect", "--quiet", "gtk-launch", app_id)
-            return {"t": "ack", "ok": ok, "msg": "" if ok else out}
+            ok = await launch("gtk-launch", app_id)
+            return {"t": "ack", "ok": ok, "msg": "" if ok else "The app wouldn't start"}
         elif t == "commands":
             return {"t": "commands", "commands": self.commands()}
         elif t in ("command_save", "command_delete"):  # the paired phone edits the laptop's list; the laptop is told
@@ -1426,6 +1561,8 @@ class Server:
                 return {"t": "ack", "ok": ok, "msg": out[-300:]}
             if not run[0]:
                 return {"t": "ack", "ok": False, "msg": "No terminal app found on the laptop"}
+            if cmd.get("kind") in ("url", "app"):  # launchers that hand off and exit
+                return {"t": "ack", "ok": await launch(*run), "msg": ""}
             ok, out = await exe("systemd-run", "--user", "--collect", "--quiet", *run)
             return {"t": "ack", "ok": ok, "msg": "" if ok else out[-300:]}
         elif t == "wallpaper":

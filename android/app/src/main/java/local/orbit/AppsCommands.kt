@@ -20,6 +20,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Apps
+import androidx.compose.material.icons.rounded.Laptop
+import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Build
@@ -86,6 +88,9 @@ fun AppsScreen() {
     val apps by OrbitLink.apps.collectAsState()
     val icons by OrbitLink.icons.collectAsState()
     var q by remember { mutableStateOf("") }
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val prefs = remember { ctx.getSharedPreferences("orbit", android.content.Context.MODE_PRIVATE) }
+    var onPhone by remember { mutableStateOf(prefs.getBoolean("apps_on_phone", true)) }
     val shown = apps.filter { q.isBlank() || it.optString("name").contains(q.trim(), ignoreCase = true) }
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
         OutlinedTextField(
@@ -93,6 +98,13 @@ fun AppsScreen() {
             leadingIcon = { Icon(Icons.Rounded.Search, null) }, placeholder = { Text("Search laptop apps") },
             shape = RoundedCornerShape(18.dp),
         )
+        Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf(true to "Open on phone", false to "Open on laptop").forEach { (phone, label) ->
+                Pill(Modifier.weight(1f), if (phone) Icons.Rounded.PhoneAndroid else Icons.Rounded.Laptop, label, primary = onPhone == phone) {
+                    onPhone = phone; prefs.edit().putBoolean("apps_on_phone", phone).apply()
+                }
+            }
+        }
         LazyVerticalGrid(GridCells.Adaptive(84.dp), contentPadding = PaddingValues(bottom = 16.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             items(shown, key = { it.optString("id") }) { a ->
@@ -100,7 +112,9 @@ fun AppsScreen() {
                 LaunchedEffect(icon) { OrbitLink.icon(icon) }
                 Column(
                     Modifier.clip(RoundedCornerShape(16.dp)).clickable {
-                        OrbitLink.act(JSONObject().put("t", "launch").put("app", a.optString("id")), "Opening ${a.optString("name")}")
+                        if (onPhone) ctx.startActivity(android.content.Intent(ctx, ScreenActivity::class.java)
+                            .putExtra("app", a.optString("id")).putExtra("title", a.optString("name")))
+                        else OrbitLink.act(JSONObject().put("t", "launch").put("app", a.optString("id")), "Opening ${a.optString("name")}")
                     }.padding(vertical = 10.dp, horizontal = 4.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {

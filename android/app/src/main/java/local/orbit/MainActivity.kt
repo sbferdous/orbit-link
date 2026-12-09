@@ -32,6 +32,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Apps
+import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Dashboard
 import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.Mouse
@@ -142,7 +143,7 @@ class MainActivity : ComponentActivity() {
 private data class Tab(val label: String, val icon: androidx.compose.ui.graphics.vector.ImageVector)
 
 private val TABS = listOf(
-    Tab("Home", Icons.Rounded.Dashboard), Tab("Touchpad", Icons.Rounded.Mouse), Tab("Monitor", Icons.Rounded.Speed),
+    Tab("Home", Icons.Rounded.Dashboard), Tab("Touchpad", Icons.Rounded.Mouse), Tab("Files", Icons.Rounded.Folder),
     Tab("Apps", Icons.Rounded.Apps), Tab("Commands", Icons.Rounded.Terminal),
 )
 
@@ -171,7 +172,7 @@ fun OrbitApp() {
     Scaffold(
         containerColor = Orbit.Navy,
         snackbarHost = { SnackbarHost(snack) },
-        topBar = { Header(state, { notesOpen = true }) { settings = true } },
+        topBar = { Header(state, tab == MONITOR, { notesOpen = true }, { tab = if (tab == MONITOR) 0 else MONITOR }) { settings = true } },
         bottomBar = {
             Column {
             androidx.compose.material3.HorizontalDivider(color = Orbit.Line)
@@ -193,11 +194,12 @@ fun OrbitApp() {
     ) { pad ->
         Box(Modifier.padding(pad).fillMaxSize()) {
             when (tab) {
-                0 -> DashboardScreen(openMonitor = { tab = 2 }, openScreen = {
+                0 -> DashboardScreen(openMonitor = { tab = MONITOR }, openScreen = {
                     ctx.startActivity(android.content.Intent(ctx, ScreenActivity::class.java))
                 })
                 1 -> TouchpadScreen()
-                2 -> MonitorScreen()
+                2 -> FilesScreen()
+                MONITOR -> MonitorScreen()
                 3 -> AppsScreen()
                 else -> CommandsScreen()
             }
@@ -209,8 +211,10 @@ fun OrbitApp() {
     OrbitMenuLayer()  // over everything, in root coordinates like the card it flies from
 }
 
+private const val MONITOR = 5  // not in the bottom bar: the header's gauge opens it
+
 @Composable
-private fun Header(state: LinkState, onNotes: () -> Unit, onSettings: () -> Unit) {
+private fun Header(state: LinkState, monitor: Boolean, onNotes: () -> Unit, onMonitor: () -> Unit, onSettings: () -> Unit) {
     val notes by OrbitLink.notes.collectAsState()
     val open = notes.count { !it.optBoolean("done") }
     val name by OrbitLink.laptopName.collectAsState()
@@ -238,6 +242,9 @@ private fun Header(state: LinkState, onNotes: () -> Unit, onSettings: () -> Unit
             androidx.compose.material3.BadgedBox(badge = {
                 if (open > 0) androidx.compose.material3.Badge(containerColor = Orbit.Indigo, contentColor = Orbit.OnAccent) { Text("$open") }
             }) { Icon(Icons.AutoMirrored.Rounded.StickyNote2, "Notes shared with the laptop", tint = Orbit.Dim) }
+        }
+        IconButton(onClick = onMonitor) {
+            Icon(Icons.Rounded.Speed, "Monitor", tint = if (monitor) Orbit.Violet else Orbit.Dim)
         }
         IconButton(onClick = onSettings) { Icon(Icons.Rounded.Settings, "Settings", tint = Orbit.Dim) }
     }
