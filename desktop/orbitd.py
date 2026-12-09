@@ -1463,6 +1463,30 @@ class Discovery(asyncio.DatagramProtocol):
             self.transport.sendto(self.reply, addr)
 
 
+def code_stamp(folder=os.path.dirname(os.path.realpath(__file__))):
+    """The app's own files and when they last changed: a package upgrade replaces them under a running service."""
+    return {f: os.stat(f).st_mtime_ns for f in sorted(glob.glob(os.path.join(folder, "*.py")))}
+
+
+async def restart_on_upgrade(hub, every=30, folder=os.path.dirname(os.path.realpath(__file__))):
+    """An upgrade doesn't restart a user service, so the old code would keep running (and miss every fix)
+    until logout. Once the new files have settled, exit and let systemd start the new version."""
+    start, seen = code_stamp(folder), None
+    while True:
+        await asyncio.sleep(every)
+        now = code_stamp(folder)
+        if now == start:
+            continue
+        if now != seen:  # still being written: wait for one quiet round
+            seen = now
+            continue
+        if hub.awake.on:  # keep a closed laptop from sleeping in the seconds before the new service holds it again
+            await exe("systemd-run", "--user", "--collect", "systemd-inhibit", "--what=sleep:idle:handle-lid-switch",
+                      "--who=Orbit Link", "--why=Updating Orbit Link", "--mode=block", "sleep", "30")
+        print("orbitd: updated on disk, restarting", flush=True)
+        os._exit(75)  # non-zero: Restart=on-failure brings up the new version
+
+
 async def main():
     cert, key, fp = ensure_cert()
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -1473,6 +1497,7 @@ async def main():
     loop = asyncio.get_running_loop()
     await loop.create_datagram_endpoint(lambda: Discovery(fp), local_addr=("0.0.0.0", DISCOVERY_PORT))
     await server.hub.serve_local()
+    server.hub.upgrader = asyncio.create_task(restart_on_upgrade(server.hub))  # kept: tasks need a reference
     async with websockets.serve(server.handler, "0.0.0.0", PORT, ssl=ctx, max_size=MAX_WALLPAPER * 2,
                                 ping_interval=20, ping_timeout=20):
         print(f"orbitd on {lan_ip()}:{PORT} fp={fp[:16]}…", flush=True)
