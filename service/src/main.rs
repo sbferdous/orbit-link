@@ -1,0 +1,447 @@
+//! Orbit Link's background service in Rust. Speaks protocol v1 (PROTOCOL.md) exactly like desktop/orbitd.py,
+//! with the same config files, so either can serve a paired phone. Built for Windows first; on Linux the
+//! Python service stays the one users run until this one does everything.
+//!
+//!   orbit-link-service            run
+//!   orbit-link-service --info     {"host", "port", "fp", "name"} as JSON (what the pairing QR needs)
+//!   orbit-link-service --pair     make a one-time pairing code and print the orbit:// link for the QR
+//!
+//! ORBIT_CONFIG and ORBIT_PORT move it aside (tests run next to the real service).
+mod files;
+mod input;
+mod store;
+
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use tokio::io::AsyncReadExt;
+use tokio::sync::mpsc;
+use tokio_tungstenite::tungstenite::{protocol::WebSocketConfig, Message};
+
+const CHUNK: usize = 256 * 1024;
+const MAX_FILE: u64 = 4 << 30;
+
+struct Incoming {
+    path: PathBuf,
+    file: std::fs::File,
+    size: u64,
+    got: u64,
+}
+
+struct Phone {
+    conn: u64,
+    tx: mpsc::Sender<Message>,
+    bin: bool, // takes file chunks as binary frames
+}
+
+#[derive(Default)]
+struct Hub {
+    phone: Option<Phone>,
+    incoming: HashMap<String, Incoming>,
+    sys: Option<sysinfo::System>,
+}
+
+type Shared = Arc<Mutex<Hub>>;
+
+fn port() -> u16 {
+    std::env::var("ORBIT_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(47391)
+}
+
+fn lan_ip() -> String {
+    let s = std::net::UdpSocket::bind("0.0.0.0:0").and_then(|s| s.connect("10.255.255.255:1").map(|_| s));
+    s.and_then(|s| s.local_addr()).map(|a| a.ip().to_string()).unwrap_or_else(|_| "127.0.0.1".into())
+}
+
+fn text(v: &Value) -> Message {
+    Message::Text(v.to_string().into())
+}
+
+fn main() {
+    let arg = std::env::args().nth(1).unwrap_or_default();
+    let (cert, key, fp) = match store::ensure_cert() {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("orbit-link-service: no certificate: {e}");
+            std::process::exit(1);
+        }
+    };
+    let info = json!({"host": lan_ip(), "port": port(), "fp": fp, "name": store::host()});
+    match arg.as_str() {
+        "--info" => return println!("{info}"),
+        "--pair" => {
+            let code = store::new_pairing_code();
+            return println!("orbit://pair?h={}&p={}&f={}&c={}&n={}", info["host"].as_str().unwrap_or(""), port(), fp, code,
+                store::host().replace(|c: char| !c.is_ascii_alphanumeric() && c != '-', ""));
+        }
+        "--version" => return println!("{}", env!("CARGO_PKG_VERSION")),
+        "" => {}
+        other => {
+            eprintln!("orbit-link-service: unknown option {other}");
+            std::process::exit(2);
+        }
+    }
+    // one thread is plenty: the work is waiting on the network, and it keeps the service small
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("no runtime");
+    rt.block_on(serve(cert, key, fp));
+}
+
+async fn serve(cert: Vec<u8>, key: Vec<u8>, fp: String) {
+    use tokio_rustls::rustls;
+    #[allow(deprecated)] // ring: no post-quantum key exchange, but builds anywhere with no C toolchain (Windows CI)
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let key = rustls::pki_types::PrivateKeyDer::try_from(key).expect("bad key");
+    #[allow(deprecated)]
+    let tls = rustls::ServerConfig::builder().with_no_client_auth()
+        .with_single_cert(vec![rustls::pki_types::CertificateDer::from(cert)], key).expect("bad certificate");
+    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(tls));
+    let hub: Shared = Arc::default();
+    let listener = match tokio::net::TcpListener::bind(("0.0.0.0", port())).await {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("orbit-link-service: port {} is taken ({e}); is Orbit Link already running?", port());
+            std::process::exit(1);
+        }
+    };
+    tokio::spawn(discovery(fp.clone()));
+    println!("orbit-link-service {} on {}:{} fp={}…", env!("CARGO_PKG_VERSION"), lan_ip(), port(), &fp[..16]);
+    let mut next = 0u64;
+    loop {
+        let Ok((tcp, _)) = listener.accept().await else { continue };
+        next += 1;
+        let (acceptor, hub, conn) = (acceptor.clone(), hub.clone(), next);
+        tokio::spawn(async move {
+            let _ = tcp.set_nodelay(true);
+            if let Ok(tls) = acceptor.accept(tcp).await {
+                let cfg = WebSocketConfig::default().max_message_size(Some(32 << 20)).max_frame_size(Some(32 << 20));
+                if let Ok(ws) = tokio_tungstenite::accept_async_with_config(tls, Some(cfg)).await {
+                    link(ws, hub, conn).await;
+                }
+            }
+        });
+    }
+}
+
+/// Answers "ORBIT?" broadcasts so the phone finds this computer after its IP changes.
+async fn discovery(fp: String) {
+    let Ok(sock) = tokio::net::UdpSocket::bind(("0.0.0.0", port() + 1)).await else { return };
+    let reply = json!({"orbit": 1, "port": port(), "fp": fp, "host": store::host()}).to_string();
+    let mut buf = [0u8; 64];
+    while let Ok((n, from)) = sock.recv_from(&mut buf).await {
+        if buf[..n].trim_ascii() == b"ORBIT?" {
+            let _ = sock.send_to(reply.as_bytes(), from).await;
+        }
+    }
+}
+
+/// One phone connection: hello or pair first, then everything else.
+async fn link<S>(ws: tokio_tungstenite::WebSocketStream<S>, hub: Shared, conn: u64)
+where S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static {
+    let (mut sink, mut stream) = ws.split();
+    let (tx, mut rx) = mpsc::channel::<Message>(64); // ~16 MB of file chunks at most in flight
+    let writer = tokio::spawn(async move {
+        while let Some(m) = rx.recv().await {
+            if sink.send(m).await.is_err() {
+                break;
+            }
+        }
+        let _ = sink.close().await;
+    });
+    let mut authed = false;
+    let mut stats: Option<tokio::task::JoinHandle<()>> = None;
+    // the phone pings every 30 s: silence for 75 s means it's gone (Wi-Fi dropped, phone asleep)
+    while let Ok(Some(Ok(msg))) = tokio::time::timeout(std::time::Duration::from_secs(75), stream.next()).await {
+        let m: Value = match msg {
+            Message::Binary(b) => {
+                if authed && b.len() > 12 {
+                    chunk(&hub, &String::from_utf8_lossy(&b[..12]), &b[12..]);
+                }
+                continue;
+            }
+            Message::Text(t) => match serde_json::from_str(&t) {
+                Ok(v) => v,
+                Err(_) => continue,
+            },
+            Message::Close(_) => break,
+            _ => continue,
+        };
+        let t = m["t"].as_str().unwrap_or("");
+        if !authed {
+            match t {
+                "hello" => {
+                    authed = m["token"].as_str().and_then(store::authorize).is_some();
+                    let _ = tx.send(text(&json!({"t": "hello", "ok": authed, "host": store::host(), "bin": true}))).await;
+                    if !authed {
+                        break;
+                    }
+                    let old = hub.lock().unwrap().phone.replace(Phone { conn, tx: tx.clone(), bin: m["bin"].as_bool().unwrap_or(false) });
+                    if let Some(old) = old {
+                        let _ = old.tx.try_send(Message::Close(None)); // one phone at a time: the newest wins
+                    }
+                }
+                "pair" => {
+                    let token = store::pair(m["code"].as_str().unwrap_or(""), m["name"].as_str().unwrap_or("Phone"));
+                    let _ = tx.send(text(&json!({"t": "paired", "ok": token.is_some(), "token": token.clone().unwrap_or_default(), "host": store::host()}))).await;
+                    if token.is_none() {
+                        break;
+                    }
+                }
+                _ => {}
+            }
+            continue;
+        }
+        if t == "subscribe" && stats.is_none() {
+            let (hub, tx) = (hub.clone(), tx.clone());
+            stats = Some(tokio::spawn(async move {
+                loop {
+                    let s = stats_now(&hub);
+                    if tx.send(text(&s)).await.is_err() {
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                }
+            }));
+            continue;
+        }
+        if let Some(mut reply) = dispatch(t, &m, &hub).await {
+            if let Some(id) = m.get("id") {
+                reply["id"] = id.clone();
+            }
+            if tx.send(text(&reply)).await.is_err() {
+                break;
+            }
+        }
+    }
+    if let Some(s) = stats {
+        s.abort();
+    }
+    {
+        let mut h = hub.lock().unwrap();
+        if h.phone.as_ref().is_some_and(|p| p.conn == conn) {
+            h.phone = None;
+            for (_, f) in h.incoming.drain() {
+                drop(f.file);
+                let _ = std::fs::remove_file(files::part(&f.path));
+            }
+        }
+    }
+    drop(tx);
+    let _ = writer.await;
+}
+
+fn chunk(hub: &Shared, fid: &str, data: &[u8]) {
+    use std::io::Write;
+    let mut h = hub.lock().unwrap();
+    let Some(f) = h.incoming.get_mut(fid) else { return };
+    f.got += data.len() as u64;
+    if f.got > f.size || f.file.write_all(data).is_err() {
+        if let Some(f) = h.incoming.remove(fid) {
+            drop(f.file);
+            let _ = std::fs::remove_file(files::part(&f.path));
+        }
+    }
+}
+
+fn ack(ok: bool, msg: &str) -> Option<Value> {
+    Some(json!({"t": "ack", "ok": ok, "msg": msg}))
+}
+
+async fn dispatch(t: &str, m: &Value, hub: &Shared) -> Option<Value> {
+    let s = |k: &str| m[k].as_str().unwrap_or("");
+    let n = |k: &str| m[k].as_f64().unwrap_or(0.0) as i32;
+    match t {
+        "ping" => Some(json!({"t": "pong"})),
+        "move" => { input::move_by(n("dx"), n("dy")); None }
+        "scroll" => { input::scroll(n("dy"), n("dx")); None }
+        "button" => { input::button(m["b"].as_str().unwrap_or("left"), m["a"].as_str().unwrap_or("click")); None }
+        "key" => {
+            let mods: Vec<String> = m["mods"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect()).unwrap_or_default();
+            ack(input::key(s("k"), &mods), "")
+        }
+        "text" => ack(input::text(&s("s").chars().take(2000).collect::<String>()), ""),
+        "stats" => Some(stats_now(hub)),
+        "top" => Some(monitor(hub)),
+        "kill" => {
+            let pid = m["pid"].as_u64().unwrap_or(0) as usize;
+            let mut h = hub.lock().unwrap();
+            let sys = h.sys.get_or_insert_with(sysinfo::System::new);
+            sys.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[sysinfo::Pid::from(pid)]), true);
+            ack(sys.process(sysinfo::Pid::from(pid)).is_some_and(|p| p.kill()), "")
+        }
+        "notes" | "note_save" | "note_delete" => Some(notes(t, m, hub).await),
+        "commands" => Some(json!({"t": "commands", "ok": true, "commands": []})),
+        "apps" => Some(json!({"t": "apps", "apps": []})),
+        "lfiles" => Some(match files::list_dir(s("path")) {
+            Ok(v) => { let mut v = v; v["t"] = json!("lfiles"); v["ok"] = json!(true); v }
+            Err(e) => json!({"t": "lfiles", "ok": false, "msg": e.to_string()}),
+        }),
+        "lpull" => {
+            let home = files::real(&store::home()).ok()?;
+            let paths: Vec<PathBuf> = m["paths"].as_array().map(|a| a.iter().take(200).filter_map(|p| p.as_str())
+                .filter_map(|p| files::real(Path::new(p)).ok()).filter(|p| p.starts_with(&home)).collect()).unwrap_or_default();
+            if paths.is_empty() {
+                return ack(false, "Nothing to send");
+            }
+            let count: usize = paths.iter().map(|p| files::walk_files(p, 5000).len()).sum();
+            let hub = hub.clone();
+            tokio::spawn(async move { // the link keeps answering while the files stream
+                for p in paths {
+                    for (f, rel) in files::walk_files(&p, 5000) {
+                        if send_file(&hub, &f, &rel, true).await.is_err() {
+                            return;
+                        }
+                    }
+                }
+            });
+            Some(json!({"t": "ack", "ok": true, "n": count}))
+        }
+        "file_begin" => {
+            let size = m["size"].as_u64().unwrap_or(0);
+            let mut h = hub.lock().unwrap();
+            if size > MAX_FILE || h.incoming.len() > 4 {
+                return None;
+            }
+            let folder = files::save_folder(s("to"), s("dir")).ok()?;
+            let path = files::unique_path(&folder, &files::safe_name(s("name")));
+            let file = std::fs::File::create(files::part(&path)).ok()?;
+            h.incoming.insert(s("fid").chars().take(40).collect(), Incoming { path, file, size, got: 0 });
+            None
+        }
+        "file_chunk" => {
+            use base64::Engine;
+            let data = base64::engine::general_purpose::STANDARD.decode(s("data")).unwrap_or_default();
+            chunk(hub, &s("fid").chars().take(40).collect::<String>(), &data);
+            None
+        }
+        "file_end" => {
+            let f = hub.lock().unwrap().incoming.remove(&s("fid").chars().take(40).collect::<String>())?;
+            drop(f.file);
+            let _ = std::fs::rename(files::part(&f.path), &f.path);
+            None // shortcut: no desktop notification yet; Windows toasts come with the tray
+        }
+        "screen" => Some(json!({"t": "screen", "ok": false, "error": "Screen sharing isn't on this computer yet"})),
+        "launch" | "run" | "insomnia" | "awake" | "hotspot" | "volume" | "brightness" | "media" | "monitor" =>
+            ack(false, "Not on this computer yet"),
+        _ if m.get("id").is_some() => ack(false, "Not on this computer yet"), // never leave the phone waiting
+        _ => None, // phone events this service doesn't use yet (notifications, media, battery…)
+    }
+}
+
+/// One file to the phone: begin, chunks (binary when the phone can), end.
+async fn send_file(hub: &Shared, path: &Path, rel: &str, quiet: bool) -> Result<(), ()> {
+    let (tx, bin) = hub.lock().unwrap().phone.as_ref().map(|p| (p.tx.clone(), p.bin)).ok_or(())?;
+    let mut f = tokio::fs::File::open(path).await.map_err(|_| ())?;
+    let size = f.metadata().await.map_err(|_| ())?.len();
+    let fid = store::random_hex(6);
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    tx.send(text(&json!({"t": "file_begin", "fid": fid, "name": name, "size": size, "dir": rel, "quiet": quiet}))).await.map_err(|_| ())?;
+    loop {
+        let mut buf = Vec::with_capacity(12 + CHUNK);
+        buf.extend_from_slice(fid.as_bytes());
+        let got = (&mut f).take(CHUNK as u64).read_to_end(&mut buf).await.map_err(|_| ())?;
+        if got == 0 {
+            break;
+        }
+        let msg = if bin {
+            Message::Binary(buf.into())
+        } else {
+            use base64::Engine;
+            text(&json!({"t": "file_chunk", "fid": fid, "data": base64::engine::general_purpose::STANDARD.encode(&buf[12..])}))
+        };
+        tx.send(msg).await.map_err(|_| ())?;
+    }
+    tx.send(text(&json!({"t": "file_end", "fid": fid}))).await.map_err(|_| ())
+}
+
+async fn notes(t: &str, m: &Value, hub: &Shared) -> Value {
+    let path = store::config_dir().join("notes.json");
+    let mut notes = store::read_json(&path, json!([])).as_array().cloned().unwrap_or_default();
+    match t {
+        "note_save" => {
+            let Some(n) = store::clean_note(&m["note"], store::now()) else { return json!({"ok": false, "msg": "Write something first"}) };
+            match notes.iter().position(|x| x["id"] == n["id"]) {
+                Some(i) => notes[i] = n,
+                None => notes.insert(0, n),
+            }
+        }
+        "note_delete" => {
+            let id = m.get("nid").unwrap_or(&m["id"]).clone();
+            notes.retain(|x| x["id"] != id);
+        }
+        _ => return json!({"ok": true, "notes": notes}),
+    }
+    let _ = store::write_json(&path, &json!(notes));
+    let tx = hub.lock().unwrap().phone.as_ref().map(|p| p.tx.clone());
+    if let Some(tx) = tx {
+        let _ = tx.send(text(&json!({"t": "notes", "notes": notes, "fresh": ""}))).await;
+    }
+    json!({"ok": true, "notes": notes})
+}
+
+fn stats_now(hub: &Shared) -> Value {
+    let mut h = hub.lock().unwrap();
+    let sys = h.sys.get_or_insert_with(sysinfo::System::new);
+    sys.refresh_cpu_usage();
+    sys.refresh_memory();
+    let (used, total) = (sys.used_memory() as f64, sys.total_memory() as f64);
+    let gb = |b: f64| (b / 1e8).round() / 10.0;
+    json!({"t": "stats", "host": store::host(), "model": model(), "wall": "", "cpu": sys.global_cpu_usage().round() as i64,
+           "mem": {"used_gb": gb(used), "total_gb": gb(total), "pct": if total > 0.0 { (100.0 * used / total).round() } else { 0.0 }},
+           "battery": battery(), "uptime": sysinfo::System::uptime(), "insomnia": false, "volume": null,
+           "locked": false, "brightness": null, "monitors": [], "media": null, "screen": false})
+}
+
+/// What the phone's Monitor tab shows (the same shape as orbitd's).
+fn monitor(hub: &Shared) -> Value {
+    let mut h = hub.lock().unwrap();
+    let sys = h.sys.get_or_insert_with(sysinfo::System::new);
+    sys.refresh_cpu_usage();
+    sys.refresh_memory();
+    sys.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
+    let cores: Vec<i64> = sys.cpus().iter().map(|c| c.cpu_usage().round() as i64).collect();
+    let mut procs: Vec<Value> = sys.processes().values().map(|p| json!({
+        "pid": p.pid().as_u32(), "name": p.name().to_string_lossy(), "cpu": (p.cpu_usage() * 10.0).round() / 10.0,
+        "mem": p.memory(), "own": true, "state": "S"})).collect();
+    procs.sort_by(|a, b| b["cpu"].as_f64().partial_cmp(&a["cpu"].as_f64()).unwrap_or(std::cmp::Ordering::Equal));
+    let tasks = procs.len();
+    procs.truncate(40);
+    let load = sysinfo::System::load_average();
+    let disks: Vec<Value> = sysinfo::Disks::new_with_refreshed_list().iter().map(|d| json!({
+        "mount": d.mount_point().to_string_lossy(), "used": d.total_space() - d.available_space(), "total": d.total_space()})).collect();
+    json!({"t": "monitor", "host": store::host(), "cpu": (sys.global_cpu_usage() * 10.0).round() / 10.0, "cores": cores,
+           "load": [format!("{:.2}", load.one), format!("{:.2}", load.five), format!("{:.2}", load.fifteen)],
+           "temp": {}, "mem": {"total": sys.total_memory(), "used": sys.used_memory(), "cache": 0,
+           "swap_total": sys.total_swap(), "swap_used": sys.used_swap()}, "net": {"rx": 0, "tx": 0},
+           "disk": {"read": 0, "write": 0}, "disks": disks, "battery": battery(), "uptime": sysinfo::System::uptime(),
+           "tasks": tasks, "procs": procs})
+}
+
+fn model() -> String {
+    sysinfo::System::name().map(|os| format!("{} ({})", store::host(), os)).unwrap_or_else(store::host)
+}
+
+#[cfg(windows)]
+fn battery() -> Value {
+    use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+    let mut s: SYSTEM_POWER_STATUS = unsafe { std::mem::zeroed() };
+    if unsafe { GetSystemPowerStatus(&mut s) } == 0 || s.BatteryLifePercent == 255 || s.BatteryFlag & 128 != 0 {
+        return Value::Null; // no battery (a desktop)
+    }
+    let status = if s.ACLineStatus == 1 { if s.BatteryLifePercent >= 100 { "Full" } else { "Charging" } } else { "Discharging" };
+    json!({"pct": s.BatteryLifePercent, "status": status})
+}
+
+#[cfg(not(windows))]
+fn battery() -> Value {
+    let Ok(rd) = std::fs::read_dir("/sys/class/power_supply") else { return Value::Null };
+    for e in rd.flatten() {
+        let p = e.path();
+        if std::fs::read_to_string(p.join("type")).is_ok_and(|t| t.trim() == "Battery") {
+            let cap = std::fs::read_to_string(p.join("capacity")).ok().and_then(|c| c.trim().parse::<u8>().ok());
+            let st = std::fs::read_to_string(p.join("status")).unwrap_or_default();
+            return cap.map(|c| json!({"pct": c, "status": st.trim()})).unwrap_or(Value::Null);
+        }
+    }
+    Value::Null
+}

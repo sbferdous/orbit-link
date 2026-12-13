@@ -1,0 +1,33 @@
+[package]
+name = "orbit-link-service"
+version = "0.1.6"
+edition = "2021"
+license = "GPL-3.0-or-later"
+description = "Orbit Link's background service in Rust: the phone link, pairing, files, input (Windows first)"
+
+[[bin]]
+name = "orbit-link-service"
+path = "src/main.rs"
+
+[dependencies]
+tokio = { version = "1", features = ["rt", "net", "macros", "time", "fs", "sync", "io-util"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+rcgen = { version = "0.14", default-features = false, features = ["ring", "pem", "crypto"] }
+serde_json = "1"
+sha2 = "0.10"
+base64 = "0.22"
+getrandom = "0.3"
+gethostname = "1"
+sysinfo = { version = "0.37", default-features = false, features = ["system", "disk"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.60", features = ["Win32_UI_Input_KeyboardAndMouse", "Win32_System_Power", "Win32_Foundation"] }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

@@ -1,0 +1,37 @@
+# The Rust service (service/): unit tests and the fake-phone test on Linux and Windows,
+# and the Windows build of orbit-link-service.exe, on every push that touches it.
+name: service
+on:
+  push:
+    paths: ["service/**", ".github/workflows/service.yml"]
+  pull_request:
+    paths: ["service/**"]
+  workflow_dispatch:
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: service
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: service }
+      - run: cargo test --release
+      - run: cargo build --release
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install websockets
+      - name: Fake phone against the service
+        shell: bash
+        run: python tests/phone.py target/release/orbit-link-service${{ runner.os == 'Windows' && '.exe' || '' }}
+      - if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: orbit-link-service-windows
+          path: service/target/release/orbit-link-service.exe

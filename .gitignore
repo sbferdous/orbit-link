@@ -14,3 +14,4 @@ DISTRIBUTION.md
 *.keystore
 android/build-release.log
 preview-out/
+service/target/
