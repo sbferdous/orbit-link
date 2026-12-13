@@ -7,7 +7,6 @@ pub enum Event {
     Paired(String),
     Awake(bool),
     Received(PathBuf),
-    #[cfg_attr(not(windows), allow(dead_code))]
     Show,
     #[cfg_attr(not(windows), allow(dead_code))]
     Pair,

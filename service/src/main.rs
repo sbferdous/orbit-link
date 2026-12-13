@@ -92,6 +92,14 @@ fn main() {
             std::process::exit(2);
         }
     }
+    if std::net::TcpListener::bind(("0.0.0.0", port())).is_err() {
+        // already running (opened again from the Start menu): bring that one's window up instead
+        if let Ok(u) = std::net::UdpSocket::bind("127.0.0.1:0") {
+            let _ = u.send_to(b"ORBIT-SHOW", ("127.0.0.1", port() + 1));
+        }
+        eprintln!("orbit-link-service: Orbit Link is already running");
+        return;
+    }
     awake::recover(); // a lid setting left changed by a crash goes back first
     // one thread is plenty: the work is waiting on the network, and it keeps the service small
     let service = move || {
@@ -152,6 +160,8 @@ async fn discovery(fp: String) {
     while let Ok((n, from)) = sock.recv_from(&mut buf).await {
         if buf[..n].trim_ascii() == b"ORBIT?" {
             let _ = sock.send_to(reply.as_bytes(), from).await;
+        } else if &buf[..n] == b"ORBIT-SHOW" && from.ip().is_loopback() {
+            app::emit(app::Event::Show); // a second copy was started on this computer
         }
     }
 }
