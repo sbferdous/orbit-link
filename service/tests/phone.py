@@ -15,7 +15,7 @@ async def main():
     env = {**os.environ, "ORBIT_CONFIG": d + "/cfg", "ORBIT_PORT": str(PORT), "HOME": d, "USERPROFILE": d}
     pair = subprocess.run([BIN, "--pair"], env=env, capture_output=True, text=True).stdout.strip()
     q = dict(kv.split("=", 1) for kv in pair.split("?", 1)[1].split("&"))
-    svc = subprocess.Popen([BIN], env=env)
+    svc = subprocess.Popen([BIN, "--headless"], env=env)
     try:
         await asyncio.sleep(0.6)
         ctx = ssl.create_default_context()

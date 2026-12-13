@@ -3,7 +3,7 @@
 name: service
 on:
   push:
-    paths: ["service/**", ".github/workflows/service.yml"]
+    paths: ["service/**", "packaging/windows/**", ".github/workflows/service.yml"]
   pull_request:
     paths: ["service/**"]
   workflow_dispatch:
@@ -22,6 +22,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
         with: { workspaces: service }
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -y -q libfontconfig1-dev libxkbcommon-dev
       - run: cargo test --release
       - run: cargo build --release
       - uses: actions/setup-python@v5
@@ -30,8 +32,18 @@ jobs:
       - name: Fake phone against the service
         shell: bash
         run: python tests/phone.py target/release/orbit-link-service${{ runner.os == 'Windows' && '.exe' || '' }}
+      - name: Installer
+        if: runner.os == 'Windows'
+        working-directory: .
+        shell: pwsh
+        run: |
+          if (-not (Get-Command iscc -ErrorAction SilentlyContinue)) { choco install innosetup -y --no-progress | Out-Null; $env:PATH += ";${env:ProgramFiles(x86)}\Inno Setup 6" }
+          $v = (Select-String -Path service/Cargo.toml -Pattern '^version = "(.*)"').Matches[0].Groups[1].Value
+          iscc /Q "/DVersion=$v" /DExe=..\..\service\target\release\orbit-link-service.exe packaging\windows\orbit-link.iss
       - if: runner.os == 'Windows'
         uses: actions/upload-artifact@v4
         with:
-          name: orbit-link-service-windows
-          path: service/target/release/orbit-link-service.exe
+          name: orbit-link-windows
+          path: |
+            service/target/release/orbit-link-service.exe
+            dist/OrbitLink-Setup-*.exe

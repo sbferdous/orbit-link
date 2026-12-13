@@ -1,0 +1,224 @@
+// Orbit Link on Windows: the main window and the pairing window. Fluent style (Windows 11 look),
+// light or dark with the system, Orbit's orange for the one main action and Caffeine Mode.
+import { Button, Switch, ListView, Palette, ScrollView } from "std-widgets.slint";
+
+export struct Received { name: string, path: string, when: string }
+
+global Look {
+    out property <color> accent: #ff5a1f;
+    out property <color> card: Palette.color-scheme == ColorScheme.dark ? #1a1b1e : #ffffff;
+    out property <color> line: Palette.color-scheme == ColorScheme.dark ? #2a2c30 : #e3e3e0;
+    out property <color> dim: Palette.color-scheme == ColorScheme.dark ? #9a9ca1 : #5f6064;
+    out property <color> ok: #3fb950;
+}
+
+component Card inherits Rectangle {
+    background: Look.card;
+    border-radius: 10px;
+    border-width: 1px;
+    border-color: Look.line;
+}
+
+// The orange button: Fluent's own accent follows the Windows accent colour, Orbit's is always orange.
+component Primary inherits Rectangle {
+    in property <string> text;
+    callback clicked();
+    height: 36px;
+    border-radius: 6px;
+    background: area.pressed ? Look.accent.darker(20%) : area.has-hover ? Look.accent.brighter(8%) : Look.accent;
+    accessible-role: button;
+    accessible-label: text;
+    accessible-action-default => { clicked(); }
+    forward-focus: keys;
+    border-width: keys.has-focus ? 2px : 0px;   // keyboard users see where they are
+    border-color: Palette.foreground;
+    Text { text: root.text; color: #111111; font-weight: 600; font-size: 14px; }
+    area := TouchArea { clicked => { root.clicked(); } }
+    keys := FocusScope {
+        key-pressed(e) => {
+            if (e.text == " " || e.text == "\n") { root.clicked(); return accept; }
+            return reject;
+        }
+    }
+}
+
+export component MainWindow inherits Window {
+    title: "Orbit Link";
+    icon: @image-url("../assets/icon.png");
+    preferred-width: 440px;
+    preferred-height: 600px;
+    min-width: 360px;
+    min-height: 420px;
+    background: Palette.background;
+
+    in property <string> phone;          // the connected phone's name; "" = none
+    in property <bool> paired;           // a phone was ever paired
+    in property <bool> awake;
+    in property <[Received]> received;
+    in property <string> version;
+    callback pair();
+    callback set-awake(bool);
+    callback open-file(string);
+    callback open-folder();
+
+    VerticalLayout {
+        padding: 20px;
+        spacing: 14px;
+
+        HorizontalLayout {
+            spacing: 12px;
+            Image { source: @image-url("../assets/icon.png"); width: 40px; height: 40px; }
+            VerticalLayout {
+                alignment: center;
+                Text { text: "Orbit Link"; font-size: 20px; font-weight: 600; color: Palette.foreground; }
+                HorizontalLayout {
+                    spacing: 6px;
+                    alignment: start;
+                    Rectangle {
+                        width: 8px; height: 8px; y: (parent.height - self.height) / 2;
+                        border-radius: 4px;
+                        background: phone != "" ? Look.ok : Look.dim;
+                    }
+                    Text {
+                        text: phone != "" ? "Connected to " + phone : paired ? "Waiting for your phone" : "No phone paired yet";
+                        color: Look.dim; font-size: 13px;
+                    }
+                }
+            }
+        }
+
+        Card {
+            HorizontalLayout {
+                padding: 16px;
+                spacing: 12px;
+                VerticalLayout {
+                    alignment: center;
+                    Text { text: "Caffeine Mode"; font-size: 15px; font-weight: 600; color: Palette.foreground; }
+                    Text {
+                        text: "Keeps this PC awake, even with the lid closed.";
+                        color: Look.dim; font-size: 13px; wrap: word-wrap;
+                    }
+                }
+                Switch {
+                    checked: awake;
+                    accessible-label: "Caffeine Mode";
+                    toggled => { root.set-awake(self.checked); }
+                }
+            }
+        }
+
+        if !paired: Card {
+            VerticalLayout {
+                padding: 16px;
+                spacing: 10px;
+                Text { text: "Pair your phone"; font-size: 15px; font-weight: 600; color: Palette.foreground; }
+                Text {
+                    text: "Install Orbit Link on your Android phone, then scan a code from this PC.";
+                    color: Look.dim; font-size: 13px; wrap: word-wrap;
+                }
+                Primary { text: "Pair a phone"; clicked => { root.pair(); } }
+            }
+        }
+
+        HorizontalLayout {
+            Text { text: "Received from your phone"; font-size: 15px; font-weight: 600; color: Palette.foreground; vertical-alignment: center; }
+            Rectangle { }
+            Button { text: "Open folder"; clicked => { root.open-folder(); } }
+        }
+
+        Card {
+            vertical-stretch: 1;
+            if received.length == 0: Text {
+                text: "Files you send from the phone show up here.";
+                color: Look.dim; font-size: 13px;
+                horizontal-alignment: center; vertical-alignment: center;
+            }
+            ListView {
+                for r in received: Rectangle {
+                    height: 48px;
+                    background: row.has-hover ? Look.line : transparent;
+                    border-radius: 6px;
+                    accessible-role: button;
+                    accessible-label: "Open " + r.name;
+                    accessible-action-default => { root.open-file(r.path); }
+                    HorizontalLayout {
+                        padding-left: 12px; padding-right: 12px;
+                        VerticalLayout {
+                            alignment: center;
+                            Text { text: r.name; color: Palette.foreground; font-size: 14px; overflow: elide; }
+                            Text { text: r.when; color: Look.dim; font-size: 12px; }
+                        }
+                    }
+                    row := TouchArea { clicked => { root.open-file(r.path); } }
+                }
+            }
+        }
+
+        HorizontalLayout {
+            if paired: Button { text: "Pair another phone"; clicked => { root.pair(); } }
+            Rectangle { }
+            Text { text: "Version " + version; color: Look.dim; font-size: 12px; vertical-alignment: center; }
+        }
+    }
+}
+
+export component PairWindow inherits Window {
+    title: "Pair a phone · Orbit Link";
+    icon: @image-url("../assets/icon.png");
+    preferred-width: 400px;
+    preferred-height: 580px;
+    background: Palette.background;
+
+    in property <image> qr;
+    in property <string> code;
+    in property <int> seconds;
+    in property <string> done;            // the phone that just paired; "" while waiting
+    callback finish();
+
+    VerticalLayout {
+        padding: 24px;
+        spacing: 14px;
+        alignment: start;
+
+        Text { text: done == "" ? "Pair your phone" : "Paired"; font-size: 22px; font-weight: 600; color: Palette.foreground; }
+
+        if done == "": VerticalLayout {
+            spacing: 14px;
+            Text {
+                text: "1. Install Orbit Link on your Android phone (github.com/sbferdous/orbit-link).\n2. Open it and tap Scan QR code.";
+                color: Look.dim; font-size: 14px; wrap: word-wrap;
+            }
+            HorizontalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 260px; height: 260px;
+                    background: white;              // QR codes need a light background, in dark mode too
+                    border-radius: 12px;
+                    Image {
+                        source: qr; width: 236px; height: 236px;
+                        image-rendering: pixelated;
+                        accessible-role: image;
+                        accessible-label: "Pairing QR code";
+                    }
+                }
+            }
+            HorizontalLayout {
+                alignment: center;
+                Text { text: "Code " + code; font-size: 16px; font-weight: 600; color: Palette.foreground; letter-spacing: 2px; }
+            }
+            HorizontalLayout {
+                alignment: center;
+                Text {
+                    text: "A new code in " + floor(seconds / 60) + ":" + (mod(seconds, 60) < 10 ? "0" : "") + mod(seconds, 60);
+                    color: Look.dim; font-size: 13px;
+                }
+            }
+        }
+
+        if done != "": VerticalLayout {
+            spacing: 18px;
+            Text { text: "✓  " + done + " is connected to this PC."; color: Look.ok; font-size: 16px; wrap: word-wrap; }
+            Primary { text: "Done"; clicked => { root.finish(); } }
+        }
+    }
+}

@@ -1,5 +1,5 @@
 # Push a tag like v0.1.0 (matching VERSION in the Makefile) and this:
-#   1. tests, 2. builds the Linux packages (packaging/build-all.sh) and the signed Android APK,
+#   1. tests, 2. builds the Linux packages (packaging/build-all.sh), the signed Android APK and the Windows installer,
 #   3. makes the GitHub release with everything attached plus install.sh,
 #   4. publishes to COPR, the AUR and the PPA (each only if its secret is set; see packaging/PUBLISHING.md).
 name: release
@@ -63,8 +63,27 @@ jobs:
       - uses: actions/upload-artifact@v4
         with: { name: android, path: apk/ }
 
+  windows:
+    needs: test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Version matches
+        shell: bash
+        run: test "$(sed -n 's/^version = "\(.*\)"/\1/p' service/Cargo.toml | head -1)" = "$(sed -n 's/^VERSION *= *//p' Makefile)"
+      - run: cargo build --release
+        working-directory: service
+      - name: Installer
+        shell: pwsh
+        run: |
+          if (-not (Get-Command iscc -ErrorAction SilentlyContinue)) { choco install innosetup -y --no-progress | Out-Null; $env:PATH += ";${env:ProgramFiles(x86)}\Inno Setup 6" }
+          $v = (Select-String -Path Makefile -Pattern '^VERSION *= *(.*)').Matches[0].Groups[1].Value.Trim()
+          iscc /Q "/DVersion=$v" /DExe=..\..\service\target\release\orbit-link-service.exe packaging\windows\orbit-link.iss
+      - uses: actions/upload-artifact@v4
+        with: { name: windows, path: "dist/OrbitLink-Setup-*.exe" }
+
   release:
-    needs: [linux, android]
+    needs: [linux, android, windows]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     steps:

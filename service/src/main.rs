@@ -2,14 +2,22 @@
 //! with the same config files, so either can serve a paired phone. Built for Windows first; on Linux the
 //! Python service stays the one users run until this one does everything.
 //!
-//!   orbit-link-service            run
+//!   orbit-link-service            run (Windows: with the tray cup and windows)
+//!   orbit-link-service --headless run without any UI (tests, servers)
+//!   orbit-link-service --ui       Linux: show the Windows UI too (to try it here)
+//!   orbit-link-service --restore  put back the lid setting Caffeine Mode changed (the uninstaller runs this)
 //!   orbit-link-service --info     {"host", "port", "fp", "name"} as JSON (what the pairing QR needs)
 //!   orbit-link-service --pair     make a one-time pairing code and print the orbit:// link for the QR
 //!
 //! ORBIT_CONFIG and ORBIT_PORT move it aside (tests run next to the real service).
+#![cfg_attr(windows, windows_subsystem = "windows")] // no console window; --info/--pair still print to a pipe
+mod app;
+mod awake;
 mod files;
 mod input;
 mod store;
+#[cfg(feature = "ui")]
+mod ui;
 
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
@@ -28,6 +36,7 @@ struct Incoming {
     file: std::fs::File,
     size: u64,
     got: u64,
+    quiet: bool,
 }
 
 struct Phone {
@@ -45,11 +54,11 @@ struct Hub {
 
 type Shared = Arc<Mutex<Hub>>;
 
-fn port() -> u16 {
+pub fn port() -> u16 {
     std::env::var("ORBIT_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(47391)
 }
 
-fn lan_ip() -> String {
+pub fn lan_ip() -> String {
     let s = std::net::UdpSocket::bind("0.0.0.0:0").and_then(|s| s.connect("10.255.255.255:1").map(|_| s));
     s.and_then(|s| s.local_addr()).map(|a| a.ip().to_string()).unwrap_or_else(|_| "127.0.0.1".into())
 }
@@ -76,15 +85,27 @@ fn main() {
                 store::host().replace(|c: char| !c.is_ascii_alphanumeric() && c != '-', ""));
         }
         "--version" => return println!("{}", env!("CARGO_PKG_VERSION")),
-        "" => {}
+        "--restore" => return awake::recover(), // the uninstaller: put the lid setting back
+        "" | "--headless" | "--ui" => {}
         other => {
             eprintln!("orbit-link-service: unknown option {other}");
             std::process::exit(2);
         }
     }
+    awake::recover(); // a lid setting left changed by a crash goes back first
     // one thread is plenty: the work is waiting on the network, and it keeps the service small
-    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("no runtime");
-    rt.block_on(serve(cert, key, fp));
+    let service = move || {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("no runtime");
+        rt.block_on(serve(cert, key, fp));
+    };
+    #[cfg(feature = "ui")]
+    if (cfg!(windows) && arg != "--headless") || arg == "--ui" {
+        std::thread::spawn(service);
+        ui::run(arg == "--ui"); // windows and the tray live on the main thread
+        awake::set(false);
+        return;
+    }
+    service();
 }
 
 async fn serve(cert: Vec<u8>, key: Vec<u8>, fp: String) {
@@ -175,6 +196,8 @@ where S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static {
                     if !authed {
                         break;
                     }
+                    let name = m["token"].as_str().and_then(store::authorize).and_then(|d| d["name"].as_str().map(str::to_owned));
+                    app::emit(app::Event::Phone(Some(name.unwrap_or_else(|| "your phone".into()))));
                     let old = hub.lock().unwrap().phone.replace(Phone { conn, tx: tx.clone(), bin: m["bin"].as_bool().unwrap_or(false) });
                     if let Some(old) = old {
                         let _ = old.tx.try_send(Message::Close(None)); // one phone at a time: the newest wins
@@ -186,6 +209,9 @@ where S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static {
                     if token.is_none() {
                         break;
                     }
+                    let name = m["name"].as_str().unwrap_or("Your phone");
+                    app::emit(app::Event::Paired(name.into()));
+                    app::notify("Phone paired", &format!("{name} is connected to this PC"));
                 }
                 _ => {}
             }
@@ -220,6 +246,7 @@ where S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static {
         let mut h = hub.lock().unwrap();
         if h.phone.as_ref().is_some_and(|p| p.conn == conn) {
             h.phone = None;
+            app::emit(app::Event::Phone(None));
             for (_, f) in h.incoming.drain() {
                 drop(f.file);
                 let _ = std::fs::remove_file(files::part(&f.path));
@@ -305,7 +332,7 @@ async fn dispatch(t: &str, m: &Value, hub: &Shared) -> Option<Value> {
             let folder = files::save_folder(s("to"), s("dir")).ok()?;
             let path = files::unique_path(&folder, &files::safe_name(s("name")));
             let file = std::fs::File::create(files::part(&path)).ok()?;
-            h.incoming.insert(s("fid").chars().take(40).collect(), Incoming { path, file, size, got: 0 });
+            h.incoming.insert(s("fid").chars().take(40).collect(), Incoming { path, file, size, got: 0, quiet: !s("dir").is_empty() });
             None
         }
         "file_chunk" => {
@@ -317,11 +344,25 @@ async fn dispatch(t: &str, m: &Value, hub: &Shared) -> Option<Value> {
         "file_end" => {
             let f = hub.lock().unwrap().incoming.remove(&s("fid").chars().take(40).collect::<String>())?;
             drop(f.file);
-            let _ = std::fs::rename(files::part(&f.path), &f.path);
-            None // shortcut: no desktop notification yet; Windows toasts come with the tray
+            if std::fs::rename(files::part(&f.path), &f.path).is_ok() {
+                if !f.quiet { // files of a folder: one notification at the end (files_done) instead of hundreds
+                    app::notify("Received from phone", &f.path.file_name().unwrap_or_default().to_string_lossy());
+                }
+                app::emit(app::Event::Received(f.path));
+            }
+            None
+        }
+        "files_done" => {
+            app::notify("Received from phone", &format!("{} · {} files", s("name"), m["n"].as_u64().unwrap_or(0)));
+            None
         }
         "screen" => Some(json!({"t": "screen", "ok": false, "error": "Screen sharing isn't on this computer yet"})),
-        "launch" | "run" | "insomnia" | "awake" | "hotspot" | "volume" | "brightness" | "media" | "monitor" =>
+        "insomnia" | "awake" if m.get("on").is_some() => {
+            let on = m["on"].as_bool().unwrap_or(false);
+            ack(app::set_awake(on), if on { "Couldn't keep this PC awake" } else { "" })
+        }
+        "awake" => Some(json!({"ok": true, "on": awake::on()})),
+        "launch" | "run" | "hotspot" | "volume" | "brightness" | "media" | "monitor" =>
             ack(false, "Not on this computer yet"),
         _ if m.get("id").is_some() => ack(false, "Not on this computer yet"), // never leave the phone waiting
         _ => None, // phone events this service doesn't use yet (notifications, media, battery…)
@@ -388,7 +429,7 @@ fn stats_now(hub: &Shared) -> Value {
     let gb = |b: f64| (b / 1e8).round() / 10.0;
     json!({"t": "stats", "host": store::host(), "model": model(), "wall": "", "cpu": sys.global_cpu_usage().round() as i64,
            "mem": {"used_gb": gb(used), "total_gb": gb(total), "pct": if total > 0.0 { (100.0 * used / total).round() } else { 0.0 }},
-           "battery": battery(), "uptime": sysinfo::System::uptime(), "insomnia": false, "volume": null,
+           "battery": battery(), "uptime": sysinfo::System::uptime(), "insomnia": awake::on(), "volume": null,
            "locked": false, "brightness": null, "monitors": [], "media": null, "screen": false})
 }
 
