@@ -1,6 +1,7 @@
 // Orbit Link on Windows: the main window and the pairing window. Fluent style (Windows 11 look),
 // light or dark with the system, Orbit's orange for the one main action and Caffeine Mode.
 import { Button, Switch, ListView, Palette, ScrollView } from "std-widgets.slint";
+import "../../assets/fonts/manrope.ttf"; // built in: the same type as the phone app, and never "no font found"
 
 export struct Received { name: string, path: string, when: string }
 
@@ -44,6 +45,7 @@ component Primary inherits Rectangle {
 
 export component MainWindow inherits Window {
     title: "Orbit Link";
+    default-font-family: "Manrope";
     icon: @image-url("../assets/icon.png");
     preferred-width: 440px;
     preferred-height: 600px;
@@ -164,6 +166,7 @@ export component MainWindow inherits Window {
 
 export component PairWindow inherits Window {
     title: "Pair a phone · Orbit Link";
+    default-font-family: "Manrope";
     icon: @image-url("../assets/icon.png");
     preferred-width: 400px;
     preferred-height: 580px;

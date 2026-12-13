@@ -34,6 +34,8 @@ RestartApplications=no
 
 [Files]
 Source: "{#Exe}"; DestDir: "{app}"; DestName: "OrbitLink.exe"; Flags: ignoreversion
+; the licence of the font built into the app
+Source: "..\..\assets\fonts\OFL-manrope.txt"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 ; the app id lets Windows show Orbit Link's notifications under its own name
