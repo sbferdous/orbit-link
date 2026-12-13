@@ -1,26 +1,19 @@
 #!/usr/bin/env python3
 """Orbit Link's coffee cup in the system tray (a StatusNotifierItem with a small menu).
 
-orbitd starts it with the service. Orange cup: Caffeine Mode is on; grey outline: off.
-Left click turns Caffeine Mode on or off; right click: that, and Open Orbit Link.
-It follows the service over its local socket, like the window does, and quits when orbitd goes away.
-`--selftest` checks the icons and the menu.
+orbitd runs it on a thread of its own (run()), so the cup costs no second Python.
+Orange cup: Caffeine Mode is on; grey outline: off. Left click turns Caffeine Mode on or off;
+right click: that, and Open Orbit Link. `--selftest` checks the icons and the menu.
 """
-import json
 import os
-import socket
 import sys
-import threading
-import time
 
 import gi
 
 gi.require_version("GdkPixbuf", "2.0")
 from gi.repository import GdkPixbuf, Gio, GLib  # noqa: E402
 
-APP_ID = "io.github.sbferdous.OrbitLink"
 PATH, MENU = "/StatusNotifierItem", "/MenuBar"
-SOCK = os.path.join(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}"), "orbit", "orbitd.sock")
 ON, OFF = "#ff5a1f", "#8d9096"  # Graphite's orange / muted grey: both readable on dark and light bars
 ICONS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "assets", "icons", "hicolor", "scalable", "actions")
 XML = """<node><interface name="org.kde.StatusNotifierItem">
@@ -88,50 +81,14 @@ def menu_layout(awake):
     ])
 
 
-class Service:
-    """orbitd's local socket: follows Caffeine Mode, and asks to change it."""
-
-    def __init__(self, changed):
-        self.changed, self.f, self.n = changed, None, 0
-        threading.Thread(target=self.follow, daemon=True).start()
-
-    def follow(self):
-        while True:
-            try:
-                s = socket.socket(socket.AF_UNIX)
-                s.connect(SOCK)
-                self.f = s.makefile("rw")
-                for line in self.f:
-                    m = json.loads(line)
-                    if m.get("t") == "snapshot" and "awake" in m:
-                        GLib.idle_add(self.changed, bool(m["awake"]))
-                    elif m.get("t") == "awake":
-                        GLib.idle_add(self.changed, bool(m.get("on")))
-            except (OSError, ValueError):
-                pass
-            self.f = None
-            time.sleep(3)  # the service is restarting: try again
-
-    def set_awake(self, on):
-        if self.f:
-            self.n += 1
-            try:
-                self.f.write(json.dumps({"t": "awake", "on": on, "id": self.n}) + "\n")
-                self.f.flush()
-            except OSError:
-                pass
-
-
-def open_app():
-    app = Gio.DesktopAppInfo.new(APP_ID + ".desktop")
-    if app:
-        app.launch([], None)
-
-
-def main():
+def run(awake, set_awake, open_app, ready):
+    """The cup, on the calling thread (blocks). `awake` is Caffeine Mode now; set_awake(on) and open_app() are
+    orbitd's, safe to call from here; ready(changed) hands back changed(on), safe to call from any thread."""
     cups = {True: pixmaps(os.path.join(ICONS, "ph-coffee-fill-symbolic.svg"), ON),
             False: pixmaps(os.path.join(ICONS, "ph-coffee-symbolic.svg"), OFF)}
-    st = {"awake": False, "rev": 1}
+    st = {"awake": awake, "rev": 1}
+    ctx = GLib.MainContext.new()
+    ctx.push_thread_default()  # D-Bus calls for the cup are answered on this thread, not orbitd's
     bus = Gio.bus_get_sync(Gio.BusType.SESSION)
     node = Gio.DBusNodeInfo.new_for_xml(XML)
 
@@ -154,8 +111,8 @@ def main():
             bus.emit_signal(None, MENU, "com.canonical.dbusmenu", "LayoutUpdated", GLib.Variant("(ui)", (st["rev"], 0)))
         return False
 
-    service = Service(changed)
-    toggle = lambda: service.set_awake(not st["awake"])
+    ready(lambda on: ctx.invoke_full(GLib.PRIORITY_DEFAULT, changed, on))
+    toggle = lambda: set_awake(not st["awake"])
 
     def sni_call(_c, _s, _p, _i, method, _args, inv):
         if method == "Activate":
@@ -178,7 +135,7 @@ def main():
             events = [args.unpack()[:2]] if method == "Event" else [e[:2] for e in args.unpack()[0]]
             for i, kind in events:
                 if kind == "clicked":
-                    GLib.idle_add(lambda i=i: (toggle() if i == CAFFEINE else open_app() if i == OPEN else None) and False)
+                    toggle() if i == CAFFEINE else open_app() if i == OPEN else None
             inv.return_value(None if method == "Event" else GLib.Variant("(ai)", ([],)))
         elif method == "AboutToShow":
             inv.return_value(GLib.Variant("(b)", (False,)))
@@ -199,13 +156,10 @@ def main():
         except GLib.Error:
             pass  # no tray on this desktop right now; we register again if one appears
 
-    loop = GLib.MainLoop()
+    loop = GLib.MainLoop.new(ctx, False)
     Gio.bus_own_name_on_connection(bus, name, Gio.BusNameOwnerFlags.NONE, register, None)
     Gio.bus_watch_name_on_connection(bus, "org.kde.StatusNotifierWatcher", Gio.BusNameWatcherFlags.NONE,
                                      lambda *a: register(), None)
-    parent = os.getppid()
-    GLib.timeout_add_seconds(5, lambda: os.getppid() == parent or loop.quit())  # orbitd gone: so is the cup
-    GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, 15, lambda: loop.quit() or False)
     loop.run()
 
 
@@ -219,5 +173,3 @@ if __name__ == "__main__":
         root = GLib.Variant("(ia{sv}av)", menu_layout(True))
         assert root.unpack()[2][0][1]["toggle-state"] == 1 and menu_layout(False)[2][0].unpack()[1]["toggle-state"] == 0
         print("tray selftest ok")
-    else:
-        main()

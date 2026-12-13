@@ -21,6 +21,7 @@ import socket
 import ssl
 import subprocess
 import sys
+import threading
 import time
 
 CONF_DIR = os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")), "orbit")
@@ -941,18 +942,30 @@ class Awake:
             if self.watch:
                 self.watch.cancel()
         write_json(AWAKE, {"on": bool(on)})
+        if self.cup:
+            self.cup(self.on)
         await self.hub.broadcast({"t": "awake", "on": self.on})
         return True
 
     async def tray(self):
-        """The coffee cup in the system tray for as long as the service runs (tray.py): it shows Caffeine Mode
-        and turns it on and off. No tray on this desktop is fine."""
-        try:
-            self.cup = await asyncio.create_subprocess_exec(
-                sys.executable, "-I", os.path.join(os.path.dirname(os.path.abspath(__file__)), "tray.py"),
-                env=ENV, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
-        except OSError:
-            self.cup = None
+        """The coffee cup in the system tray for as long as the service runs (tray.py, on a thread of its own):
+        it shows Caffeine Mode and turns it on and off. No tray on this desktop is fine."""
+        loop = asyncio.get_running_loop()
+        later = lambda coro: asyncio.run_coroutine_threadsafe(coro, loop)
+
+        def run():
+            try:
+                import importlib.util  # -I: the script's own folder isn't on the import path
+                spec = importlib.util.spec_from_file_location(
+                    "tray", os.path.join(os.path.dirname(os.path.abspath(__file__)), "tray.py"))
+                tray = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(tray)
+                tray.run(self.on, lambda on: later(self.set(on)),
+                         lambda: later(launch("gtk-launch", "io.github.sbferdous.OrbitLink.desktop")),
+                         lambda changed: setattr(self, "cup", changed))
+            except Exception as e:  # noqa: BLE001 -- no tray (or no D-Bus) must never stop the service
+                print(f"tray: {e!r}", file=sys.stderr)
+        threading.Thread(target=run, name="tray", daemon=True).start()
 
     async def battery_watch(self):
         while self.on:
