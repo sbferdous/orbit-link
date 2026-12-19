@@ -3,6 +3,9 @@ Description=Orbit Link: keeps the phone connected to this computer
 After=graphical-session.target
 
 [Service]
+# Enabled for every user, and the login screen is one too (GDM's greeter: 60578 and up; others: below 1000).
+# There it would take the ports from the person logging in, and answer phones before anyone has.
+ExecCondition=/bin/sh -c 'u=$$(id -u); [ "$$u" -ge 1000 ] && { [ "$$u" -lt 60514 ] || [ "$$u" -gt 65535 ]; }'
 ExecStart=@BINDIR@/orbit-link --daemon
 Restart=on-failure
 RestartSec=3

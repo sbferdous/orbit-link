@@ -13,7 +13,7 @@ SYSLIB   ?= $(PREFIX)/lib
 
 D = packaging/data
 
-.PHONY: all install install-user uninstall-user check test preview preview-laptop preview-phone
+.PHONY: all install install-user uninstall-user check test e2e preview preview-laptop preview-phone
 
 all:
 	@echo "Nothing to build. Try: make check, make install DESTDIR=… PREFIX=/usr, or make install-user"
@@ -65,6 +65,10 @@ uninstall-user:
 		$(HOME)/.config/systemd/user/orbit-link.service \
 		$(HOME)/.local/share/applications/$(APPID).desktop $(HOME)/.local/share/metainfo/$(APPID).metainfo.xml \
 		$(HOME)/.local/share/icons/hicolor/scalable/apps/$(APPID).svg $(HOME)/.local/share/licenses/orbit-link
+
+# the real phone app in an emulator against this checkout's service: pairing, files, notes, screen, touch, typing
+e2e:
+	python3 tools/e2e.py
 
 # see this checkout's apps before releasing: videos + checks in preview-out/index.html (tools/preview/preview.py)
 preview:

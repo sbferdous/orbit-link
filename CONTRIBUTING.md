@@ -18,6 +18,7 @@ Open an issue with:
 | Second screen | `desktop/screen.py` | Phone as a second screen on wlroots desktops (Sway, Hyprland, Mango). |
 | Phone's screen | `desktop/mirror.py` | Shows and controls the phone over the link, without wireless debugging (new; `Mirror.kt` is the phone's half). |
 | Phone app | `android/` | Kotlin + Jetpack Compose. |
+| Everything together | `tools/e2e.py` | `make e2e`: the real phone app in an emulator against this checkout's service. Also runs on every push (`.github/workflows/check.yml`). |
 | Packaging | `Makefile`, `packaging/`, `install.sh` | Install layout, rpm/deb/Arch packages, the one-line installer. |
 | Releases | `.github/workflows/release.yml` | A `v*` tag tests, builds and publishes everything. |
 

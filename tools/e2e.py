@@ -1,0 +1,214 @@
+#!/usr/bin/env python3
+"""The real phone app (debug build, in an emulator) against the real service from this checkout.
+
+  python3 tools/e2e.py            builds the app, starts an emulator if none runs, prints ✓/✗ per check
+  python3 tools/e2e.py --no-build uses the last debug build
+
+The service runs in a folder of its own, on its own ports: nothing touches your phone, pairing or running Orbit Link."""
+import json
+import os
+import re
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+APK = os.path.join(ROOT, "android/app/build/outputs/apk/debug/app-debug.apk")
+PORT = 57391
+CODE = "DEMQ42"
+
+
+def service():
+    """In its own process: orbitd with side ports, and nothing that reaches this desktop."""
+    sys.path.insert(0, os.path.join(ROOT, "desktop"))
+    import asyncio
+    import orbitd as o
+
+    async def no(*_a, **_k):
+        return None
+
+    class NoInput:
+        def __getattr__(self, _n):
+            return lambda *a, **k: None
+    o.PORT, o.DISCOVERY_PORT, o.notify, o.Awake.tray, o.Server.get_input = PORT, PORT + 1, no, no, lambda _s: NoInput()
+    _, _, fp = o.ensure_cert()
+    o.write_json(o.PAIRING, {"code": CODE, "expires": time.time() + 600, "fails": 0})
+    print(f"orbit://pair?h=10.0.2.2&p={PORT}&f={fp}&c={CODE}&n=e2e", flush=True)
+    asyncio.run(o.main())
+
+
+class Window:
+    """What the laptop's windows do: a connection to the service's private socket."""
+
+    def __init__(self, sock):
+        self.s = socket.socket(socket.AF_UNIX)
+        self.s.settimeout(30)
+        self.s.connect(sock)
+        self.f = self.s.makefile("rb")
+        self.first = json.loads(self.f.readline())
+        self.n, self.states, self.pictures = 0, [], []
+
+    def send(self, m):
+        self.s.sendall((json.dumps(m) + "\n").encode())
+
+    def ask(self, **m):
+        self.n += 1
+        self.send({**m, "id": self.n})
+        while True:
+            r = json.loads(self.f.readline())
+            if r.get("id") == self.n:
+                return r
+
+    def mirror(self, **m):
+        self.send({"t": "mirror", **m})
+        self.s.settimeout(None)
+        threading.Thread(target=self._frames, daemon=True).start()
+
+    def _frames(self):
+        try:
+            while head := self.f.read(5):
+                data = self.f.read(int.from_bytes(head[1:], "big"))
+                (self.pictures if head[:1] == b"V" else self.states).append(data if head[:1] == b"V" else json.loads(data))
+        except (OSError, ValueError):
+            pass
+
+    def state(self, want, seconds=20):
+        return until(lambda: any(s["state"] == want for s in self.states), seconds)
+
+    def close(self):
+        self.s.shutdown(socket.SHUT_RDWR)
+        self.s.close()
+
+
+def until(test, seconds=20):
+    end = time.time() + seconds
+    while time.time() < end:
+        if r := test():
+            return r
+        time.sleep(.3)
+    return None
+
+
+def main():
+    sys.path.insert(0, os.path.join(ROOT, "tools/preview"))
+    import preview as p
+    if "--no-build" not in sys.argv:
+        env = dict(os.environ)
+        jdk = "/usr/lib/jvm/java-21-openjdk"
+        if "JAVA_HOME" not in env and os.path.exists(jdk + "/bin/javac"):
+            env["JAVA_HOME"] = jdk
+        p.sh(*p.capped("./gradlew", "-q", "--no-daemon", "assembleDebug"), cwd=os.path.join(ROOT, "android"), env=env)
+    p.emulator(window=False)
+    p.sh(p.ADB, "-s", "emulator-5554", "wait-for-device")
+    p.adb("uninstall", p.PKG, check=False)
+    p.adb("install", "-g", APK)
+    ctl = f"{p.PKG}/local.orbit.ControlService"
+    results = []
+
+    def check(name, ok):
+        results.append(bool(ok))
+        print("✓" if ok else "✗", name, flush=True)
+        return ok
+
+    def control(on):
+        p.adb("shell", "settings", "put", "secure", "enabled_accessibility_services", ctl if on else "''")
+        p.adb("shell", "settings", "put", "secure", "accessibility_enabled", "1" if on else "0")
+        time.sleep(3)
+
+    def settings_page():
+        p.adb("shell", "am", "force-stop", "com.android.settings")
+        p.adb("shell", "am", "start", "-W", "--activity-clear-task", "-a", "android.settings.SETTINGS")
+        time.sleep(3)
+
+    def ready(m):
+        """Reading the screen (uiautomator) unplugs accessibility services for a moment; the phone says when control is back."""
+        time.sleep(2)
+        until(lambda: m.states[-1].get("touch"), 30)
+        time.sleep(1)
+
+    def allow():
+        """Android's own question: its button's words changed between versions."""
+        def tap():
+            ui = p.screen_text()
+            b = p.bounds(ui, 'text="Share screen"') or p.bounds(ui, 'text="Start now"') or p.bounds(ui, 'text="Start"')
+            return b and p.adb("shell", "input", "tap", *map(str, b))
+        return until(tap, 30)
+
+    with tempfile.TemporaryDirectory(prefix="orbit-e2e-") as d:
+        env = {**os.environ, "HOME": d, "XDG_RUNTIME_DIR": d + "/run", "XDG_CONFIG_HOME": d + "/cfg"}
+        os.makedirs(d + "/run", 0o700)
+        svc = subprocess.Popen([sys.executable, __file__, "_service"], env=env, stdout=subprocess.PIPE, text=True)
+        sock = d + "/run/orbit/orbitd.sock"
+        try:
+            link = svc.stdout.readline().strip()
+            p.adb("shell", "input", "keyevent", "KEYCODE_WAKEUP")
+            p.adb("shell", "wm", "dismiss-keyguard", check=False)
+            p.clear_dialogs()
+            p.adb("shell", f"am start -W -n {p.PKG}/local.orbit.MainActivity --es pair '{link}'")
+            until(lambda: os.path.exists(sock))
+
+            def online():
+                w = Window(sock)
+                try:
+                    return w.first["online"]
+                finally:
+                    w.close()
+            if not check("pairs and connects", until(online, 40)):
+                return 1
+            w = Window(sock)
+            check("phone answers (its stats)", w.ask(t="phone_stats").get("ok", True) is not False)
+            w.ask(t="note_save", note={"text": "e2e note"})
+            check("notes are kept", any(n["text"] == "e2e note" for n in w.ask(t="notes")["notes"]))
+            with open(d + "/hello.txt", "w") as f:
+                f.write("from the laptop")
+            w.ask(t="send_file", path=d + "/hello.txt")
+            check("a file reaches the phone", until(lambda: b"from the laptop" in p.adb(
+                "shell", "cat", "/sdcard/Download/Orbit/hello.txt", check=False).stdout))
+            w.close()
+
+            control(True)
+            m = Window(sock)
+            m.mirror(max=720)
+            allow()
+            check("screen: starts after Android's question", m.state("on"))
+            check("screen: pictures arrive, complete one first", until(lambda: m.pictures) and m.pictures[0][2:7] == b"\0\0\0\1\x67")
+            settings_page()
+            before = p.screen_text()
+            ready(m)
+            m.send({"t": "touch", "a": "down", "x": .5, "y": .8})
+            for i in range(25):
+                m.send({"t": "touch", "a": "move", "x": .5, "y": .8 - i * .02})
+                time.sleep(.02)
+            m.send({"t": "touch", "a": "up", "x": .5, "y": .32})
+            time.sleep(2)
+            words = lambda ui: re.findall(r'text="([^"]+)"', ui)  # noqa: E731
+            check("control: a drag scrolls", words(before) != words(p.screen_text()))
+            settings_page()
+            b = p.bounds(p.screen_text(), 'text="Search') or (0, 0)
+            w_, h_ = map(int, p.adb("shell", "wm", "size", text=True).stdout.split()[-1].split("x"))
+            ready(m)
+            for a in ("down", "up"):
+                m.send({"t": "touch", "a": a, "x": b[0] / w_, "y": b[1] / h_})
+            time.sleep(4)
+            for k in "batttery<<<<ery হ্যালো":
+                m.send({"t": "type", "k": "backspace"} if k == "<" else {"t": "type", "s": k})
+                time.sleep(.03)
+            time.sleep(2)
+            check("control: tap, typing and backspace", 'text="battery হ্যালো"' in p.screen_text())
+            m.close()
+            check("screen: closing the window stops the capture", until(
+                lambda: "MirrorService}" not in p.adb("shell", "dumpsys", "activity", "services", p.PKG, text=True).stdout))
+            crash = p.adb("logcat", "-d", "-b", "crash", text=True).stdout
+            check("the app never crashed", p.PKG not in crash)
+        finally:
+            svc.terminate()
+            svc.wait()
+            control(False)
+    return 0 if all(results) else 1
+
+
+if __name__ == "__main__":
+    service() if sys.argv[1:] == ["_service"] else sys.exit(main())

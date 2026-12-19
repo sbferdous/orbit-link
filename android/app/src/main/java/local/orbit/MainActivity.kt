@@ -113,6 +113,13 @@ class MainActivity : ComponentActivity() {
             OrbitLink.demo()
             getSharedPreferences("orbit", MODE_PRIVATE).edit().putBoolean("toured", true).apply()  // no intro sheet
         }
+        // debug builds only: `--es pair <orbit:// link>` pairs without a camera (tools/e2e.py)
+        if (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0) {
+            intent.getStringExtra("pair")?.let(PairInfo::parse)?.let { info ->
+                getSharedPreferences("orbit", MODE_PRIVATE).edit().putBoolean("toured", true).apply()
+                OrbitLink.pair(info) { _, msg -> OrbitLink.toast.value = msg }
+            }
+        }
         setContent {
             val dark = Orbit.look.dark
             LaunchedEffect(dark) {

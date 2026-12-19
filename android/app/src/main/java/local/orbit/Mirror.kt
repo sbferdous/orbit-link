@@ -378,12 +378,15 @@ class ControlService : AccessibilityService() {
         if (before == null) steps.removeFirst().let { last = it.x to it.y }
         path.moveTo(last.first, last.second)
         var up = false
+        var moved = false
         while (steps.isNotEmpty() && !up) {
             val s = steps.removeFirst()
-            if (s.x to s.y != last) path.lineTo(s.x, s.y)
+            if (s.x to s.y != last) { path.lineTo(s.x, s.y); moved = true }
             last = s.x to s.y
             up = s.a == "up"
         }
+        // Android calls a piece without movement a failure, drops the gesture and leaves the finger pressed
+        if (before != null && !moved && !up) return
         val next = if (before == null) GestureDescription.StrokeDescription(path, 0, if (up) 40 else 10, !up)
         else before.continueStroke(path, 0, 10, !up)
         busy = true

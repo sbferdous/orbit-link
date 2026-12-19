@@ -112,7 +112,7 @@ Caffeine Mode keeps the laptop awake with the lid closed, can join the phone's h
 ## Install
 
 > [!NOTE]
-> Orbit Link is new (0.1.1). It is used every day on Fedora, and the packages are tested in clean Fedora 43,
+> Orbit Link is new. It is used every day on Fedora, and the packages are tested in clean Fedora 43,
 > Ubuntu 24.04, Arch and openSUSE Tumbleweed containers.
 
 **Any Linux:** the install script picks the right package for your system.

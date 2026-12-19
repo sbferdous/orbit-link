@@ -9,6 +9,7 @@ it works on any compositor. Idle cost ~0: nothing runs until a phone connects.
 import asyncio
 import base64
 import datetime
+import errno
 import glob
 import hashlib
 import hmac
@@ -171,6 +172,20 @@ def image_kind(data):
 
 
 def selftest():
+    async def busy():  # a taken port: wait for it, don't crash
+        tries = []
+
+        async def start():
+            tries.append(1)
+            if len(tries) == 1:
+                raise OSError(errno.EADDRINUSE, "in use")
+            return "up"
+        real, asyncio.sleep = asyncio.sleep, lambda _s: real(0)
+        try:
+            return await when_free(start), len(tries)
+        finally:
+            asyncio.sleep = real
+    assert asyncio.run(busy()) == ("up", 2)
     n = clean_note({"text": "  buy milk ", "id": "bad"}, 100)
     assert n["text"] == "buy milk" and len(n["id"]) == 12 and n["time"] == 100 and not n["done"]
     assert clean_note({"text": "x", "id": n["id"], "done": 1}, 5)["id"] == n["id"] and clean_note({"text": " "}, 1) is None
@@ -1692,6 +1707,21 @@ async def restart_on_upgrade(hub, every=30, folder=os.path.dirname(os.path.realp
         os._exit(75)  # non-zero: Restart=on-failure brings up the new version
 
 
+async def when_free(start):
+    """Starts a listener; while the port is taken (another user's Orbit Link), waits instead of crashing."""
+    said = False
+    while True:
+        try:
+            return await start()
+        except OSError as e:
+            if e.errno != errno.EADDRINUSE:
+                raise
+            if not said:
+                print(f"port {PORT} or {DISCOVERY_PORT} is in use, probably by another user's Orbit Link; waiting for it", flush=True)
+            said = True
+            await asyncio.sleep(3)
+
+
 async def main():
     cert, key, fp = ensure_cert()
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -1700,14 +1730,17 @@ async def main():
     server = Server(fp)
     server.commands()
     loop = asyncio.get_running_loop()
-    await loop.create_datagram_endpoint(lambda: Discovery(fp), local_addr=("0.0.0.0", DISCOVERY_PORT))
+    await when_free(lambda: loop.create_datagram_endpoint(lambda: Discovery(fp), local_addr=("0.0.0.0", DISCOVERY_PORT)))
     await server.hub.serve_local()
     server.hub.upgrader = asyncio.create_task(restart_on_upgrade(server.hub))  # kept: tasks need a reference
-    async with websockets.serve(server.handler, "0.0.0.0", PORT, ssl=ctx, max_size=MAX_WALLPAPER * 2,
-                                ping_interval=20, ping_timeout=20,
-                                compression=None):  # files and video are compressed already; zipping them again costs battery
-        print(f"orbitd on {lan_ip()}:{PORT} fp={fp[:16]}…", flush=True)
+    # compression off: files and video are compressed already; zipping them again costs battery
+    listener = await when_free(lambda: websockets.serve(server.handler, "0.0.0.0", PORT, ssl=ctx, max_size=MAX_WALLPAPER * 2,
+                                                        ping_interval=20, ping_timeout=20, compression=None))
+    print(f"orbitd on {lan_ip()}:{PORT} fp={fp[:16]}…", flush=True)
+    try:
         await asyncio.Future()
+    finally:
+        listener.close()
 
 
 try:
