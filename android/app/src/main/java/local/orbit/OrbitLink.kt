@@ -125,7 +125,7 @@ object OrbitLink {
 
     fun onForeground(fg: Boolean) {
         foreground = fg
-        if (fg) connect() else if (!keepAlive) disconnect() // without the service: no connection while closed
+        if (fg) connect() else if (!keepAlive && !Mirror.wanted) disconnect() // without the service: no connection while closed
     }
 
     // ---------- TLS with a pinned certificate ----------
@@ -267,6 +267,7 @@ object OrbitLink {
                 }
             }
             "file_begin", "file_chunk", "file_end" -> PhoneSide.fileEvent(m)
+            "touch", "nav", "type" -> Mirror.input(m)
             else -> if (m.has("rid")) {
                 val rid = m.getInt("rid")
                 scope.launch { send(PhoneSide.answer(m).put("re", rid)) }
@@ -284,6 +285,7 @@ object OrbitLink {
         if (ws !== socket) return
         ws = null
         PhoneSide.dropAllIncoming()
+        Mirror.stop(app)  // nobody is watching any more
         if (state.value == LinkState.Unpaired) return
         state.value = LinkState.Offline
         if (!foreground && !keepAlive) return
@@ -299,6 +301,7 @@ object OrbitLink {
         reconnect?.cancel()
         ws?.close(1000, null)
         ws = null
+        Mirror.stop(app)
         if (state.value != LinkState.Unpaired) state.value = LinkState.Offline
     }
 
@@ -372,6 +375,10 @@ object OrbitLink {
             delay(15)
         }
     }
+
+    /** Video: bytes still waiting to go out, and one picture on its way (never waits; see FrameGate). */
+    fun queued() = ws?.queueSize() ?: 0L
+    fun sendFrame(frame: okio.ByteString) { ws?.send(frame) }
 
     /** For big transfers: wait while OkHttp's outgoing buffer is full instead of failing. */
     suspend fun sendQueued(m: JSONObject): Boolean {

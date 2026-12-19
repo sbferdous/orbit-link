@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="control_label">Orbit Link: control from the computer</string>
+    <string name="control_about">Lets the mouse and keyboard of your paired computer tap, swipe and type on this phone while you share its screen. It does nothing at any other time, and nothing is collected or sent anywhere else.</string>
+</resources>

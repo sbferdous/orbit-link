@@ -45,6 +45,7 @@ import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.SystemUpdate
+import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material.icons.rounded.Wallpaper
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.NotificationsActive
@@ -419,6 +420,11 @@ private fun PhoneFeatures(colors: androidx.compose.material3.ListItemColors) {
     Feature(Icons.Rounded.Notifications, "Notifications on the laptop", "Needs notification access. $restricted",
         tick >= 0 && PhoneSide.listenerEnabled()) {
         ctx.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+    }
+    val control by ControlService.on.collectAsState()
+    Feature(Icons.Rounded.TouchApp, "Control from the computer", "Use the computer's mouse and keyboard on this phone while you share its " +
+        "screen. It does nothing at other times. Turn on Orbit Link in the list that opens. $restricted", control) {
+        ctx.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
     }
     Feature(Icons.Rounded.Sms, "Text messages on the laptop", "Read and send SMS, show contact names",
         has(Manifest.permission.READ_SMS, Manifest.permission.SEND_SMS, Manifest.permission.READ_CONTACTS)) {

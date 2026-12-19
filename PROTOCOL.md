@@ -88,11 +88,21 @@ Field details live in the handlers: `desktop/orbitd.py` (`Server.handler`, `Hub`
 | `media_ctl`, `media_vol`, `media_seek` | Control the phone's media |
 | `ring`, `ring_stop`, `torch`, `ringer`, `dnd` | Find the phone (rings up to 45 s) and stop it, torch, ringer mode, Do Not Disturb |
 | `clip_set`, `phone_stats`, `adb_wifi` | Set the phone's clipboard, phone stats, enable wireless adb for mirroring |
+| `mirror` | `on`, `max` (longest side), `fps`: show the phone's screen on the computer, or stop (below) |
 
 **Computer → phone: events**: `alert`, `toast`, `received`, `clips`, `notes`, `snapshot`, `ack`.
 
+## The phone's screen
+1. The computer asks `{"t": "mirror", "on": true, "max": 1600, "fps": 60}`. The phone shows Android's own "share your screen?" question, every time.
+2. Allowed: the phone sends `{"t": "mirror", "state": "on", "w": …, "h": …, "touch": true}`, again whenever the size changes (rotation, or a phone that can't keep up) or control is switched on or off. `touch` says whether mouse and keyboard work (the phone's Accessibility setting for Orbit Link).
+3. Each picture is one binary frame: the 12 bytes `mirrorscreen` where a file chunk has its id, 2 bytes with the picture's age in ms when it left the phone, then one H.264 picture (Annex B; complete pictures carry SPS/PPS).
+4. While the screen is shared the computer may send one-way `{"t": "touch", "a": "down|move|up", "x": 0..1, "y": 0..1}`, `{"t": "nav", "k": "back|home|recents|shade"}` and `{"t": "type", "s": "text"}` or `{"t": "type", "k": "enter|backspace|delete|tab|left|right|up|down|linestart|lineend"}`. The phone ignores them at any other time.
+5. `{"t": "mirror", "state": "off", "why": "…"}` when it ends on the phone; `"on": false` from the computer, or a dropped link, stops the capture too.
+
 ## The window socket (computer only)
 The computer's window talks to its background service over a Unix socket at `$XDG_RUNTIME_DIR/orbit/orbitd.sock`, one JSON object per line. The first line is a state snapshot. Requests carry an `id`, which the service uses for reply matching and strips before forwarding anything to the phone. Only the same user can open the socket.
+
+A connection whose first request is `{"t": "mirror"}` becomes the phone's screen: `J` (JSON) or `V` (a picture, from its age on) + a 4-byte length + the bytes come down, and `touch`/`nav`/`type` go up as lines. Closing it stops the capture.
 
 ## Security summary
 - The phone trusts exactly one certificate (pinned); the computer trusts exactly the phones it paired (token hashes).

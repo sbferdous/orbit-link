@@ -801,6 +801,14 @@ TO_PHONE = {"sms_threads", "sms_thread", "sms_send", "ring", "ring_stop", "notif
 ART = os.path.join(RUN_DIR, "art.jpg")
 
 
+MIRROR_HEAD = b"mirrorscreen"  # where a file chunk has its id
+
+
+def mirror_frame(kind, data):
+    """To the mirror window: J (JSON) or V (one H.264 picture), a 4-byte length, the bytes."""
+    return kind + len(data).to_bytes(4, "big") + data
+
+
 def battery_alert(pct, charging, hi, lo, said):
     """The alert to show for the phone's battery now, or '' (each one once until the level leaves the zone)."""
     msg = ""
@@ -993,6 +1001,7 @@ class Hub:
         self.icons = os.path.join(RUN_DIR, "icons")
         self.awake = Awake(self)
         self.bat_said = ""
+        self.mirror = None  # the window showing the phone's screen (desktop/mirror.py): its stream writer
         self.clips = []  # what crossed between the two devices; memory only, it may hold secrets
 
     def snapshot(self):
@@ -1069,6 +1078,7 @@ class Hub:
         for fut in self.waiters.values():
             fut.cancel()
         self.waiters.clear()
+        self.mirror_event({"state": "off", "why": "The phone disconnected"})
         await self.broadcast(self.snapshot())
         asyncio.create_task(self.stop_view_later())
 
@@ -1099,6 +1109,9 @@ class Hub:
             fut = self.waiters.get(m.get("re"))
             if fut and not fut.done():
                 fut.set_result(m)
+            return True
+        if t == "mirror":
+            self.mirror_event({k: m.get(k) for k in ("state", "w", "h", "touch", "why")})
             return True
         if t == "phone":
             self.info = {"battery": int(m.get("battery", -1)), "charging": bool(m.get("charging")),
@@ -1201,6 +1214,45 @@ class Hub:
             return False
         return True
 
+    # ----- the phone's screen (desktop/mirror.py shows it) -----
+    def mirror_event(self, ev):
+        if self.mirror:
+            self.mirror.write(mirror_frame(b"J", json.dumps(ev).encode()))
+
+    def mirror_video(self, data):
+        w = self.mirror
+        if not w:
+            return
+        if w.transport.get_write_buffer_size() > 16 << 20:  # the window hangs: let go of it rather than fill memory
+            return w.close()
+        w.write(mirror_frame(b"V", data))
+
+    async def mirror_session(self, m, reader, writer):
+        """One window showing the phone's screen. Frames go down; touch and keys come up as JSON lines. The phone
+        captures only as long as this connection is open."""
+        if self.mirror:
+            writer.write(mirror_frame(b"J", b'{"state": "off", "why": "The phone\'s screen is already open in another window"}'))
+            return
+        self.mirror = writer
+        try:
+            r = await self.ask({"t": "mirror", "on": True, "max": int(m.get("max", 1600)), "fps": int(m.get("fps", 60))})
+            if not r.get("ok"):
+                why = r.get("msg") or "The phone couldn't share its screen"
+                return self.mirror_event({"state": "off", "why": "Update Orbit Link on the phone first"
+                                          if why == "Unknown request" else why})
+            self.mirror_event({"state": "ask"})
+            while line := await reader.readline():
+                try:
+                    e = json.loads(line)
+                except ValueError:
+                    continue
+                if self.ws and e.get("t") in ("touch", "nav", "type"):
+                    await self.ws.send(json.dumps(e))
+        finally:
+            self.mirror = None
+            if self.ws:
+                await self.ws.send(json.dumps({"t": "mirror", "on": False, "rid": 0}))  # nobody waits for the answer
+
     def chunk(self, fid, data):
         f = self.incoming.get(fid)
         if not f:
@@ -1250,11 +1302,14 @@ class Hub:
                     m = json.loads(line)
                 except ValueError:
                     continue
+                if m.get("t") == "mirror":  # from here on this connection carries video, not events
+                    self.locals.discard(writer)
+                    return await self.mirror_session(m, reader, writer)
                 reply = await self.local(m)
                 reply["id"] = m.get("id")
                 writer.write((json.dumps(reply) + "\n").encode())
                 await writer.drain()
-        except (ConnectionError, asyncio.IncompleteReadError):
+        except (ConnectionError, asyncio.IncompleteReadError, websockets.ConnectionClosed):
             pass
         finally:
             self.locals.discard(writer)
@@ -1382,7 +1437,11 @@ class Server:
         try:
             async for raw in ws:
                 if isinstance(raw, bytes):  # a file chunk: 12-byte id, then data
-                    if device is not None and len(raw) > 12:
+                    if device is None or len(raw) <= 12:
+                        continue
+                    if raw[:12] == MIRROR_HEAD:  # the phone's screen, one picture
+                        self.hub.mirror_video(raw[12:])
+                    else:
                         self.hub.chunk(raw[:12].decode("ascii", "replace"), raw[12:])
                     continue
                 try:
@@ -1645,7 +1704,8 @@ async def main():
     await server.hub.serve_local()
     server.hub.upgrader = asyncio.create_task(restart_on_upgrade(server.hub))  # kept: tasks need a reference
     async with websockets.serve(server.handler, "0.0.0.0", PORT, ssl=ctx, max_size=MAX_WALLPAPER * 2,
-                                ping_interval=20, ping_timeout=20):
+                                ping_interval=20, ping_timeout=20,
+                                compression=None):  # files and video are compressed already; zipping them again costs battery
         print(f"orbitd on {lan_ip()}:{PORT} fp={fp[:16]}…", flush=True)
         await asyncio.Future()
 
