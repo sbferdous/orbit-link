@@ -105,6 +105,7 @@ A computer keeps every paired phone connected at once. Each has a short id (from
 - **To another phone:** any message with `"peer": "<id>"` is passed to that phone, with `peer` removed and `"from": "<sender id>", "from_name": "<sender name>"` added. With an `id`, it's a request: the other phone answers as it answers the computer, and its answer comes back with the original `id` and `from`. Files work the same way (`file_begin`/`file_chunk`/`file_end` with `peer`; binary chunks of such a file are passed on too).
 - **What a phone allows:** the phone asked decides. Always: `ring`, `ring_stop`, `phone_stats`, `clip_set`, and `share_text` (`text`: a link opens from a notification, other text goes to the clipboard). Only after "Share with my other phones" is turned on there: texts, calls, photos and files (`sms_*`, `calls`, `gallery`, `albums`, `photo`, `files`, `pull`, `contact_photos`).
 - **One clipboard:** a phone's `clip` reaches the computer and, as `clip_set`, the other phones.
+- **Away from home:** the `hello` answer carries `far`, the computer's Tailscale address when it has one. A phone that can't find the computer on its network tries that address (the certificate check still applies).
 - **The windows** show one phone at a time: the snapshot has `phones` and `cur`, `{"t": "phones"}` updates them, and `{"t": "use_phone", "phone": "<id>"}` switches.
 
 ## The window socket (computer only)

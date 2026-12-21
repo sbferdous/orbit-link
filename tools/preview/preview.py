@@ -279,7 +279,7 @@ def phone_app():
 def launch():
     adb("shell", "input", "keyevent", "KEYCODE_WAKEUP")
     adb("shell", "wm", "dismiss-keyguard", check=False)
-    adb("shell", "am", "force-stop", PKG)
+    adb("shell", "pm", "clear", PKG)  # no pairing left from a test: the demo would try to reach it and show "Offline"
     adb("shell", "am", "start", "-W", "-n", f"{PKG}/local.orbit.MainActivity", "--ez", "demo", "true")
     time.sleep(5)
     clear_dialogs()
@@ -361,9 +361,16 @@ def phone_pages(folder):
                 time.sleep(1.5)
             with open(os.path.join(folder, f"phone-{mode}-{page.lower()}.png"), "wb") as f:
                 f.write(adb("exec-out", "screencap", "-p").stdout)
+            if page == "Home":  # further down: the other phones (a pretend one in demo mode)
+                adb("shell", "input", "swipe", "540", "1700", "540", "900", "300")
+                time.sleep(1.5)
+                with open(os.path.join(folder, f"phone-{mode}-home-more.png"), "wb") as f:
+                    f.write(adb("exec-out", "screencap", "-p").stdout)
+                adb("shell", "input", "swipe", "540", "900", "540", "1900", "300")
+                time.sleep(1)
             top = adb("shell", "dumpsys", "activity", "activities", text=True).stdout
             if page == "Screen" and "ScreenActivity" not in top.split("topResumedActivity", 1)[-1][:200]:
-                ok = False  # the viewer didn't open; Back now would close the app
+                os.remove(os.path.join(folder, f"phone-{mode}-screen.png"))  # it needs a real laptop: demo mode has none
                 continue
             if page == "Monitor":  # the header's gauge toggles it: back to Home
                 adb("shell", "input", "tap", *map(str, where))

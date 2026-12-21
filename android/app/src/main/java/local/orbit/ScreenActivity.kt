@@ -97,7 +97,7 @@ class ScreenActivity : ComponentActivity() {
     private var launched = false  // the app is open: "Try again" only reconnects, it doesn't open another
     private val key by lazy { if (inApp) "app_" else "" }  // apps keep their own joystick/touch choice
     private lateinit var fb: FbView
-    private var rfb: Rfb? = null
+    @Volatile private var rfb: Rfb? = null
     private var status by mutableStateOf("Connecting…")
     private var ctrl by mutableStateOf(false)
     private var alt by mutableStateOf(false)
@@ -161,6 +161,7 @@ class ScreenActivity : ComponentActivity() {
                     status = e.message ?: "Couldn't reach the laptop's screen"
                     return@thread
                 }
+                if (isDestroyed) { c.close(); return@thread }  // closed while connecting: don't leave it running
                 rfb = c
                 fb.attach(c)
                 status = ""
