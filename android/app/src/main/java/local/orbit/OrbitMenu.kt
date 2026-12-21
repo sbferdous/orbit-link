@@ -241,20 +241,25 @@ fun OrbitMenuLayer() {
 
         drawPath(back, look.ink.copy(alpha = .09f * a), style = orbitStroke)
         val hits = mutableListOf<Pair<Rect, Int>>()
+        val sunHalf = SIZE.getValue(OrbitMenu.sun?.kind ?: "phone").width * SUN_SCALE * (.6f + .4f * a) * dp / 2
         fun name(pl: P) {  // drawn with its planet, so whatever passes in front covers the name too
             val top = pl.y + SIZE.getValue(pl.d.kind).height * pl.scale * dp / 2 + 8 * dp
+            // behind the sun, the name fades with how much of its device is hidden
+            val half = SIZE.getValue(pl.d.kind).width * pl.scale * dp / 2
+            val hidden = if (pl.z < 0) 0f else (min(pl.x + half, cx + sunHalf) - max(pl.x - half, cx - sunHalf)).coerceAtLeast(0f) / (2 * half)
+            val show = 1f - hidden.coerceIn(0f, 1f)
             if (pl.i != m.sel) {
                 label(tm, pl.d.name, pl.x, top, TextStyle(fontFamily = look.sans, fontSize = 11.sp, color = look.muted),
-                    pl.alpha * .8f * a)
+                    pl.alpha * .8f * a * show)
                 return
             }
             label(tm, pl.d.name, pl.x, top, TextStyle(fontFamily = look.sans, fontSize = 14.sp,
-                fontWeight = FontWeight.W600, color = look.ink), a)
+                fontWeight = FontWeight.W600, color = look.ink), a * show)
             val st = tm.measure(pl.d.status, TextStyle(fontFamily = look.mono, fontSize = 10.sp, color = look.muted))
             val sx = pl.x - st.size.width / 2f + 6 * dp
             val sy = top + 22 * dp
-            drawText(st, topLeft = Offset(sx, sy), alpha = a)
-            drawCircle(if (pl.d.online) look.ok else look.muted, 3 * dp, Offset(sx - 9 * dp, sy + st.size.height / 2f), alpha = a)
+            drawText(st, topLeft = Offset(sx, sy), alpha = a * show)
+            drawCircle(if (pl.d.online) look.ok else look.muted, 3 * dp, Offset(sx - 9 * dp, sy + st.size.height / 2f), alpha = a * show)
         }
         fun planet(pl: P) {
             val sz = SIZE.getValue(pl.d.kind)

@@ -200,6 +200,7 @@ private fun OrbitLaptop(width: androidx.compose.ui.unit.Dp, wall: android.graphi
     val state by OrbitLink.state.collectAsState()
     val name by OrbitLink.laptopName.collectAsState()
     val stats by OrbitLink.stats.collectAsState()
+    val peers by OrbitLink.peers.collectAsState()
     val haptic = LocalHapticFeedback.current
     LaunchedEffect(Unit) { if (OrbitLink.ownWall.value == null) OrbitLink.loadOwnWall() }
     Laptop(width, wall, Modifier
@@ -215,12 +216,18 @@ private fun OrbitLaptop(width: androidx.compose.ui.unit.Dp, wall: android.graphi
             OrbitMenu.show(
                 OrbitDevice(me, "phone", true, "this phone", own?.asImageBitmap()),
                 listOf(OrbitDevice(name.ifEmpty { "Laptop" }, kind, online,
-                    if (online) "online · CPU $cpu%" else "away", wall?.asImageBitmap())),
+                    if (online) "online · CPU $cpu%" else "away", wall?.asImageBitmap())) +
+                    peers.map { p -> OrbitDevice(p.name, "phone", true,
+                        if (p.battery >= 0) "${p.battery}%${if (p.charging) " · charging" else ""} · via ${name.ifEmpty { "the laptop" }}"
+                        else "via ${name.ifEmpty { "the laptop" }}", null) },
                 bounds,
             ) { d ->
-                // shortcut: one laptop per phone until multi-device support; say what the pick is
-                OrbitLink.toast.value = if (d.online) "${d.name} is the computer shown here"
-                    else "${d.name} isn't connected. Open Orbit Link on it to connect"
+                // shortcut: one computer per phone for now (a phone remembering several comes next); say what the pick is
+                OrbitLink.toast.value = when {
+                    d.kind == "phone" -> "${d.name}: ring it, send it files or links below, under Your other phones"
+                    d.online -> "${d.name} is the computer shown here"
+                    else -> "${d.name} isn't connected. Open Orbit Link on it to connect"
+                }
             }
         })
 }

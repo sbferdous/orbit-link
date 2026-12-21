@@ -446,6 +446,8 @@ class OrbitMenu(Gtk.Widget):
         for i, (back, _front) in enumerate(paths):  # the halves of every orbit beyond the sun
             self.stroke(snap, back, i, a, 0.09)
         planets.sort(key=lambda it: -it[0])  # far to near
+        sun_w = SIZE[self.current["kind"]][0] * SUN_SCALE * (0.6 + 0.4 * p) if self.current else 0
+        self.sun_span = (cx - sun_w / 2, cx + sun_w / 2)
         for it in planets:  # each name with its planet: whatever passes in front covers both
             if it[0] >= 0:
                 self.draw_planet(snap, *it)
@@ -511,6 +513,10 @@ class OrbitMenu(Gtk.Widget):
             return
         top = y + SIZE[d["kind"]][1] * scale / 2 + 8
         on = d.get("online", True)
+        if z >= 0:  # behind the sun: the name fades with how much of its device is hidden
+            half = SIZE[d["kind"]][0] * scale / 2
+            lo, hi = getattr(self, "sun_span", (0, 0))
+            a *= 1 - max(0.0, min(1.0, (min(x + half, hi) - max(x - half, lo)) / (2 * half)))
         if i != self.sel:
             self.text(snap, d["name"], f"{self.pal['sans']} 10", self.pal["muted"], min(1.0, alpha) * 0.8 * a, x, top)
             return

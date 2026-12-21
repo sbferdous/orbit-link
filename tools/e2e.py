@@ -196,6 +196,7 @@ def main():
     p.sh(p.ADB, "-s", "emulator-5554", "wait-for-device")
     p.adb("uninstall", p.PKG, check=False)
     p.adb("install", "-g", APK)
+    p.adb("shell", "settings", "put", "global", "hide_error_dialogs", "1")  # a slow emulator's "isn't responding" boxes
     ctl = f"{p.PKG}/local.orbit.ControlService"
     results = []
 
