@@ -738,12 +738,14 @@ class Laptop:
         return self.wall
 
     async def stats(self):
+        # all at once: on a machine where some tool is slow or missing, the wait is the slowest, not the sum
+        insomnia, volume, locked, brightness, monitors, media, screen = await asyncio.gather(
+            self.insomnia(), self.volume(), self.locked(), self.brightness(), self.monitors(), self.media(),
+            exe("systemctl", "--user", "is-active", "--quiet", "orbit-screen"))
         return {"t": "stats", "host": socket.gethostname(), "model": self.model(), "wall": self.wallpaper()[0], "cpu": self.cpu(), "mem": self.memory(),
                 "battery": self.battery(), "uptime": int(float(open("/proc/uptime").read().split()[0])),
-                "insomnia": await self.insomnia(), "volume": await self.volume(), "locked": await self.locked(),
-                "brightness": await self.brightness(), "monitors": await self.monitors(),
-                "media": await self.media(),
-                "screen": (await exe("systemctl", "--user", "is-active", "--quiet", "orbit-screen"))[0]}
+                "insomnia": insomnia, "volume": volume, "locked": locked, "brightness": brightness, "monitors": monitors,
+                "media": media, "screen": screen[0]}
 
 
 # ---------------- system monitor: what btop shows, read from /proc and /sys ----------------
@@ -1736,7 +1738,7 @@ class Server:
                 if await self.hub.event(t, msg, ws):
                     continue
                 reply = await self.dispatch(t, msg, ws)
-                if t == "subscribe" and stats_task is None:
+                if t == "subscribe" and (stats_task is None or stats_task.done()):
                     stats_task = asyncio.create_task(self.push_stats(ws))
                 elif t == "unsubscribe" and stats_task:  # the phone's app went to the background: save both batteries
                     stats_task.cancel()
@@ -1758,8 +1760,16 @@ class Server:
             await self.hub.detach(ws)
 
     async def push_stats(self, ws):
+        said = False
         while True:
-            await ws.send(json.dumps(await self.laptop.stats()))
+            try:
+                await ws.send(json.dumps(await self.laptop.stats()))
+            except websockets.ConnectionClosed:
+                return
+            except Exception as e:  # one bad reading (an odd machine, a vanished sensor) must not stop the stream
+                if not said:
+                    print(f"orbitd: stats: {e!r}", file=sys.stderr, flush=True)
+                    said = True
             await asyncio.sleep(2)
 
     async def dispatch(self, t, m, ws):

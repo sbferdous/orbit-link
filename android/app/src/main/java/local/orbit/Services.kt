@@ -83,7 +83,10 @@ class LinkService : Service() {
         fun enabled(c: Context) = c.getSharedPreferences("orbit", Context.MODE_PRIVATE).getBoolean("background", true)
         fun start(c: Context) {
             val p = c.getSharedPreferences("orbit", Context.MODE_PRIVATE)
-            if (p.contains("token") && enabled(c)) ContextCompat.startForegroundService(c, Intent(c, LinkService::class.java))
+            if (!p.contains("token") || !enabled(c)) return
+            // Android 12+ refuses this from some background moments (e.g. right after an app update): the link then
+            // starts the next time the app opens, instead of crashing
+            runCatching { ContextCompat.startForegroundService(c, Intent(c, LinkService::class.java)) }
         }
         fun stop(c: Context) = c.stopService(Intent(c, LinkService::class.java))
     }
