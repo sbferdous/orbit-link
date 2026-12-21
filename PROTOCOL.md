@@ -99,6 +99,14 @@ Field details live in the handlers: `desktop/orbitd.py` (`Server.handler`, `Hub`
 4. While the screen is shared the computer may send one-way `{"t": "touch", "a": "down|move|up", "x": 0..1, "y": 0..1}`, `{"t": "nav", "k": "back|home|recents|shade"}` and `{"t": "type", "s": "text"}` or `{"t": "type", "k": "enter|backspace|delete|tab|left|right|up|down|linestart|lineend"}`. The phone ignores them at any other time.
 5. `{"t": "mirror", "state": "off", "why": "…"}` when it ends on the phone; `"on": false` from the computer, or a dropped link, stops the capture too.
 
+## Several phones, and phone to phone
+A computer keeps every paired phone connected at once. Each has a short id (from its pairing) that the others see.
+- **Who's here:** the computer sends each phone `{"t": "peers", "you": "<its id>", "phones": [{"id", "name", "battery", "charging"}]}` whenever a phone comes, goes or its battery changes.
+- **To another phone:** any message with `"peer": "<id>"` is passed to that phone, with `peer` removed and `"from": "<sender id>", "from_name": "<sender name>"` added. With an `id`, it's a request: the other phone answers as it answers the computer, and its answer comes back with the original `id` and `from`. Files work the same way (`file_begin`/`file_chunk`/`file_end` with `peer`; binary chunks of such a file are passed on too).
+- **What a phone allows:** the phone asked decides. Always: `ring`, `ring_stop`, `phone_stats`, `clip_set`, and `share_text` (`text`: a link opens from a notification, other text goes to the clipboard). Only after "Share with my other phones" is turned on there: texts, calls, photos and files (`sms_*`, `calls`, `gallery`, `albums`, `photo`, `files`, `pull`, `contact_photos`).
+- **One clipboard:** a phone's `clip` reaches the computer and, as `clip_set`, the other phones.
+- **The windows** show one phone at a time: the snapshot has `phones` and `cur`, `{"t": "phones"}` updates them, and `{"t": "use_phone", "phone": "<id>"}` switches.
+
 ## The window socket (computer only)
 The computer's window talks to its background service over a Unix socket at `$XDG_RUNTIME_DIR/orbit/orbitd.sock`, one JSON object per line. The first line is a state snapshot. Requests carry an `id`, which the service uses for reply matching and strips before forwarding anything to the phone. Only the same user can open the socket.
 

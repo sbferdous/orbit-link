@@ -111,6 +111,7 @@ fun DashboardScreen(openMonitor: () -> Unit, openScreen: () -> Unit) {
                 "% · ${st.optJSONObject("mem")?.optInt("pct") ?: 0}% RAM", st.optInt("cpu") / 100f, false, openMonitor)
         }
         Caffeine(st.optBoolean("insomnia"))
+        OtherPhones()
         Media(st.optJSONObject("media"))
         Controls(st)
         QuickActions(st)

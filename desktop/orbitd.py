@@ -204,7 +204,7 @@ def selftest():
             def close(self):
                 pass
         hub, reader = Hub(), asyncio.StreamReader()
-        hub.ws = Gone()
+        hub.phones["p1"], hub.cur = Phone(Gone(), "p1", "Pixel", False), "p1"
         reader.feed_data(b'{"t": "phone_stats", "id": 1}\n{"t": "snapshot", "id": 2}\n')
         reader.feed_eof()
         await hub.local_client(reader, Out())
@@ -212,6 +212,40 @@ def selftest():
     if websockets:
         first, second = asyncio.run(dropped())
         assert first["id"] == 1 and first["ok"] is False and second["id"] == 2
+
+    async def two_phones():  # A asks B something through the laptop, and sends B a file; the windows can switch
+        class Ws:
+            def __init__(self):
+                self.got = []
+
+            async def send(self, m):
+                self.got.append(json.loads(m) if isinstance(m, str) else m)
+
+            async def close(self):
+                pass
+        hub, a, b = Hub(), Ws(), Ws()
+        hub.broadcast = lambda ev: asyncio.sleep(0)
+        await hub.attach(a, "Pixel", True, "aaa")
+        await hub.attach(b, "Galaxy", False, "bbb")
+        assert hub.cur == "aaa" and a.got[-1] == {"t": "peers", "you": "aaa", "phones": [
+            {"id": "bbb", "name": "Galaxy", "battery": -1, "charging": False}]}
+        A, B = hub.phones["aaa"], hub.phones["bbb"]
+        assert await hub.relay(A, {"t": "ring", "peer": "bbb", "id": 7}) is None
+        asked = b.got[-1]
+        assert asked["t"] == "ring" and asked["from"] == "aaa" and asked["from_name"] == "Pixel" and "peer" not in asked
+        await hub.event("ack", {"re": asked["rid"], "ok": True}, b)
+        assert a.got[-1] == {"ok": True, "id": 7, "from": "bbb"} and not hub.relays
+        assert (await hub.relay(A, {"t": "ring", "peer": "nobody", "id": 8}))["ok"] is False
+        await hub.relay(A, {"t": "file_begin", "fid": "f1", "name": "x.jpg", "size": 3, "peer": "bbb"})
+        assert await hub.pipe(A, "f1", b"abc") and b.got[-1] == {"t": "file_chunk", "fid": "f1", "data": "YWJj"}
+        assert not await hub.pipe(B, "f1", b"abc")  # only the sender's own chunks are piped
+        await hub.relay(A, {"t": "file_end", "fid": "f1", "peer": "bbb"})
+        assert not hub.pipes
+        assert (await hub.use("bbb"))["ok"] and hub.name == "Galaxy"
+        await hub.detach(b)
+        assert hub.cur == "aaa" and list(hub.phones) == ["aaa"] and a.got[-1]["phones"] == []
+    if websockets:
+        asyncio.run(two_phones())
     n = clean_note({"text": "  buy milk ", "id": "bad"}, 100)
     assert n["text"] == "buy milk" and len(n["id"]) == 12 and n["time"] == 100 and not n["done"]
     assert clean_note({"text": "x", "id": n["id"], "done": 1}, 5)["id"] == n["id"] and clean_note({"text": " "}, 1) is None
@@ -1055,23 +1089,106 @@ class Awake:
             await asyncio.sleep(60)
 
 
+class Phone:
+    """One connected phone. `pid` is stable across reconnects (from its pairing), and is how phones name each other."""
+
+    def __init__(self, ws, pid, name, binary):
+        self.ws, self.pid, self.name, self.bin = ws, pid, name, binary  # bin: takes file chunks as binary frames
+        self.ip = (getattr(ws, "remote_address", None) or ("",))[0]
+        self.info, self.notifs, self.media = {}, {}, None
+
+    def card(self):
+        return {"id": self.pid, "name": self.name, "battery": self.info.get("battery", -1),
+                "charging": self.info.get("charging", False)}
+
+
 class Hub:
-    """One connected phone at a time; any number of local Orbit Link windows watching it."""
+    """Any number of connected phones; the windows show one of them (`cur`). Phones reach each other through here:
+    a message with `peer` goes to that phone, and its answer comes back (see `relay`)."""
 
     def __init__(self):
-        self.ws, self.name, self.ip, self.info, self.notifs, self.media = None, "", "", {}, {}, None
+        self.phones, self.cur = {}, None  # pid → Phone; the one the windows show
+        self.relays, self.pipes = {}, {}  # rid → (asking phone, its id); fid → phone a relayed file goes to
         self.locals, self.waiters, self.rid, self.incoming = set(), {}, 0, {}
-        self.bin = False  # the phone takes file chunks as binary frames (no base64)
         self.icons = os.path.join(RUN_DIR, "icons")
         self.awake = Awake(self)
         self.bat_said = ""
         self.mirror = None  # the window showing the phone's screen (desktop/mirror.py): its stream writer
         self.clips = []  # what crossed between the two devices; memory only, it may hold secrets
 
+    # the phone the windows show; code written for one phone keeps working through these
+    phone = property(lambda self: self.phones.get(self.cur))
+    ws = property(lambda self: self.phone.ws if self.phone else None)
+    name = property(lambda self: self.phone.name if self.phone else "")
+    ip = property(lambda self: self.phone.ip if self.phone else "")
+    info = property(lambda self: self.phone.info if self.phone else {})
+    notifs = property(lambda self: self.phone.notifs if self.phone else {})
+    media = property(lambda self: self.phone.media if self.phone else None)
+    bin = property(lambda self: self.phone.bin if self.phone else False)
+
+    def by_ws(self, ws):
+        return next((p for p in self.phones.values() if p.ws is ws), None)
+
     def snapshot(self):
         return {"t": "snapshot", "online": self.ws is not None, "name": self.name, "ip": self.ip, "info": self.info,
                 "notifs": list(self.notifs.values()), "media": self.media, "awake": self.awake.on,
-                "clips": self.clips, "notes": read_json(NOTES, [])}
+                "clips": self.clips, "notes": read_json(NOTES, []),
+                "phones": [p.card() for p in self.phones.values()], "cur": self.cur}
+
+    async def peers(self):
+        """Every phone learns which other phones are here (and their battery); every window, which phones it can show."""
+        cards = [p.card() for p in self.phones.values()]
+        for p in list(self.phones.values()):
+            try:
+                await p.ws.send(json.dumps({"t": "peers", "you": p.pid, "phones": [c for c in cards if c["id"] != p.pid]}))
+            except websockets.ConnectionClosed:
+                pass
+        await self.broadcast({"t": "phones", "phones": cards, "cur": self.cur})
+
+    async def use(self, pid):
+        """The windows switch to another phone."""
+        if pid not in self.phones or pid == self.cur:
+            return {"ok": pid in self.phones}
+        self.cur = pid
+        self.mirror_event({"state": "off", "why": "Switched to another phone"})
+        await self.broadcast(self.snapshot())
+        return {"ok": True}
+
+    async def relay(self, src, m):
+        """From one phone to another: `peer` names it. Requests (with `id`) get the other phone's answer back."""
+        dst = self.phones.get(str(m.get("peer", "")))
+        if not dst or dst is src:
+            return {"ok": False, "msg": "That phone isn't connected"}
+        out = {k: v for k, v in m.items() if k not in ("peer", "id", "rid", "re", "from", "from_name")}
+        out.update({"from": src.pid, "from_name": src.name})
+        if "id" in m:
+            self.rid += 1
+            self.relays[self.rid] = (src, m["id"])
+            out["rid"] = self.rid
+        if m.get("t") == "file_begin":
+            self.pipes[clip(m.get("fid"), 40)] = (src, dst)
+        elif m.get("t") == "file_end":
+            self.pipes.pop(clip(m.get("fid"), 40), None)
+        try:
+            await dst.ws.send(json.dumps(out))
+        except websockets.ConnectionClosed:
+            return {"ok": False, "msg": "That phone just disconnected"}
+        return None
+
+    async def pipe(self, src, fid, data):
+        """A file chunk on its way to another phone (binary frame). Returns False when it isn't one."""
+        src_dst = self.pipes.get(fid)
+        if not src_dst or src_dst[0] is not src:
+            return False
+        dst = src_dst[1]
+        try:
+            if dst.bin:
+                await dst.ws.send(fid.encode() + data)
+            else:
+                await dst.ws.send(json.dumps({"t": "file_chunk", "fid": fid, "data": base64.b64encode(data).decode()}))
+        except websockets.ConnectionClosed:
+            self.pipes.pop(fid, None)
+        return True
 
     async def clipped(self, text, source):
         self.clips = ([{"text": text[:5000], "from": source, "time": int(time.time())}]
@@ -1098,9 +1215,9 @@ class Hub:
             return {"ok": True, "notes": notes}
         write_json(NOTES, notes)
         await self.broadcast({"t": "notes", "notes": notes})
-        if self.ws:
+        for ph in list(self.phones.values()):  # every phone keeps the same notes
             try:  # "fresh" makes the phone ring a notification for a note written on the laptop
-                await self.ws.send(json.dumps({"t": "notes", "notes": notes,
+                await ph.ws.send(json.dumps({"t": "notes", "notes": notes,
                                                "fresh": n["id"] if t == "note_save" and new and not from_phone else ""}))
             except Exception:  # noqa: BLE001
                 pass
@@ -1117,34 +1234,44 @@ class Hub:
 
     async def alert(self, title, text):
         await notify(title, text)
-        if self.ws:
+        for ph in list(self.phones.values()):
             try:
-                await self.ws.send(json.dumps({"t": "alert", "title": title, "text": text}))
+                await ph.ws.send(json.dumps({"t": "alert", "title": title, "text": text}))
             except Exception:  # noqa: BLE001
                 pass
 
     # ----- the phone side -----
-    async def attach(self, ws, name, binary=False):
-        if self.ws and self.ws is not ws:
-            await self.ws.close()
-        self.ws, self.name, self.bin = ws, name, binary
-        self.ip = (ws.remote_address or ("",))[0]
+    async def attach(self, ws, name, binary=False, pid="phone"):
+        old = self.phones.get(pid)
+        if old and old.ws is not ws:  # the same phone again (a new connection): the old one is dead
+            await self.detach(old.ws)
+            await old.ws.close()
+        self.phones[pid] = Phone(ws, pid, name, binary)
+        if self.cur not in self.phones:
+            self.cur = pid
         await self.broadcast(self.snapshot())
+        await self.peers()
 
     async def detach(self, ws):
-        if self.ws is not ws:
+        p = self.by_ws(ws)
+        if not p:
             return
-        self.ws, self.notifs, self.media = None, {}, None
-        for f in self.incoming.values():
+        del self.phones[p.pid]
+        for fid in [f for f, x in self.incoming.items() if x.get("by") is p]:
+            f = self.incoming.pop(fid)
             f["fh"].close()
             os.remove(f["path"] + ".part")
-        self.incoming.clear()
-        for fut in self.waiters.values():
-            fut.cancel()
-        self.waiters.clear()
-        self.mirror_event({"state": "off", "why": "The phone disconnected"})
+        self.relays = {r: v for r, v in self.relays.items() if v[0] is not p}
+        self.pipes = {f: v for f, v in self.pipes.items() if p not in v}
+        if p.pid == self.cur:
+            for fut in self.waiters.values():
+                fut.cancel()
+            self.waiters.clear()
+            self.cur = next(iter(self.phones), None)
+            self.mirror_event({"state": "off", "why": "The phone disconnected"})
+            asyncio.create_task(self.stop_view_later())
         await self.broadcast(self.snapshot())
-        asyncio.create_task(self.stop_view_later())
+        await self.peers()
 
     async def stop_view_later(self):
         """The phone dropped off while showing this laptop's screen: stop sharing it unless it's back in a minute."""
@@ -1167,9 +1294,22 @@ class Hub:
         finally:
             self.waiters.pop(rid, None)
 
-    async def event(self, t, m):
-        """Something the phone pushed. Returns True when handled."""
+    async def event(self, t, m, ws=None):
+        """Something a phone pushed. Returns True when handled."""
+        p = self.by_ws(ws) if ws is not None else self.phone
+        if p is None:
+            return True
+        shown = p is self.phone  # the phone the windows show: they hear about it
         if "re" in m:
+            if m.get("re") in self.relays:  # another phone's question, answered: back to it
+                src, their_id = self.relays.pop(m["re"])
+                reply = {k: v for k, v in m.items() if k != "re"}
+                reply.update({"id": their_id, "from": p.pid})
+                try:
+                    await src.ws.send(json.dumps(reply))
+                except websockets.ConnectionClosed:
+                    pass
+                return True
             fut = self.waiters.get(m.get("re"))
             if fut and not fut.done():
                 fut.set_result(m)
@@ -1178,9 +1318,14 @@ class Hub:
             self.mirror_event({k: m.get(k) for k in ("state", "w", "h", "touch", "why")})
             return True
         if t == "phone":
-            self.info = {"battery": int(m.get("battery", -1)), "charging": bool(m.get("charging")),
-                         "net": clip(m.get("net"), 20), "signal": int(m.get("signal", -1)),
-                         "wifi": clip(m.get("wifi"), 64)}
+            old = p.card()
+            p.info = {"battery": int(m.get("battery", -1)), "charging": bool(m.get("charging")),
+                      "net": clip(m.get("net"), 20), "signal": int(m.get("signal", -1)),
+                      "wifi": clip(m.get("wifi"), 64)}
+            if p.card() != old:
+                await self.peers()
+            if not shown:
+                return True
             await self.broadcast({"t": "phone", "info": self.info})
             st = read_json(SETTINGS, {})
             msg = battery_alert(self.info["battery"], self.info["charging"], st.get("bat_hi", False),
@@ -1202,23 +1347,26 @@ class Hub:
                 with open(os.path.join(self.icons, safe_name(m.get("pkg")) + ".png"), "wb") as f:
                     f.write(data)
         elif t == "notifs":
-            self.notifs = {n["key"]: n for n in list(map(clean_notif, m.get("items") or []))[:100]}
-            await self.broadcast({"t": "notifs", "items": list(self.notifs.values())})
+            p.notifs = {n["key"]: n for n in list(map(clean_notif, m.get("items") or []))[:100]}
+            if shown:
+                await self.broadcast({"t": "notifs", "items": list(self.notifs.values())})
         elif t == "notif":
             n = clean_notif(m)
-            new = n["key"] not in self.notifs
-            self.notifs[n["key"]] = n
-            await self.broadcast({"t": "notif", "item": n})
+            new = n["key"] not in p.notifs
+            p.notifs[n["key"]] = n
+            if shown:
+                await self.broadcast({"t": "notif", "item": n})
             if new and not m.get("silent"):
                 icon = os.path.join(self.icons, safe_name(n["pkg"]) + ".png")
-                await notify(f"{n['app']}: {n['title']}" if n["title"] else n["app"], n["text"][:300],
+                title = f"{n['app']}: {n['title']}" if n["title"] else n["app"]
+                await notify(title if len(self.phones) < 2 else f"{p.name} · {title}", n["text"][:300],
                              icon if os.path.exists(icon) else "io.github.sbferdous.OrbitLink")
         elif t == "notif_gone":
-            if self.notifs.pop(clip(m.get("key"), 300), None):
+            if p.notifs.pop(clip(m.get("key"), 300), None) and shown:
                 await self.broadcast({"t": "notif_gone", "key": clip(m.get("key"), 300)})
         elif t == "media":
             art_id = clip(m.get("art_id"), 40)
-            if m.get("art"):  # sent only when the cover changes
+            if m.get("art") and shown:  # sent only when the cover changes; one cover file, for the phone shown
                 try:
                     data = base64.b64decode(m["art"], validate=True)
                 except ValueError:
@@ -1229,19 +1377,26 @@ class Hub:
                         f.write(data)
                     os.replace(ART + ".tmp", ART)
                     self.art_id = art_id
-            self.media = None if m.get("none") else {
+            p.media = None if m.get("none") else {
                 "title": clip(m.get("title"), 200), "artist": clip(m.get("artist"), 200),
                 "playing": bool(m.get("playing")), "pos": int(m.get("pos") or 0), "dur": int(m.get("dur") or 0),
                 "app": clip(m.get("app"), 80), "at": time.time(),
                 "art": ART if art_id and art_id == getattr(self, "art_id", "") else "",
                 "vol": int(m.get("vol", -1)), "seek": bool(m.get("seek"))}
-            await self.broadcast({"t": "media", "media": self.media})
+            if shown:
+                await self.broadcast({"t": "media", "media": self.media})
         elif t == "clip":
             text = clip(m.get("text"), 100_000)
-            p = await asyncio.create_subprocess_exec("wl-copy", env=ENV, stdin=asyncio.subprocess.PIPE)
-            await p.communicate(text.encode())
+            cp = await asyncio.create_subprocess_exec("wl-copy", env=ENV, stdin=asyncio.subprocess.PIPE)
+            await cp.communicate(text.encode())
             await self.clipped(text, "phone")
-            await self.broadcast({"t": "toast", "text": "Phone clipboard copied to this laptop"})
+            await self.broadcast({"t": "toast", "text": f"{p.name}'s clipboard copied to this laptop"})
+            for other in list(self.phones.values()):  # one clipboard: the other phones get it too
+                if other is not p:
+                    try:
+                        await other.ws.send(json.dumps({"t": "clip_set", "text": text, "from": p.pid, "rid": 0}))
+                    except websockets.ConnectionClosed:
+                        pass
         elif t == "sms_new":
             await self.broadcast({"t": "sms_new", "thread": m.get("thread")})
         elif t == "file_begin":
@@ -1255,7 +1410,7 @@ class Hub:
             except OSError:
                 return True
             self.incoming[clip(m.get("fid"), 40)] = {"path": path, "fh": fh, "size": size, "got": 0,
-                                                     "quiet": bool(m.get("dir"))}
+                                                     "quiet": bool(m.get("dir")), "by": p}
         elif t == "file_chunk":
             try:
                 data = base64.b64decode(m.get("data", ""), validate=True)
@@ -1269,7 +1424,7 @@ class Hub:
                 os.replace(f["path"] + ".part", f["path"])
                 name = os.path.basename(f["path"])
                 if not f["quiet"]:  # files of a folder: one note at the end (files_done) instead of hundreds
-                    await notify("Received from phone", name, "folder-download")
+                    await notify(f"Received from {p.name}", name, "folder-download")
                 await self.broadcast({"t": "received", "path": f["path"], "name": name})
         elif t == "files_done":
             await notify("Received from phone", f"{clip(m.get('name'), 120)} · {int(m.get('n') or 0)} files",
@@ -1329,31 +1484,32 @@ class Hub:
         else:
             f["fh"].write(data)
 
-    async def send_file(self, path, rel="", quiet=False):
-        """One file to the phone; `rel` is the folder it goes in under Download/Orbit there (for whole folders)."""
-        if not self.ws:
+    async def send_file(self, path, rel="", quiet=False, to=None):
+        """One file to a phone (`to`, or the one shown); `rel` is the folder it goes in under Download/Orbit there."""
+        ph = to or self.phone
+        if not ph:
             return {"ok": False, "msg": "The phone isn't connected"}
         try:
             size = os.path.getsize(path)
             fh = open(path, "rb")
         except OSError as e:
             return {"ok": False, "msg": str(e)}
-        fid, ws = secrets.token_hex(6), self.ws
+        fid, ws = secrets.token_hex(6), ph.ws
         with fh:
             await ws.send(json.dumps({"t": "file_begin", "fid": fid, "name": os.path.basename(path),
                                       "size": size, "dir": rel, "quiet": quiet}))
             while data := fh.read(CHUNK):
-                if self.bin:  # 12-byte id, then the bytes: a third smaller and no JSON to parse
+                if ph.bin:  # 12-byte id, then the bytes: a third smaller and no JSON to parse
                     await ws.send(fid.encode() + data)
                 else:
                     await ws.send(json.dumps({"t": "file_chunk", "fid": fid, "data": base64.b64encode(data).decode()}))
             await ws.send(json.dumps({"t": "file_end", "fid": fid}))
         return {"ok": True}
 
-    async def send_tree(self, path):
-        """A file or a whole folder to the phone, one file after another."""
+    async def send_tree(self, path, to=None):
+        """A file or a whole folder to a phone, one file after another."""
         for full, rel in walk_files(path):
-            if not (await self.send_file(full, rel, quiet=True))["ok"]:  # the phone asked: its Files tab shows them
+            if not (await self.send_file(full, rel, quiet=True, to=to))["ok"]:  # the phone asked: its Files tab shows them
                 return
 
     # ----- the Orbit window side (unix socket, newline JSON) -----
@@ -1392,6 +1548,8 @@ class Hub:
             return await self.notes_op(m, False)
         if t == "lapart":
             return {"ok": True, **self.server.laptop.media_art(m.get("id"))}
+        if t == "use_phone":
+            return await self.use(str(m.get("phone", "")))
         if t == "snapshot":
             return self.snapshot()
         if t == "awake":
@@ -1481,7 +1639,7 @@ class Server:
             if hmac.compare_digest(known, h):
                 info["last_seen"] = int(time.time())
                 write_json(DEVICES, devices)
-                return info
+                return {**info, "pid": known[:12]}  # how other phones and windows name this one
         return None
 
     def pair(self, code, name):
@@ -1512,10 +1670,12 @@ class Server:
                 if isinstance(raw, bytes):  # a file chunk: 12-byte id, then data
                     if device is None or len(raw) <= 12:
                         continue
+                    fid = raw[:12].decode("ascii", "replace")
                     if raw[:12] == MIRROR_HEAD:  # the phone's screen, one picture
-                        self.hub.mirror_video(raw[12:])
-                    else:
-                        self.hub.chunk(raw[:12].decode("ascii", "replace"), raw[12:])
+                        if ws is self.hub.ws:
+                            self.hub.mirror_video(raw[12:])
+                    elif not await self.hub.pipe(self.hub.by_ws(ws), fid, raw[12:]):  # not on its way to another phone
+                        self.hub.chunk(fid, raw[12:])
                     continue
                 try:
                     msg = json.loads(raw)
@@ -1529,19 +1689,24 @@ class Server:
                                                   "bin": True}))
                         if not device:
                             return
-                        await self.hub.attach(ws, device.get("name", "Phone"), bool(msg.get("bin")))
+                        await self.hub.attach(ws, device.get("name", "Phone"), bool(msg.get("bin")), device["pid"])
                     elif t == "pair":
                         token = self.pair(msg.get("code"), msg.get("name", "Phone"))
                         await ws.send(json.dumps({"t": "paired", "ok": bool(token), "token": token,
                                                   "host": socket.gethostname()}))
                         if not token:
                             return
-                        device = {"name": msg.get("name", "Phone")}
+                        return  # the phone connects again with its token
                     if device is not None and stranger:  # logged in: no longer counts as a stranger
                         self.strangers -= 1
                         stranger = False
                     continue
-                if await self.hub.event(t, msg):
+                if "peer" in msg and "re" not in msg:  # for another phone
+                    reply = await self.hub.relay(self.hub.by_ws(ws), msg)
+                    if reply is not None and "id" in msg:
+                        await ws.send(json.dumps({**reply, "id": msg["id"]}))
+                    continue
+                if await self.hub.event(t, msg, ws):
                     continue
                 reply = await self.dispatch(t, msg, ws)
                 if t == "subscribe" and stats_task is None:
@@ -1677,7 +1842,7 @@ class Server:
 
             async def pull():
                 for p in paths:
-                    await self.hub.send_tree(p)
+                    await self.hub.send_tree(p, self.hub.by_ws(ws))  # to the phone that asked
             asyncio.create_task(pull())  # the link keeps answering while the files stream
             return {"t": "ack", "ok": True, "n": sum(len(walk_files(p)) for p in paths)}
         elif t == "icon":

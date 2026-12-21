@@ -105,6 +105,75 @@ def strangers():
     return asyncio.run(go())
 
 
+class PretendPhone:
+    """A second phone, in Python: pairs with the service like the app does, then asks and answers through it.
+    It speaks the same messages as the app (PROTOCOL.md), so what the real phone shows of it is real."""
+
+    def __init__(self, conf):
+        import asyncio
+        self.loop = asyncio.new_event_loop()
+        threading.Thread(target=self.loop.run_forever, daemon=True).start()
+        self.asked, self.got, self.peers, self.replies, self.n = [], [], [], {}, 0
+        self.conf = conf
+
+    def run(self, coro, timeout=30):
+        import asyncio
+        return asyncio.run_coroutine_threadsafe(coro, self.loop).result(timeout)
+
+    def start(self):
+        import json as j
+        with open(os.path.join(self.conf, "pairing.json"), "w") as f:
+            j.dump({"code": "PRTND2", "expires": time.time() + 300, "fails": 0}, f)
+        self.run(self._start())
+
+    async def _start(self):
+        import asyncio
+        import ssl
+        import websockets
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE  # (the app pins the certificate; a test needn't)
+        url = f"wss://127.0.0.1:{PORT}/"
+        async with websockets.connect(url, ssl=ctx) as w:
+            await w.send(json.dumps({"t": "pair", "code": "PRTND2", "name": "Pretend phone"}))
+            token = json.loads(await w.recv())["token"]
+        self.ws = await websockets.connect(url, ssl=ctx, max_size=None)
+        await self.ws.send(json.dumps({"t": "hello", "token": token}))
+        await self.ws.send(json.dumps({"t": "phone", "battery": 64, "charging": True}))
+        asyncio.ensure_future(self._listen())
+
+    async def _listen(self):
+        import websockets
+        try:
+            await self._read()
+        except websockets.ConnectionClosed:
+            pass  # the service stopped: the test is over
+
+    async def _read(self):
+        async for raw in self.ws:
+            if isinstance(raw, bytes):
+                continue
+            m = json.loads(raw)
+            if m.get("t") == "peers":
+                self.peers = m["phones"]
+            elif "id" in m and m["id"] in self.replies:
+                self.replies[m["id"]] = m
+            elif "rid" in m:  # asked something, like the app would be: say yes
+                self.asked.append(m)
+                await self.ws.send(json.dumps({"ok": True, "re": m["rid"]}))
+            else:
+                self.got.append(m)
+
+    def ask(self, **m):
+        self.n += 1
+        self.replies[self.n] = None
+        self.run(self.ws.send(json.dumps({**m, "id": self.n})))
+        n = self.n
+        return until(lambda: self.replies[n], 30)
+
+    def send(self, **m):
+        self.run(self.ws.send(json.dumps(m)))
+
+
 def until(test, seconds=20):
     end = time.time() + seconds
     while time.time() < end:
@@ -236,13 +305,53 @@ def main():
             m.close()
             check("screen: closing the window stops the capture", until(
                 lambda: "MirrorService}" not in p.adb("shell", "dumpsys", "activity", "services", p.PKG, text=True).stdout))
+            pp = PretendPhone(d + "/cfg/orbit")
+            pp.start()
+            real = until(lambda: pp.peers and pp.peers[0])
+            check("phones: each learns of the other", real and real["name"] != "Pretend phone")
+            w = Window(sock)
+            check("phones: the window lists both", len(w.first.get("phones", [])) == 2)
+            other = next(x["id"] for x in w.first["phones"] if x["name"] == "Pretend phone")
+            def shown():
+                v = Window(sock)
+                v.close()
+                return v.first["name"]
+            r = w.ask(t="use_phone", phone=other)
+            check("phones: the window switches to the other phone", r.get("ok") and until(lambda: shown() == "Pretend phone"))
+            if not r.get("ok"):
+                print("   ", r, other, w.first.get("phones"), w.first.get("cur"))
+            w.ask(t="use_phone", phone=real["id"])
+            w.close()
+            p.adb("shell", "am", "start", "-W", "-n", f"{p.PKG}/local.orbit.MainActivity")
+            time.sleep(3)
+            check("phone to phone: the app shows the other phone", until(lambda: "Pretend phone" in p.screen_text(), 20))
+            r = pp.ask(t="ring", peer=real["id"])
+            check("phone to phone: ring it (allowed)", r and r.get("ok") is True)
+            pp.ask(t="ring_stop", peer=real["id"])
+            r = pp.ask(t="sms_threads", peer=real["id"])
+            check("phone to phone: its texts stay private until it shares them", r and r.get("ok") is False
+                  and "private" in r.get("msg", ""))
+            pp.ask(t="share_text", peer=real["id"], text="https://example.org/orbit")
+            check("phone to phone: a link arrives as a notification", until(lambda: "Link from Pretend phone" in p.adb(
+                "shell", "dumpsys", "notification", "--noredact", text=True).stdout, 15))
+            pp.send(t="file_begin", fid="pretend00001", name="from-pretend.txt", size=11, peer=real["id"])
+            pp.send(t="file_chunk", fid="pretend00001", data="aGVsbG8gcGhvbmU=", peer=real["id"])
+            pp.send(t="file_end", fid="pretend00001", peer=real["id"])
+            check("phone to phone: a file arrives", until(lambda: b"hello phone" in p.adb(
+                "shell", "cat", "/sdcard/Download/Orbit/from-pretend.txt", check=False).stdout))
+            ui = p.screen_text()
+            b = p.bounds(ui, 'text="Ring"')
+            if b:
+                p.adb("shell", "input", "tap", *map(str, b))
+            check("phone to phone: tapping Ring in the app rings the other", until(
+                lambda: any(a["t"] == "ring" and a.get("from") == real["id"] for a in pp.asked), 15))
             check("strangers: only a few at once, and dropped when they don't log in", strangers())
             crash = p.adb("logcat", "-d", "-b", "crash", text=True).stdout
             check("the app never crashed", p.PKG not in crash)
         finally:
             svc.terminate()
             rest = svc.communicate()[0]
-            if len(results) < 11 or not all(results):
+            if len(results) < 20 or not all(results):
                 log.seek(0)
                 print("--- service\n" + rest[-3000:] + log.read()[-3000:])
                 print("--- phone's screen\n" + " | ".join(re.findall(r'text="([^"]+)"', p.screen_text())))

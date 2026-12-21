@@ -31,6 +31,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Dashboard
@@ -446,6 +447,17 @@ private fun PhoneFeatures(colors: androidx.compose.material3.ListItemColors) {
         has(Manifest.permission.READ_CALL_LOG, Manifest.permission.CALL_PHONE)) {
         ask.launch(arrayOf(Manifest.permission.READ_CALL_LOG, Manifest.permission.CALL_PHONE))
     }
+    var shares by remember { mutableStateOf(Peers.shares(ctx)) }
+    ListItem(
+        headlineContent = { Text("Share with my other phones") },
+        supportingContent = {
+            Text("Your other phones on the same computer may read and send this phone's texts, see its calls, " +
+                "photos and files. Ringing it and sending it files or links works either way.", color = Orbit.Dim)
+        },
+        leadingContent = { BadgeIcon(Icons.Rounded.PhoneAndroid) }, colors = colors,
+        trailingContent = { androidx.compose.material3.Switch(shares, { shares = it; Peers.setShares(ctx, it) }) },
+        modifier = Modifier.clip(RoundedCornerShape(16.dp)).clickableRow { shares = !shares; Peers.setShares(ctx, shares) },
+    )
     Feature(Icons.Rounded.SignalCellularAlt, "Network type", "Show LTE / 5G on the laptop", has(Manifest.permission.READ_PHONE_STATE)) {
         ask.launch(arrayOf(Manifest.permission.READ_PHONE_STATE))
     }

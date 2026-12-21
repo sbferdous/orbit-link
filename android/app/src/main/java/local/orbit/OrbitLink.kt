@@ -62,6 +62,7 @@ object OrbitLink {
     private const val PREFS = "orbit"
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private lateinit var app: Context
+    val ctx: Context get() = app
     private var ws: WebSocket? = null
     private var reconnect: Job? = null
     private val ids = AtomicInteger(1)
@@ -76,6 +77,8 @@ object OrbitLink {
     val state = MutableStateFlow(LinkState.Unpaired)
     val laptopName = MutableStateFlow("")
     val stats = MutableStateFlow<JSONObject?>(null)
+    /** The other phones linked to the same laptop: reachable through it (Peers). */
+    val peers = MutableStateFlow<List<Peer>>(emptyList())
     val apps = MutableStateFlow<List<JSONObject>>(emptyList())
     val commands = MutableStateFlow<List<JSONObject>>(emptyList())
     /** Notes shared with the laptop (the laptop keeps them). */
@@ -261,6 +264,9 @@ object OrbitLink {
                 forget()
             }
             "stats" -> { stats.value = m; checkLapWall(m.optString("wall")) }
+            "peers" -> peers.value = m.optJSONArray("phones").objects().map {
+                Peer(it.optString("id"), it.optString("name"), it.optInt("battery", -1), it.optBoolean("charging"))
+            }
             "alert" -> PhoneSide.alert(m.optString("title"), m.optString("text"))
             "notes" -> {
                 notes.value = m.optJSONArray("notes").objects()
@@ -272,7 +278,7 @@ object OrbitLink {
             "touch", "nav", "type" -> Mirror.input(m)
             else -> if (m.has("rid")) {
                 val rid = m.getInt("rid")
-                scope.launch { send(PhoneSide.answer(m).put("re", rid)) }
+                scope.launch { send((Peers.refusal(m) ?: PhoneSide.answer(m)).put("re", rid)) }
             } else {
                 val cb = synchronized(pending) { pending.remove(m.optInt("id", -1)) }
                 cb?.invoke(m)
@@ -286,6 +292,7 @@ object OrbitLink {
     private fun dropped(socket: WebSocket, failed: Boolean) {
         if (ws !== socket) return
         ws = null
+        peers.value = emptyList()
         PhoneSide.dropAllIncoming()
         Mirror.stop(app)  // nobody is watching any more
         if (state.value == LinkState.Unpaired) return
@@ -303,6 +310,7 @@ object OrbitLink {
         reconnect?.cancel()
         ws?.close(1000, null)
         ws = null
+        peers.value = emptyList()
         PhoneSide.dropAllIncoming()  // the closed socket's own callback no longer cleans up (ws is null by then)
         Mirror.stop(app)
         if (state.value != LinkState.Unpaired) state.value = LinkState.Offline

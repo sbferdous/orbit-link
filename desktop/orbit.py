@@ -837,8 +837,36 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
         self.pill.append(self.live_dot)
         self.pill.append(self.pill_label)
         hb.pack_end(self.pill)
+        # with two or more phones connected: which one this window shows
+        self.phone_pick = Gtk.MenuButton(css_classes=["flat"], valign=Gtk.Align.CENTER, visible=False,
+                                         tooltip_text="Show another phone")
+        self.phone_pick.set_child(Adw.ButtonContent(icon_name="ph-device-mobile-symbolic", label="Phones"))
+        self.phone_list = Gtk.ListBox(css_classes=["boxed-list"], selection_mode=Gtk.SelectionMode.NONE)
+        self.phone_pick.set_popover(Gtk.Popover(child=self.phone_list))
+        hb.pack_end(self.phone_pick)
         hb.pack_end(self.caffeine)
         return hb
+
+    def render_phones(self, phones, cur):
+        """The phone picker: shown only when more than one phone is connected."""
+        self.phone_pick.set_visible(len(phones) > 1)
+        self.phone_list.remove_all()
+        for p in phones:
+            bat = p.get("battery", -1)
+            row = Adw.ActionRow(title=GLib.markup_escape_text(p["name"]), activatable=True,
+                                subtitle="Shown here" if p["id"] == cur else (f"{bat}%" if bat >= 0 else "Connected"))
+            if p["id"] == cur:
+                row.add_suffix(Gtk.Image(icon_name="ph-check-circle-symbolic"))
+            row.connect("activated", lambda _r, i=p["id"]: (self.phone_pick.popdown(),
+                                                           self.link.request({"t": "use_phone", "phone": i})))
+            self.phone_list.append(row)
+
+    def switched_phone(self):
+        """Another phone is shown: forget what belonged to the last one, and load this one's."""
+        self.threads, self.messages, self.addr_of, self.open_thread = {}, {}, {}, None
+        self.calls, self.photos, self.photos_asked = [], {}, set()
+        self.gallery_count, self.gallery_album, self.gallery_done, self.gallery_ids = 0, "", False, set()
+        self.show_page(self.stack.get_visible_child_name() or "home")
 
     def show_page(self, name):
         self.stack.set_visible_child_name(name)
@@ -883,6 +911,10 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
                 ph.update(online=False)
             self.later("status", self.refresh_status)
         elif t == "snapshot":
+            self.render_phones(m.get("phones") or [], m.get("cur"))
+            if m.get("cur") != getattr(self, "cur_phone", m.get("cur")):
+                GLib.idle_add(lambda: self.switched_phone() and False)
+            self.cur_phone = m.get("cur")
             ph.update(online=m.get("online"), name=m.get("name", ""), ip=m.get("ip", ""), info=m.get("info") or {},
                       media=m.get("media"), awake=m.get("awake", False),
                       notifs={n["key"]: n for n in m.get("notifs") or []},
@@ -896,6 +928,8 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
             self.poll_phone(force=True)
             if ph["online"] and self.stack.get_visible_child_name() == "messages":
                 self.load_threads()
+        elif t == "phones":
+            self.render_phones(m.get("phones") or [], m.get("cur"))
         elif t == "phone":
             ph["info"] = m.get("info") or {}
             self.later("status", self.refresh_status)

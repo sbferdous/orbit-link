@@ -422,7 +422,8 @@ object PhoneSide {
     }
 
     // ---------------- files ----------------
-    private class Incoming(val uri: Uri, val out: OutputStream, val name: String, val size: Long, val quiet: Boolean, var got: Long = 0)
+    private class Incoming(val uri: Uri, val out: OutputStream, val name: String, val size: Long, val quiet: Boolean,
+                           val from: String = "laptop", var got: Long = 0)
 
     private val incoming = HashMap<String, Incoming>()
 
@@ -440,7 +441,8 @@ object PhoneSide {
                 }
                 val uri = app.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return
                 val out = app.contentResolver.openOutputStream(uri) ?: return
-                incoming[fid] = Incoming(uri, out, name, m.optLong("size"), dir.isNotEmpty() || m.optBoolean("quiet"))
+                incoming[fid] = Incoming(uri, out, name, m.optLong("size"), dir.isNotEmpty() || m.optBoolean("quiet"),
+                    m.optString("from_name").ifEmpty { "laptop" })
                 Transfers.begin(fid, name, m.optLong("size"), up = false, folder = dir)
             }
             "file_chunk" -> chunk(fid, Base64.decode(m.optString("data"), Base64.DEFAULT))
@@ -452,7 +454,7 @@ object PhoneSide {
                 val open = PendingIntent.getActivity(app, f.uri.hashCode(),
                     Intent(Intent.ACTION_VIEW, f.uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), PendingIntent.FLAG_IMMUTABLE)
                 notify(f.uri.hashCode(), Notification.Builder(app, CH_ALERT).setSmallIcon(R.drawable.ic_stat_orbit)
-                    .setContentTitle("Received from laptop").setContentText(f.name).setContentIntent(open).setAutoCancel(true).build())
+                    .setContentTitle("Received from ${f.from}").setContentText(f.name).setContentIntent(open).setAutoCancel(true).build())
             }
         }
     }
@@ -481,7 +483,8 @@ object PhoneSide {
 
     /** Phone -> laptop, chunked so a large video never sits in memory. `dir` keeps a folder's shape on the
      *  laptop; `to` is a laptop folder picked in the Files tab (else Downloads/Orbit). */
-    suspend fun sendFile(uri: Uri, dir: String = "", to: String = "", known: Pair<String, Long>? = null): Boolean {
+    /** One file to the laptop, or (`peer`) through it to another phone. */
+    suspend fun sendFile(uri: Uri, dir: String = "", to: String = "", known: Pair<String, Long>? = null, peer: String = ""): Boolean {
         var name = uri.lastPathSegment?.takeIf { uri.scheme == "file" } ?: "file"
         var size = if (uri.scheme == "file") java.io.File(uri.path!!).length() else -1L
         if (known != null) { name = known.first; size = known.second }
@@ -490,16 +493,17 @@ object PhoneSide {
         }
         val fid = java.util.UUID.randomUUID().toString().replace("-", "").take(12)
         Transfers.begin(fid, name, size, up = true, folder = dir)
-        val ok = runCatching { sendBytes(uri, fid, name, size, dir, to) }.getOrDefault(false)
+        val ok = runCatching { sendBytes(uri, fid, name, size, dir, to, peer) }.getOrDefault(false)
         Transfers.finish(fid, ok)
         return ok
     }
 
-    private suspend fun sendBytes(uri: Uri, fid: String, name: String, size: Long, dir: String, to: String): Boolean {
+    private suspend fun sendBytes(uri: Uri, fid: String, name: String, size: Long, dir: String, to: String, peer: String): Boolean {
         val input = app.contentResolver.openInputStream(uri) ?: return false
+        fun JSONObject.toPeer() = if (peer.isEmpty()) this else put("peer", peer)
         input.use { s ->
             if (!OrbitLink.sendQueued(JSONObject().put("t", "file_begin").put("fid", fid).put("name", name)
-                    .put("size", if (size < 0) Long.MAX_VALUE else size).put("dir", dir).put("to", to))) return false
+                    .put("size", if (size < 0) Long.MAX_VALUE else size).put("dir", dir).put("to", to).toPeer())) return false
             val head = fid.toByteArray()
             val buf = ByteArray(256 * 1024)
             var sent = 0L
@@ -508,12 +512,12 @@ object PhoneSide {
                 if (n <= 0) break
                 val ok = if (OrbitLink.laptopBin) OrbitLink.sendBytes(head, buf, n)  // raw bytes: no base64, no JSON
                 else OrbitLink.sendQueued(JSONObject().put("t", "file_chunk").put("fid", fid)
-                    .put("data", Base64.encodeToString(buf, 0, n, Base64.NO_WRAP)))
+                    .put("data", Base64.encodeToString(buf, 0, n, Base64.NO_WRAP)).toPeer())
                 if (!ok) return false
                 sent += n
                 Transfers.progress(fid, sent)
             }
-            return OrbitLink.sendQueued(JSONObject().put("t", "file_end").put("fid", fid))
+            return OrbitLink.sendQueued(JSONObject().put("t", "file_end").put("fid", fid).toPeer())
         }
     }
 
@@ -560,6 +564,7 @@ object PhoneSide {
                 kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch { runCatching { sendFile(Uri.fromFile(f)) } }
                 JSONObject().put("ok", true)
             } ?: JSONObject().put("ok", false).put("msg", "That file isn't there")
+            "share_text" -> Peers.received(m.optString("from_name").ifEmpty { "Another phone" }, m.optString("text"))
             "calls" -> PhoneControls.calls(m.optInt("n", 8))
             "call" -> PhoneControls.call(m.optString("number"))
             else -> JSONObject().put("ok", false).put("msg", "Unknown request")

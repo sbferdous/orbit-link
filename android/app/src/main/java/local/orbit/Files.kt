@@ -129,6 +129,7 @@ object Transfers {
     private fun enqueue(job: suspend () -> Unit) { queued.value += 1; jobs.trySend(job) }
 
     fun send(uris: List<Uri>, to: String) = uris.forEach { u -> enqueue { PhoneSide.sendFile(u, to = to) } }
+    fun sendToPhone(uris: List<Uri>, peer: String) = uris.forEach { u -> enqueue { PhoneSide.sendFile(u, peer = peer) } }
 
     /** A whole folder picked on the phone: every file inside, keeping the folder's shape on the laptop. */
     fun sendTree(ctx: Context, tree: Uri, to: String) = enqueue {
