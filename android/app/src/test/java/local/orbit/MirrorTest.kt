@@ -25,6 +25,18 @@ class MirrorTest {
         repeat(20) { assertFalse(l.behind(9_000_000)) }
     }
 
+    @Test fun backspaceDeletesWhatWasJustTyped() {
+        var t = 0L
+        val ty = Typed { t }
+        listOf("b", "a", "t", "😀").forEach(ty::remember)
+        assertEquals(2, ty.takeLast())  // the emoji is two chars
+        assertEquals(1, ty.takeLast())
+        t += 4000
+        assertEquals(null, ty.takeLast())  // too long ago: read the field instead
+        ty.remember("x"); ty.clear()
+        assertEquals(null, ty.takeLast())
+    }
+
     @Test fun fitsTheScreen() {
         assertEquals(720 to 1600, fit(1080, 2400, 1600))
         assertEquals(1600 to 720, fit(2400, 1080, 1600))

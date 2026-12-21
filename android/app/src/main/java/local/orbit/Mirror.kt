@@ -363,6 +363,7 @@ class ControlService : AccessibilityService() {
 
     /** x and y are 0..1 of the screen. */
     fun touch(a: String, x: Float, y: Float) {
+        typed.clear()  // a tap may move the cursor
         val m = MirrorService.screen(this)
         // whole pixels: the next piece must start exactly where this one ended
         steps.add(Step(a, (x.coerceIn(0f, 1f) * (m.widthPixels - 1)).toInt().toFloat(), (y.coerceIn(0f, 1f) * (m.heightPixels - 1)).toInt().toFloat()))
@@ -407,14 +408,16 @@ class ControlService : AccessibilityService() {
         })
     }
 
+    private val typed = Typed()
+
     /** Text, or one named key, into the field that has the cursor. */
     fun type(s: String, k: String) {
         val code = KEYS[k]
         if (Build.VERSION.SDK_INT >= 33) {
             val ic = inputMethod?.currentInputConnection ?: return
-            if (s.isNotEmpty()) ic.commitText(s, 1, null)
+            if (s.isNotEmpty()) { ic.commitText(s, 1, null); typed.remember(s) }
             else if (k == "backspace") erase(ic)
-            else if (code != null) for (a in listOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)) ic.sendKeyEvent(KeyEvent(a, code))
+            else if (code != null) { typed.clear(); for (a in listOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)) ic.sendKeyEvent(KeyEvent(a, code)) }
             return
         }
         typeBefore13(s, k)
@@ -423,6 +426,8 @@ class ControlService : AccessibilityService() {
     /** As text edits, not a key press: key presses take another route and can overtake the letters around them. */
     @androidx.annotation.RequiresApi(33)
     private fun erase(ic: android.accessibilityservice.InputMethod.AccessibilityInputConnection) {
+        // letters just sent may not be in the field yet (a slow phone): delete from what we typed, in order with it
+        typed.takeLast()?.let { ic.deleteSurroundingText(it, 0); return }
         val t = ic.getSurroundingText(2, 0, 0)
         when {
             t == null -> for (a in listOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)) ic.sendKeyEvent(KeyEvent(a, KeyEvent.KEYCODE_DEL))
@@ -464,6 +469,23 @@ class ControlService : AccessibilityService() {
 }
 
 /** Replaces from..to with `s` (or deletes the selection or one character before it); returns the text and the cursor. */
+/** What was typed in the last moments, so a backspace right after it knows what it deletes. */
+internal class Typed(private val now: () -> Long = System::currentTimeMillis) {
+    private val b = StringBuilder()
+    private var at = 0L
+
+    fun remember(s: String) { if (now() - at > 3000) b.clear(); b.append(s); at = now() }
+    fun clear() = b.clear()
+
+    /** Length (in chars) of the last code point typed recently, removed from the record; null when nothing is. */
+    fun takeLast(): Int? {
+        if (b.isEmpty() || now() - at > 3000) { b.clear(); return null }
+        val n = b.length - b.offsetByCodePoints(b.length, -1)
+        b.setLength(b.length - n); at = now()
+        return n
+    }
+}
+
 internal fun edit(old: String, from: Int, to: Int, s: String, backspace: Boolean): Pair<String, Int> {
     val start = if (backspace && from == to && from > 0) old.offsetByCodePoints(from, -1) else from
     val add = if (backspace) "" else s

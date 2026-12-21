@@ -446,17 +446,17 @@ class OrbitMenu(Gtk.Widget):
         for i, (back, _front) in enumerate(paths):  # the halves of every orbit beyond the sun
             self.stroke(snap, back, i, a, 0.09)
         planets.sort(key=lambda it: -it[0])  # far to near
-        for it in planets:
+        for it in planets:  # each name with its planet: whatever passes in front covers both
             if it[0] >= 0:
                 self.draw_planet(snap, *it)
+                self.draw_name(snap, *it, a)
         self.draw_sun(snap, p, cx, cy)
         for i, (_back, front) in enumerate(paths):  # and the halves on this side, over it
             self.stroke(snap, front, i, a, 0.17)
         for it in planets:
             if it[0] < 0:
                 self.draw_planet(snap, *it)
-        for it in planets:  # names last, so no planet covers one
-            self.draw_name(snap, *it, a)
+                self.draw_name(snap, *it, a)
         if self.devices and self.chosen is None:
             self.text(snap, "scroll to bring the next device forward · click to switch · esc to close",
                       f"{self.pal['sans']} 10", self.pal["faint"], a * 0.9, cx, H - 34)
@@ -489,13 +489,21 @@ class OrbitMenu(Gtk.Widget):
         if scale <= 0.02 or alpha <= 0.01:
             return
         w, h = SIZE[d["kind"]]
-        snap.save()
-        snap.push_opacity(min(1.0, alpha) * (1.0 if d.get("online", True) else 0.55))
-        snap.translate(point(x, y))
-        snap.scale(scale, scale)
-        draw_device(snap, d["kind"], self.pal, d.get("screen"), lift=near * 0.6)
+        k = min(1.0, alpha) * (1.0 if d.get("online", True) else 0.55)
+
+        def body():
+            snap.save()
+            snap.translate(point(x, y))
+            snap.scale(scale, scale)
+            draw_device(snap, d["kind"], self.pal, d.get("screen"), lift=near * 0.6)
+            snap.restore()
+        # far devices fade into the background colour but stay solid, so what's behind them (a name) stays hidden
+        snap.push_mask(Gsk.MaskMode.ALPHA)
+        body()
         snap.pop()
-        snap.restore()
+        body()
+        snap.append_color(rgba(self.pal["bg"], 1 - k), rect(x - w * scale, y - h * scale, 2 * w * scale, 2 * h * scale))
+        snap.pop()
         self.hits.append(((x - w * scale / 2, y - h * scale / 2, w * scale, h * scale), i))
 
     def draw_name(self, snap, z, i, d, x, y, scale, alpha, near, a):

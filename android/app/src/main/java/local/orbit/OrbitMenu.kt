@@ -19,6 +19,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Paint
@@ -240,25 +241,12 @@ fun OrbitMenuLayer() {
 
         drawPath(back, look.ink.copy(alpha = .09f * a), style = orbitStroke)
         val hits = mutableListOf<Pair<Rect, Int>>()
-        fun planet(pl: P) {
-            val sz = SIZE.getValue(pl.d.kind)
-            model(pl.d, pl.x, pl.y, pl.scale * dp, pl.alpha * (if (pl.d.online) 1f else .55f), look)
-            hits += Rect(pl.x - sz.width * pl.scale * dp / 2, pl.y - sz.height * pl.scale * dp / 2,
-                pl.x + sz.width * pl.scale * dp / 2, pl.y + sz.height * pl.scale * dp / 2) to pl.i
-        }
-        ps.filter { it.z >= 0 }.forEach(::planet)
-        OrbitMenu.sun?.let { model(it, cx, cy, SUN_SCALE * (.6f + .4f * a) * dp, a, look) }
-        drawPath(front, look.ink.copy(alpha = .17f * a), style = orbitStroke)
-        ps.filter { it.z < 0 }.forEach(::planet)
-        m.hits = hits
-
-        if (!OrbitMenu.open) return@Canvas
-        for (pl in ps) {  // names last, so no planet covers one
+        fun name(pl: P) {  // drawn with its planet, so whatever passes in front covers the name too
             val top = pl.y + SIZE.getValue(pl.d.kind).height * pl.scale * dp / 2 + 8 * dp
             if (pl.i != m.sel) {
                 label(tm, pl.d.name, pl.x, top, TextStyle(fontFamily = look.sans, fontSize = 11.sp, color = look.muted),
                     pl.alpha * .8f * a)
-                continue
+                return
             }
             label(tm, pl.d.name, pl.x, top, TextStyle(fontFamily = look.sans, fontSize = 14.sp,
                 fontWeight = FontWeight.W600, color = look.ink), a)
@@ -268,6 +256,20 @@ fun OrbitMenuLayer() {
             drawText(st, topLeft = Offset(sx, sy), alpha = a)
             drawCircle(if (pl.d.online) look.ok else look.muted, 3 * dp, Offset(sx - 9 * dp, sy + st.size.height / 2f), alpha = a)
         }
+        fun planet(pl: P) {
+            val sz = SIZE.getValue(pl.d.kind)
+            model(pl.d, pl.x, pl.y, pl.scale * dp, pl.alpha * (if (pl.d.online) 1f else .55f), look)
+            hits += Rect(pl.x - sz.width * pl.scale * dp / 2, pl.y - sz.height * pl.scale * dp / 2,
+                pl.x + sz.width * pl.scale * dp / 2, pl.y + sz.height * pl.scale * dp / 2) to pl.i
+            if (OrbitMenu.open) name(pl)
+        }
+        ps.filter { it.z >= 0 }.forEach(::planet)
+        OrbitMenu.sun?.let { model(it, cx, cy, SUN_SCALE * (.6f + .4f * a) * dp, a, look) }
+        drawPath(front, look.ink.copy(alpha = .17f * a), style = orbitStroke)
+        ps.filter { it.z < 0 }.forEach(::planet)
+        m.hits = hits
+
+        if (!OrbitMenu.open) return@Canvas
         label(tm, "swipe to turn · tap a device · back to close", size.width / 2, size.height - 48 * dp,
             TextStyle(fontFamily = look.sans, fontSize = 11.sp, color = look.muted), .8f * a)
     }
@@ -286,7 +288,8 @@ private fun DrawScope.model(d: OrbitDevice, x: Float, y: Float, k: Float, alpha:
     val deck = if (dark) Color(0xFF34363B) else Color(0xFFB9B8B2)
     val rim = if (dark) Color(0xFF3A3D42) else Color(0xFFA9A8A2)
     val canvas = drawContext.canvas
-    canvas.saveLayer(Rect(0f, 0f, size.width, size.height), Paint().apply { this.alpha = alpha.coerceIn(0f, 1f) })
+    // far devices fade into the background colour but stay solid, so what's behind them (a name) stays hidden
+    canvas.saveLayer(Rect(0f, 0f, size.width, size.height), Paint())
     withTransform({ translate(x, y); scale(k, k, Offset.Zero) }) {
         val shadow = Color.Black.copy(alpha = .22f)
         when (d.kind) {
@@ -317,6 +320,7 @@ private fun DrawScope.model(d: OrbitDevice, x: Float, y: Float, k: Float, alpha:
             }
         }
     }
+    drawRect(look.bg.copy(alpha = 1f - alpha.coerceIn(0f, 1f)), blendMode = BlendMode.SrcAtop)
     canvas.restore()
 }
 
