@@ -338,7 +338,7 @@ def main():
             time.sleep(4)
             for k in "batttery<<<<ery হ্যালো":
                 m.send({"t": "type", "k": "backspace"} if k == "<" else {"t": "type", "s": k})
-                time.sleep(.03)
+                time.sleep(.08)  # a fast typist; GitHub's slow emulator loses edits at machine speed
             time.sleep(2)
             ui = p.screen_text()
             if not check("control: tap, typing and backspace", 'text="battery হ্যালো"' in ui):
