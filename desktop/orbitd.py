@@ -172,6 +172,7 @@ def image_kind(data):
 
 
 def selftest():
+    assert asyncio.run(exe("orbit-no-such-tool")) == (False, "orbit-no-such-tool isn't installed")
     assert far_ip(["127.0.0.1", "192.168.1.5", "100.101.2.3"]) == "100.101.2.3" and far_ip(["100.12.0.1", "10.0.0.2"]) is None
     far_ip()  # reads this computer's interfaces without failing
     async def busy():  # a taken port: wait for it, don't crash
@@ -427,8 +428,11 @@ async def stop(p):
 
 
 async def exe(*argv, timeout=10):
-    p = await asyncio.create_subprocess_exec(*argv, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
-                                             env=ENV)
+    try:
+        p = await asyncio.create_subprocess_exec(*argv, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+                                                 env=ENV)
+    except OSError:  # not installed on this computer: a failed answer, not a crash
+        return False, f"{argv[0]} isn't installed"
     try:
         out, _ = await asyncio.wait_for(p.communicate(), timeout)
     except asyncio.TimeoutError:
