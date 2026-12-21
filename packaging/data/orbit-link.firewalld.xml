@@ -4,4 +4,5 @@
   <description>Lets the Orbit Link phone app find and connect to this computer on the local network.</description>
   <port protocol="tcp" port="47391"/>
   <port protocol="udp" port="47392"/>
+  <port protocol="tcp" port="47393"/>
 </service>

@@ -186,6 +186,8 @@ def selftest():
         finally:
             asyncio.sleep = real
     assert asyncio.run(busy()) == ("up", 2)
+    assert secret("/h/.ssh/id_ed25519", "/h") and secret("/h/.config/orbit", "/h") and secret("/h/.gnupg", "/h")
+    assert not secret("/h/.sshfoo", "/h") and not secret("/h/Documents/.ssh-notes", "/h") and not secret("/h/.config", "/h")
 
     async def dropped():  # the phone's link drops mid-question: the window gets an answer and stays connected
         class Gone:
@@ -256,6 +258,8 @@ def selftest():
             os.symlink("/etc", os.path.join(d, "Docs", "out"))
             assert save_folder(os.path.join(d, "Docs"), "Trip/../day 1") == os.path.join(d, "Docs", "Trip", "day 1")
             assert save_folder("/etc", "").startswith(d)  # outside home: Downloads/Orbit instead
+            os.makedirs(os.path.join(d, ".config", "autostart"))
+            assert ".config" not in save_folder(os.path.join(d, ".config", "autostart"), "")  # hidden: never
             assert save_folder(os.path.join(d, "Docs"), "out").startswith(d)  # a symlink out of home is refused
             assert list_dir("/etc")["path"] == os.path.realpath(d)
             assert [i["name"] for i in list_dir(os.path.join(d, "Docs"))["items"]][0] in ("deep", "out", "Trip")
@@ -352,8 +356,18 @@ async def sh(cmd, timeout=10):
     try:
         out, _ = await asyncio.wait_for(p.communicate(), timeout)
     except asyncio.TimeoutError:
+        await stop(p)
         return False, "timed out"
     return p.returncode == 0, out.decode(errors="replace").strip()
+
+
+async def stop(p):
+    """A helper that hung: end it, so it doesn't linger (it would every 2 s while the phone watches stats)."""
+    try:
+        p.kill()
+    except ProcessLookupError:
+        pass
+    await p.wait()
 
 
 async def exe(*argv, timeout=10):
@@ -362,6 +376,7 @@ async def exe(*argv, timeout=10):
     try:
         out, _ = await asyncio.wait_for(p.communicate(), timeout)
     except asyncio.TimeoutError:
+        await stop(p)
         return False, "timed out"
     return p.returncode == 0, out.decode(errors="replace").strip()
 
@@ -884,7 +899,8 @@ def save_folder(to, rel):
     base = downloads_dir()
     if to:
         real = os.path.realpath(os.path.expanduser(str(to)))
-        if os.path.isdir(real) and os.path.commonpath([real, home]) == home:
+        hidden = any(x.startswith(".") for x in os.path.relpath(real, home).split(os.sep))  # .config/autostart runs things
+        if os.path.isdir(real) and os.path.commonpath([real, home]) == home and not hidden:
             base = real
     parts = [safe_name(p) for p in str(rel or "").replace("\\", "/").split("/") if p.strip(" .")][:16]
     folder = os.path.join(base, *parts)
@@ -893,6 +909,15 @@ def save_folder(to, rel):
         folder = downloads_dir()
         os.makedirs(folder, exist_ok=True)
     return folder
+
+
+SECRETS = (".ssh", ".gnupg", ".password-store", ".pki", ".config/orbit", ".local/share/keyrings")
+
+
+def secret(path, home):
+    """Keys and passwords the phone never pulls: ssh, gpg, password stores, keyrings and Orbit's own pairing."""
+    rel = os.path.relpath(path, home)
+    return any(rel == d or rel.startswith(d + os.sep) for d in SECRETS)
 
 
 def list_dir(path, hidden=False):
@@ -956,7 +981,7 @@ def clean_notif(m):
 
 
 async def notify(title, body="", icon="io.github.sbferdous.OrbitLink"):
-    await exe("notify-send", "-a", "Orbit Link", "-i", icon, title, body, timeout=5)
+    await exe("notify-send", "-a", "Orbit Link", "-i", icon, "--", title, body, timeout=5)  # "--": a text starting with "-" isn't an option
 
 
 class Awake:
@@ -1428,6 +1453,7 @@ class Hub:
 class Server:
     def __init__(self, fingerprint):
         self.fp = fingerprint
+        self.strangers = 0  # connections that haven't logged in yet
         self.input = None
         self.laptop = Laptop()
         self.hub = Hub()
@@ -1476,6 +1502,11 @@ class Server:
     async def handler(self, ws):
         device = None
         stats_task = None
+        if self.strangers >= 4:  # not logged in yet: few at a time, as each may send a big message
+            return await ws.close(1013, "busy")
+        self.strangers += 1
+        stranger = True
+        bounced = asyncio.get_running_loop().call_later(15, lambda: device is None and asyncio.ensure_future(ws.close(1008, "too slow")))
         try:
             async for raw in ws:
                 if isinstance(raw, bytes):  # a file chunk: 12-byte id, then data
@@ -1506,6 +1537,9 @@ class Server:
                         if not token:
                             return
                         device = {"name": msg.get("name", "Phone")}
+                    if device is not None and stranger:  # logged in: no longer counts as a stranger
+                        self.strangers -= 1
+                        stranger = False
                     continue
                 if await self.hub.event(t, msg):
                     continue
@@ -1521,6 +1555,9 @@ class Server:
         except Exception as e:  # noqa: BLE001 -- one bad client must not take the daemon down
             print(f"client error: {e!r}", file=sys.stderr)
         finally:
+            bounced.cancel()
+            if stranger:
+                self.strangers -= 1
             if stats_task:
                 stats_task.cancel()
             await self.hub.detach(ws)
@@ -1631,7 +1668,7 @@ class Server:
         elif t == "lpull":
             home = os.path.realpath(os.path.expanduser("~"))
             paths = [os.path.realpath(str(p)) for p in (m.get("paths") or [])[:200]]
-            paths = [p for p in paths if os.path.exists(p) and os.path.commonpath([p, home]) == home]
+            paths = [p for p in paths if os.path.exists(p) and os.path.commonpath([p, home]) == home and not secret(p, home)]
             if not paths:
                 return {"t": "ack", "ok": False, "msg": "Nothing to send"}
 

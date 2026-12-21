@@ -15,7 +15,7 @@ import sys
 import tarfile
 import urllib.request
 
-PORTS = (("47391", "tcp"), ("47392", "udp"))  # the phone link, and discovery
+PORTS = (("47391", "tcp"), ("47392", "udp"), ("47393", "tcp"))  # the phone link, discovery, the second screen
 SERVICE = "orbit-link"
 CONF_DIR = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "orbit")
 DATA_DIR = os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"), "orbit-link")

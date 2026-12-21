@@ -216,7 +216,7 @@ object OrbitLink {
         state.value = LinkState.Unpaired
     }
 
-    fun connect() {
+    @Synchronized fun connect() {
         val p = prefs()
         val token = p.getString("token", null) ?: return
         if (ws != null) return
@@ -301,6 +301,7 @@ object OrbitLink {
         reconnect?.cancel()
         ws?.close(1000, null)
         ws = null
+        PhoneSide.dropAllIncoming()  // the closed socket's own callback no longer cleans up (ws is null by then)
         Mirror.stop(app)
         if (state.value != LinkState.Unpaired) state.value = LinkState.Offline
     }

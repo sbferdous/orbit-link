@@ -83,6 +83,28 @@ class Window:
         self.s.close()
 
 
+def strangers():
+    """Connections that never log in: the fifth waiting at once is turned away, and all go after 15 s."""
+    import asyncio
+    import ssl
+    import websockets
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE
+
+    async def go():
+        held = [await websockets.connect(f"wss://127.0.0.1:{PORT}/", ssl=ctx) for _ in range(5)]
+        try:
+            await asyncio.wait_for(held[4].recv(), 5)
+        except websockets.ConnectionClosed as e:
+            turned_away = (e.rcvd.code if e.rcvd else None) == 1013
+        else:
+            turned_away = False
+        await asyncio.sleep(16)
+        gone = all(w.close_code is not None for w in held[:4])
+        return turned_away and gone
+    return asyncio.run(go())
+
+
 def until(test, seconds=20):
     end = time.time() + seconds
     while time.time() < end:
@@ -202,12 +224,13 @@ def main():
             m.close()
             check("screen: closing the window stops the capture", until(
                 lambda: "MirrorService}" not in p.adb("shell", "dumpsys", "activity", "services", p.PKG, text=True).stdout))
+            check("strangers: only a few at once, and dropped when they don't log in", strangers())
             crash = p.adb("logcat", "-d", "-b", "crash", text=True).stdout
             check("the app never crashed", p.PKG not in crash)
         finally:
             svc.terminate()
             rest = svc.communicate()[0]
-            if len(results) < 10 or not all(results):
+            if len(results) < 11 or not all(results):
                 log.seek(0)
                 print("--- service\n" + rest[-3000:] + log.read()[-3000:])
                 print("--- phone's screen\n" + " | ".join(re.findall(r'text="([^"]+)"', p.screen_text())))
