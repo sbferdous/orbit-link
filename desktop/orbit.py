@@ -45,7 +45,7 @@ ORBITD = os.path.join(HERE, "orbitd.py")
 SCREEN = os.path.join(HERE, "screen.py")
 ASSETS = os.path.join(HERE, "..", "assets")
 LOGO = os.path.join(ASSETS, "io.github.sbferdous.OrbitLink.svg")
-DEFAULTS = {"mode": "system", "hotspot": "", "hotspot_ask": True, "bat_hi": False, "bat_lo": False, "quality": 1, "fps": 1, "screen_off": False, "audio": True, "cam_facing": 0, "cam_size": 0, "cam_rot": 0, "cam_mirror": False, "cam_zoom": 0, "adb_tcp": False}
+DEFAULTS = {"mode": "system", "hotspot": "", "hotspot_ask": True, "bat_hi": False, "bat_lo": False, "quality": 1, "fps": 1, "screen_off": False, "audio": True, "cam_facing": 0, "cam_size": 0, "cam_rot": 0, "cam_mirror": False, "cam_zoom": 0, "adb_tcp": False, "mirror_adb": False}
 QUALITY = [("Data saver", 1024), ("Balanced", 1600), ("Full resolution", 0)]
 FPS = [30, 60, 120]
 CAM_SIZE = [("720p", 1280), ("1080p", 1920)]
@@ -850,6 +850,7 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
     def render_phones(self, phones, cur):
         """The phone picker: shown only when more than one phone is connected."""
         self.phone_pick.set_visible(len(phones) > 1)
+        self.connected = {p["id"]: p for p in phones}  # the Orbit menu shows these as online
         self.phone_list.remove_all()
         for p in phones:
             bat = p.get("battery", -1)
@@ -1381,9 +1382,16 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
         except (OSError, ValueError):
             paired = {}
         others = []
-        for d in sorted(paired.values(), key=lambda d: -d.get("last_seen", 0)):
+        live = getattr(self, "connected", {})
+        for key, d in sorted(paired.items(), key=lambda kv: -kv[1].get("last_seen", 0)):
+            pid = key[:12]  # the service's id for a phone: the start of its key in devices.json
+            if pid == getattr(self, "cur_phone", None) or (pid not in live and tidy_name(d.get("name", "Phone")) == me):
+                continue
             name = tidy_name(d.get("name", "Phone"))
-            if name == me:
+            if pid in live:
+                bat = live[pid].get("battery", -1)
+                status = f"online · {bat}% · click to show" if bat >= 0 else "online · click to show"
+                others.append({"name": name, "kind": "phone", "online": True, "status": status, "id": pid})
                 continue
             seen = time.strftime("%d %b", time.localtime(d.get("last_seen", 0)))
             others.append({"name": name, "kind": "phone", "online": False, "status": f"away · last seen {seen}"})
@@ -1406,8 +1414,9 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
         self.ph_body.get_parent().set_opacity(1)
         if not d:
             return
-        # shortcut: switching which device this window shows needs multi-device support (roadmap); say what it is
-        if d.get("online"):
+        if d.get("id"):  # another connected phone: show it here
+            self.link.request({"t": "use_phone", "phone": d["id"]})
+        elif d.get("online"):
             self.toast(f"{d['name']} is the phone shown here")
         else:
             self.toast(f"{d['name']} isn't connected. Open Orbit Link on it to connect")
@@ -2770,7 +2779,9 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
         mode.connect("notify::selected", lambda r, _p: self.set_mode(MODES[r.get_selected()]))
         modes.add(mode)
         page.add(modes)
-        g = Adw.PreferencesGroup(title="Mirroring", description="Phone screen and apps open through scrcpy over Wi-Fi")
+        g = Adw.PreferencesGroup(title="Mirroring", description="The phone's screen opens over Orbit Link's own link: "
+                                 "the phone asks “Start now?” each time. Apps in their own windows and the webcam use "
+                                 "wireless debugging (scrcpy)")
         q = Adw.ComboRow(title="Quality", model=Gtk.StringList.new([n for n, _ in QUALITY]),
                          subtitle="Lower uses less CPU and Wi-Fi")
         f = Adw.ComboRow(title="Frame rate", model=Gtk.StringList.new([f"{x} fps" for x in FPS]))
@@ -2778,8 +2789,10 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
             row.set_selected(self.settings[key])
             row.connect("notify::selected", lambda r, _p, k=key: self.save(k, r.get_selected()))
             g.add(row)
-        for key, title, sub in (("screen_off", "Turn phone screen off", "Saves the phone's battery while mirroring"),
-                                ("audio", "Play phone sound on the laptop", None)):
+        for key, title, sub in (("mirror_adb", "Mirror through wireless debugging",
+                                 "Advanced: the older way, with scrcpy. Needs pairing once (below), and adds the two settings under it"),
+                                ("screen_off", "Turn phone screen off", "Wireless debugging only. Saves the phone's battery"),
+                                ("audio", "Play phone sound on the laptop", "Wireless debugging only")):
             row = Adw.SwitchRow(title=title, subtitle=sub or "", active=self.settings[key])
             row.connect("notify::active", lambda r, _p, k=key: self.save(k, r.get_active()))
             g.add(row)
@@ -3199,6 +3212,18 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
     def mirror(self):
         if self.mirror_proc:
             return self.toast("The mirror window is already open")
+        if not self.settings["mirror_adb"]:  # Orbit Link's own link: nothing to set up
+            if not self.ph["online"]:
+                return self.toast("Open Orbit Link on the phone first")
+
+            def closed(ok, out):
+                self.mirror_proc = None
+                if not ok and out.strip():
+                    self.toast(f"Mirror: {last_error(out)}")
+            size = QUALITY[self.settings["quality"]][1] or 3840
+            self.mirror_proc = run([sys.executable, "-I", os.path.join(HERE, "mirror.py"), "--max", str(size),
+                                    "--fps", str(FPS[self.settings["fps"]])], closed)
+            return self.toast("Tap “Start now” on the phone")
 
         def go(serial):
             if not serial:

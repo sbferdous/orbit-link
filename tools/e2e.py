@@ -17,8 +17,8 @@ import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 APK = os.path.join(ROOT, "android/app/build/outputs/apk/debug/app-debug.apk")
-PORT = 57391
-CODE = "DEMQ42"
+PORT = int(os.environ.get("E2E_PORT", 57391))  # a second computer uses another
+CODE = os.environ.get("E2E_CODE", "DEMQ42")
 
 
 def service():
@@ -196,7 +196,6 @@ def main():
     p.sh(p.ADB, "-s", "emulator-5554", "wait-for-device")
     p.adb("uninstall", p.PKG, check=False)
     p.adb("install", "-g", APK)
-    p.adb("shell", "settings", "put", "global", "hide_error_dialogs", "1")  # a slow emulator's "isn't responding" boxes
     ctl = f"{p.PKG}/local.orbit.ControlService"
     results = []
 
@@ -241,6 +240,41 @@ def main():
             return b and p.adb("shell", "input", "tap", *map(str, b))
         return until(tap, 30)
 
+    def second_computer(d):
+        """Another computer's service: pairing with it keeps the first, one tap away in Settings."""
+        def phones(where):
+            v = Window(where)
+            v.close()
+            return len(v.first.get("phones", []))
+        d2 = d + "/two"
+        os.makedirs(d2 + "/run", 0o700)
+        env2 = {**os.environ, "HOME": d2, "XDG_RUNTIME_DIR": d2 + "/run", "XDG_CONFIG_HOME": d2 + "/cfg",
+                "E2E_PORT": str(PORT + 10), "E2E_CODE": "SECND2"}
+        two = subprocess.Popen([sys.executable, __file__, "_service"], env=env2, stdout=subprocess.PIPE,
+                               stderr=subprocess.DEVNULL, text=True)
+        try:
+            link = two.stdout.readline().strip()
+            sock2 = d2 + "/run/orbit/orbitd.sock"
+            p.adb("shell", f"am start -W --activity-single-top -n {p.PKG}/local.orbit.MainActivity --es pair '{link}'")
+            moved = until(lambda: os.path.exists(sock2) and phones(sock2) == 1, 60) and until(lambda: phones(sock) == 1, 20)
+            if not moved:
+                print("    the phone didn't move to the second computer")
+                return False
+            ui = p.screen_text()
+            p.adb("shell", "input", "tap", *map(str, p.bounds(ui, 'content-desc="Settings"') or (0, 0)))
+            row = until(lambda: p.bounds(p.screen_text(), 'text="Tap to switch to it"'), 10)
+            if not row:
+                print("    Settings doesn't list the first computer")
+                return False
+            p.adb("shell", "input", "tap", *map(str, row))
+            back = until(lambda: phones(sock) == 2, 60) and until(lambda: phones(sock2) == 0, 20)
+            if not back:
+                print("    after the tap:", phones(sock), phones(sock2), " | ".join(re.findall(r'text="([^"]+)"', p.screen_text()))[:300])
+            return back
+        finally:
+            two.terminate()
+            two.communicate()
+
     with tempfile.TemporaryDirectory(prefix="orbit-e2e-") as d:
         env = {**os.environ, "HOME": d, "XDG_RUNTIME_DIR": d + "/run", "XDG_CONFIG_HOME": d + "/cfg"}
         os.makedirs(d + "/run", 0o700)
@@ -275,9 +309,12 @@ def main():
             w.close()
 
             control(True)
+            until(online, 60)  # switching on touch control makes the phone reconnect once
             m = Window(sock)
             m.mirror(max=720)
-            allow()
+            if not allow():
+                print("    mirror said:", m.states[-3:])
+                print("    no question on screen:", " | ".join(re.findall(r'text="([^"]+)"', p.screen_text()))[:300])
             check("screen: starts after Android's question", m.state("on"))
             check("screen: pictures arrive, complete one first", until(lambda: m.pictures) and m.pictures[0][2:7] == b"\0\0\0\1\x67")
             settings_page()
@@ -347,12 +384,13 @@ def main():
             check("phone to phone: tapping Ring in the app rings the other", until(
                 lambda: any(a["t"] == "ring" and a.get("from") == real["id"] for a in pp.asked), 15))
             check("strangers: only a few at once, and dropped when they don't log in", strangers())
+            check("computers: the phone pairs with a second one and can switch back", second_computer(d))
             crash = p.adb("logcat", "-d", "-b", "crash", text=True).stdout
             check("the app never crashed", p.PKG not in crash)
         finally:
             svc.terminate()
             rest = svc.communicate()[0]
-            if len(results) < 20 or not all(results):
+            if len(results) < 21 or not all(results):
                 log.seek(0)
                 print("--- service\n" + rest[-3000:] + log.read()[-3000:])
                 print("--- phone's screen\n" + " | ".join(re.findall(r'text="([^"]+)"', p.screen_text())))

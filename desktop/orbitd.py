@@ -172,6 +172,8 @@ def image_kind(data):
 
 
 def selftest():
+    assert far_ip(["127.0.0.1", "192.168.1.5", "100.101.2.3"]) == "100.101.2.3" and far_ip(["100.12.0.1", "10.0.0.2"]) is None
+    far_ip()  # reads this computer's interfaces without failing
     async def busy():  # a taken port: wait for it, don't crash
         tries = []
 
@@ -244,6 +246,10 @@ def selftest():
         assert (await hub.use("bbb"))["ok"] and hub.name == "Galaxy"
         await hub.detach(b)
         assert hub.cur == "aaa" and list(hub.phones) == ["aaa"] and a.got[-1]["phones"] == []
+        a2 = Ws()  # the same phone reconnects: the new link counts at once, the old one's late goodbye changes nothing
+        await hub.attach(a2, "Pixel", True, "aaa")
+        await hub.detach(a)
+        assert hub.cur == "aaa" and hub.ws is a2
     if websockets:
         asyncio.run(two_phones())
     n = clean_note({"text": "  buy milk ", "id": "bad"}, 100)
@@ -357,6 +363,22 @@ def ensure_cert():
     with open(cert_p, "rb") as f:
         der = x509.load_pem_x509_certificate(f.read()).public_bytes(serialization.Encoding.DER)
     return cert_p, key_p, hashlib.sha256(der).hexdigest()
+
+
+def far_ip(addrs=None):
+    """This computer's Tailscale address (100.64.0.0/10), if it has one: a paired phone tries it when the home
+    network can't reach here. Safe on any network, as the phone checks this computer's certificate."""
+    if addrs is None:
+        import fcntl
+        import struct
+        addrs = []
+        for _i, name in socket.if_nameindex():
+            try:
+                with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:  # SIOCGIFADDR: the interface's IPv4
+                    addrs.append(socket.inet_ntoa(fcntl.ioctl(s.fileno(), 0x8915, struct.pack("256s", name[:15].encode()))[20:24]))
+            except OSError:
+                continue
+    return next((a for a in addrs if a.startswith("100.") and 64 <= int(a.split(".")[1]) <= 127), None)
 
 
 def lan_ip():
@@ -1244,8 +1266,8 @@ class Hub:
     async def attach(self, ws, name, binary=False, pid="phone"):
         old = self.phones.get(pid)
         if old and old.ws is not ws:  # the same phone again (a new connection): the old one is dead
-            await self.detach(old.ws)
-            await old.ws.close()
+            self.drop(old)
+            asyncio.create_task(old.ws.close())  # not awaited: a half-dead link takes seconds to close
         self.phones[pid] = Phone(ws, pid, name, binary)
         if self.cur not in self.phones:
             self.cur = pid
@@ -1256,6 +1278,14 @@ class Hub:
         p = self.by_ws(ws)
         if not p:
             return
+        self.drop(p)
+        if p.pid == self.cur:
+            self.cur = next(iter(self.phones), None)
+        await self.broadcast(self.snapshot())
+        await self.peers()
+
+    def drop(self, p):
+        """Forget what a connection had going; whoever calls updates the windows and phones."""
         del self.phones[p.pid]
         for fid in [f for f, x in self.incoming.items() if x.get("by") is p]:
             f = self.incoming.pop(fid)
@@ -1267,11 +1297,8 @@ class Hub:
             for fut in self.waiters.values():
                 fut.cancel()
             self.waiters.clear()
-            self.cur = next(iter(self.phones), None)
             self.mirror_event({"state": "off", "why": "The phone disconnected"})
             asyncio.create_task(self.stop_view_later())
-        await self.broadcast(self.snapshot())
-        await self.peers()
 
     async def stop_view_later(self):
         """The phone dropped off while showing this laptop's screen: stop sharing it unless it's back in a minute."""
@@ -1686,7 +1713,7 @@ class Server:
                     if t == "hello":
                         device = self.authorize(msg.get("token"))
                         await ws.send(json.dumps({"t": "hello", "ok": bool(device), "host": socket.gethostname(),
-                                                  "bin": True}))
+                                                  "bin": True, **({"far": far_ip()} if device and far_ip() else {})}))
                         if not device:
                             return
                         await self.hub.attach(ws, device.get("name", "Phone"), bool(msg.get("bin")), device["pid"])

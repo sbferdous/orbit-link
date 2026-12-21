@@ -79,6 +79,8 @@ object OrbitLink {
     val stats = MutableStateFlow<JSONObject?>(null)
     /** The other phones linked to the same laptop: reachable through it (Peers). */
     val peers = MutableStateFlow<List<Peer>>(emptyList())
+    /** Other computers this phone paired with (the current one is in host/port/fp/token/name): switch to any. */
+    val computers = MutableStateFlow<List<JSONObject>>(emptyList())
     val apps = MutableStateFlow<List<JSONObject>>(emptyList())
     val commands = MutableStateFlow<List<JSONObject>>(emptyList())
     /** Notes shared with the laptop (the laptop keeps them). */
@@ -96,6 +98,7 @@ object OrbitLink {
         app = context.applicationContext
         val p = prefs()
         laptopName.value = p.getString("name", "") ?: ""
+        computers.value = p.getString("computers", null)?.let { runCatching { JSONArray(it).objects() }.getOrNull() } ?: emptyList()
         state.value = if (p.contains("token")) LinkState.Offline else LinkState.Unpaired
         pointerSpeed.value = p.getFloat("pointer_speed", 1f)
         scope.launch { lapWall.value = runCatching { android.graphics.BitmapFactory.decodeFile(wallFile().path) }.getOrNull() }
@@ -181,9 +184,12 @@ object OrbitLink {
                 val m = JSONObject(text)
                 webSocket.close(1000, null)
                 if (m.optBoolean("ok") && m.optString("token").isNotEmpty()) {
+                    disconnect()
+                    remember(except = info.fp)  // the computer paired before stays, one tap away
                     prefs().edit {
                         putString("host", info.host); putInt("port", info.port); putString("fp", info.fp)
                         putString("token", m.getString("token")); putString("name", m.optString("host", info.name))
+                        remove("far")  // the new computer says its own at hello
                     }
                     laptopName.value = m.optString("host", info.name)
                     done(true, "Paired with ${laptopName.value}")
@@ -216,10 +222,46 @@ object OrbitLink {
 
     fun forget() {
         disconnect()
-        prefs().edit { listOf("host", "port", "fp", "token", "name", "wall_hash").forEach(::remove) } // keep theme and pointer speed
+        prefs().edit { listOf("host", "port", "fp", "token", "name", "far", "wall_hash").forEach(::remove) } // keep theme and pointer speed
         laptopName.value = ""
         stats.value = null
         state.value = LinkState.Unpaired
+        computers.value.firstOrNull()?.let { switchTo(it.optString("fp")) }  // another paired computer takes over
+    }
+
+    /** The current computer joins the list of others (unless it's `except`, being paired again). */
+    private fun remember(except: String = "") {
+        val p = prefs()
+        val fp = p.getString("fp", null)
+        val list = computers.value.filter { it.optString("fp") != fp && it.optString("fp") != except }.toMutableList()
+        if (fp != null && fp != except && p.getString("token", null) != null) list.add(0, JSONObject().apply {
+            put("host", p.getString("host", "")); put("port", p.getInt("port", 47391)); put("fp", fp)
+            put("token", p.getString("token", "")); put("name", p.getString("name", "")); put("far", p.getString("far", ""))
+        })
+        saveComputers(list)
+    }
+
+    private fun saveComputers(list: List<JSONObject>) {
+        computers.value = list
+        prefs().edit { putString("computers", JSONArray(list).toString()) }
+    }
+
+    /** Show another paired computer: this one is remembered, that one connects. */
+    fun switchTo(fp: String) {
+        val c = computers.value.firstOrNull { it.optString("fp") == fp } ?: return
+        disconnect()
+        remember()
+        saveComputers(computers.value.filter { it.optString("fp") != fp })
+        prefs().edit {
+            putString("host", c.optString("host")); putInt("port", c.optInt("port", 47391)); putString("fp", fp)
+            putString("token", c.optString("token")); putString("name", c.optString("name")); remove("wall_hash")
+            c.optString("far").takeIf { it.isNotEmpty() }?.let { putString("far", it) } ?: remove("far")
+        }
+        laptopName.value = c.optString("name")
+        stats.value = null
+        lapWall.value = null
+        state.value = LinkState.Offline
+        connect()
     }
 
     @Synchronized fun connect() {
@@ -250,6 +292,7 @@ object OrbitLink {
         when (m.optString("t")) {
             "hello" -> if (m.optBoolean("ok")) {
                 laptopBin = m.optBoolean("bin")
+                prefs().edit { m.optString("far").takeIf { it.isNotEmpty() }?.let { putString("far", it) } ?: remove("far") }
                 state.value = LinkState.Online
                 sleeping.value = false
                 wallAsked = "" // a fetch cut off by the last disconnect may be retried
@@ -260,8 +303,8 @@ object OrbitLink {
                 request(JSONObject().put("t", "notes")) { r -> notes.value = r.optJSONArray("notes").objects() }
                 request(JSONObject().put("t", "apps")) { r -> apps.value = r.optJSONArray("apps").objects() }
                 scope.launch { sendWallpaperIfChanged() }
-            } else {
-                toast.value = "This laptop no longer knows the phone. Pair again."
+            } else if (socket === ws) {  // a late answer on an old connection must not undo a newer pairing
+                toast.value = "${laptopName.value.ifEmpty { "This computer" }} no longer knows the phone. Pair again."
                 forget()
             }
             "stats" -> { stats.value = m; checkLapWall(m.optString("wall")) }
@@ -301,7 +344,8 @@ object OrbitLink {
         if (!foreground && !keepAlive) return
         reconnect?.cancel()
         reconnect = scope.launch {
-            if (failed) rediscover()
+            // shortcut: once on the Tailscale address it stays there while that works, even back home (a bit slower)
+            if (failed && !rediscover()) prefs().getString("far", null)?.let { far -> prefs().edit { putString("host", far) } }
             delay(2500)
             if ((foreground || keepAlive) && ws == null) connect()
         }
@@ -318,12 +362,12 @@ object OrbitLink {
     }
 
     /** The laptop's IP may have changed: ask the LAN, and accept only a reply carrying our pinned fingerprint. */
-    private fun rediscover() {
-        val fp = prefs().getString("fp", null) ?: return
+    private fun rediscover(): Boolean {
+        val fp = prefs().getString("fp", null) ?: return false
         // unbound first (covers the phone's own hotspot), then from each Wi-Fi network itself: on a Wi-Fi
         // without internet Android sends unbound traffic over mobile data instead
         val nets = listOf<android.net.Network?>(null) + wifiNetworks()
-        for (net in nets) if (runCatching { ask(fp, net) }.getOrDefault(false)) return
+        return nets.any { net -> runCatching { ask(fp, net) }.getOrDefault(false) }
     }
 
     private fun ask(fp: String, net: android.net.Network?): Boolean = DatagramSocket().use { s ->

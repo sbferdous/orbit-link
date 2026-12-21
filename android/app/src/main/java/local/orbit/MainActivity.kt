@@ -100,6 +100,20 @@ import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 
 class MainActivity : ComponentActivity() {
+    /** Debug builds only: `--es pair <orbit:// link>` pairs without a camera (tools/e2e.py), also while open. */
+    private fun testPair(i: Intent?) {
+        if (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE == 0) return
+        i?.getStringExtra("pair")?.let(PairInfo::parse)?.let { info ->
+            getSharedPreferences("orbit", MODE_PRIVATE).edit().putBoolean("toured", true).apply()
+            OrbitLink.pair(info) { _, msg -> OrbitLink.toast.value = msg }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        testPair(intent)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Orbit.load(this)
@@ -114,13 +128,7 @@ class MainActivity : ComponentActivity() {
             OrbitLink.demo()
             getSharedPreferences("orbit", MODE_PRIVATE).edit().putBoolean("toured", true).apply()  // no intro sheet
         }
-        // debug builds only: `--es pair <orbit:// link>` pairs without a camera (tools/e2e.py)
-        if (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0) {
-            intent.getStringExtra("pair")?.let(PairInfo::parse)?.let { info ->
-                getSharedPreferences("orbit", MODE_PRIVATE).edit().putBoolean("toured", true).apply()
-                OrbitLink.pair(info) { _, msg -> OrbitLink.toast.value = msg }
-            }
-        }
+        testPair(intent)
         setContent {
             val dark = Orbit.look.dark
             LaunchedEffect(dark) {
@@ -354,6 +362,7 @@ private fun SettingsSheet(openTour: () -> Unit, onDismiss: () -> Unit) {
                 leadingContent = { BadgeIcon(Icons.Rounded.Explore) }, colors = colors,
                 modifier = Modifier.clip(RoundedCornerShape(16.dp)).clickableRow(openTour),
             )
+            Computers(colors)
             Section("Look")
             ThemePicker()
             Section("Touchpad")
@@ -381,6 +390,34 @@ private fun SettingsSheet(openTour: () -> Unit, onDismiss: () -> Unit) {
 }
 
 fun Modifier.clickableRow(onClick: () -> Unit) = this.clickable(onClick = onClick)
+
+/** The other computers this phone knows: switch with a tap, or add one by scanning its code. */
+@Composable
+private fun Computers(colors: androidx.compose.material3.ListItemColors) {
+    val others by OrbitLink.computers.collectAsState()
+    var busy by remember { mutableStateOf(false) }
+    val scanner = androidx.activity.compose.rememberLauncherForActivityResult(ScanContract()) { r ->
+        val info = r.contents?.let(PairInfo::parse) ?: return@rememberLauncherForActivityResult
+        busy = true
+        OrbitLink.pair(info) { _, msg -> busy = false; OrbitLink.toast.value = msg }
+    }
+    Section("Computers")
+    for (c in others) ListItem(
+        headlineContent = { Text(c.optString("name").ifEmpty { "Computer" }) },
+        supportingContent = { Text("Tap to switch to it") },
+        leadingContent = { BadgeIcon(Icons.Rounded.Laptop) }, colors = colors,
+        modifier = Modifier.clip(RoundedCornerShape(16.dp)).clickableRow { OrbitLink.switchTo(c.optString("fp")) },
+    )
+    ListItem(
+        headlineContent = { Text(if (busy) "Pairing…" else "Add another computer") },
+        supportingContent = { Text("Scan its code. This one stays paired; switch between them here or in the orbit menu") },
+        leadingContent = { BadgeIcon(Icons.Rounded.QrCodeScanner) }, colors = colors,
+        modifier = Modifier.clip(RoundedCornerShape(16.dp)).clickableRow {
+            scanner.launch(ScanOptions().setDesiredBarcodeFormats(ScanOptions.QR_CODE).setBeepEnabled(false)
+                .setOrientationLocked(false).setPrompt("Point at the code in Orbit Link on the other computer"))
+        },
+    )
+}
 
 @Composable
 private fun Section(title: String) = Text(
