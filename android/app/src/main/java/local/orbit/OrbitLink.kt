@@ -289,6 +289,14 @@ object OrbitLink {
     }
 
     private fun handle(socket: WebSocket, m: JSONObject) {
+        if (m.has("from")) {  // another phone's, passed on by the laptop: only what Peers allows, never the laptop's own kinds
+            when {
+                m.has("rid") -> { val rid = m.getInt("rid"); scope.launch { send((Peers.refusal(m) ?: PhoneSide.answer(m)).put("re", rid)) } }
+                m.has("id") -> synchronized(pending) { pending.remove(m.optInt("id")) }?.invoke(m)  // its answer to us
+                m.optString("t") in setOf("file_begin", "file_chunk", "file_end") -> PhoneSide.fileEvent(m)
+            }
+            return
+        }
         when (m.optString("t")) {
             "hello" -> if (m.optBoolean("ok")) {
                 laptopBin = m.optBoolean("bin")

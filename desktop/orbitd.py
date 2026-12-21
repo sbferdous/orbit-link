@@ -239,6 +239,16 @@ def selftest():
         await hub.event("ack", {"re": asked["rid"], "ok": True}, b)
         assert a.got[-1] == {"ok": True, "id": 7, "from": "bbb"} and not hub.relays
         assert (await hub.relay(A, {"t": "ring", "peer": "nobody", "id": 8}))["ok"] is False
+        for bad in ({"t": "touch", "peer": "bbb", "id": 9}, {"t": "hello", "ok": False, "peer": "bbb"},
+                    {"t": "type", "s": "x", "peer": "bbb"}):  # the laptop's own kinds never pass between phones
+            n = len(b.got)
+            assert (await hub.relay(A, bad))["ok"] is False and len(b.got) == n
+        await hub.relay(A, {"t": "ring", "peer": "bbb", "id": 10})
+        r = b.got[-1]["rid"]
+        await hub.event("ack", {"re": r, "ok": False}, a)  # A answering its own question to B: ignored
+        assert r in hub.relays
+        await hub.event("ack", {"re": r, "ok": True}, b)
+        assert a.got[-1]["id"] == 10 and a.got[-1]["ok"] is True
         await hub.relay(A, {"t": "file_begin", "fid": "f1", "name": "x.jpg", "size": 3, "peer": "bbb"})
         assert await hub.pipe(A, "f1", b"abc") and b.got[-1] == {"t": "file_chunk", "fid": "f1", "data": "YWJj"}
         assert not await hub.pipe(B, "f1", b"abc")  # only the sender's own chunks are piped
@@ -917,6 +927,10 @@ TO_PHONE = {"sms_threads", "sms_thread", "sms_send", "ring", "ring_stop", "notif
 ART = os.path.join(RUN_DIR, "art.jpg")
 
 
+FILE_KINDS = ("file_begin", "file_chunk", "file_end")
+# what one phone may ask another (the phone asked still decides: Peers.kt); everything else stays between phone and laptop
+RELAYED = {"ring", "ring_stop", "phone_stats", "clip_set", "share_text", "sms_threads", "sms_thread", "sms_send", "calls",
+           "gallery", "albums", "photo", "files", "pull", "contact_photos"}
 MIRROR_HEAD = b"mirrorscreen"  # where a file chunk has its id
 
 
@@ -1187,16 +1201,26 @@ class Hub:
         dst = self.phones.get(str(m.get("peer", "")))
         if not dst or dst is src:
             return {"ok": False, "msg": "That phone isn't connected"}
+        t, fid = m.get("t"), clip(m.get("fid"), 40)
+        if t in FILE_KINDS:  # a file: only its sender may continue it, and a fid in use can't be taken over
+            if t == "file_begin" and (fid in self.pipes or fid in self.incoming):
+                return {"ok": False, "msg": "That transfer is already going"}
+            if t != "file_begin" and self.pipes.get(fid, (None,))[0] is not src:
+                return None
+        elif t not in RELAYED or "id" not in m:  # questions only, and only the kinds a phone answers another phone
+            return {"ok": False, "msg": "Another phone can't do that"}
+        if sum(1 for v in self.relays.values() if v[0] is src) >= 32:
+            return {"ok": False, "msg": "Too many questions waiting"}
         out = {k: v for k, v in m.items() if k not in ("peer", "id", "rid", "re", "from", "from_name")}
         out.update({"from": src.pid, "from_name": src.name})
-        if "id" in m:
+        if "id" in m and t not in FILE_KINDS:
             self.rid += 1
-            self.relays[self.rid] = (src, m["id"])
+            self.relays[self.rid] = (src, m["id"], dst)
             out["rid"] = self.rid
-        if m.get("t") == "file_begin":
-            self.pipes[clip(m.get("fid"), 40)] = (src, dst)
-        elif m.get("t") == "file_end":
-            self.pipes.pop(clip(m.get("fid"), 40), None)
+        if t == "file_begin":
+            self.pipes[fid] = (src, dst)
+        elif t == "file_end":
+            self.pipes.pop(fid, None)
         try:
             await dst.ws.send(json.dumps(out))
         except websockets.ConnectionClosed:
@@ -1297,14 +1321,26 @@ class Hub:
             f = self.incoming.pop(fid)
             f["fh"].close()
             os.remove(f["path"] + ".part")
-        self.relays = {r: v for r, v in self.relays.items() if v[0] is not p}
+        for r, (src, their_id, dst) in list(self.relays.items()):
+            if src is p:
+                del self.relays[r]
+            elif dst is p:  # it was asked something: the asker hears it went away
+                del self.relays[r]
+                asyncio.create_task(self.tell(src, {"id": their_id, "ok": False, "from": p.pid, "msg": "That phone disconnected"}))
         self.pipes = {f: v for f, v in self.pipes.items() if p not in v}
         if p.pid == self.cur:
-            for fut in self.waiters.values():
+            for fut, _by in self.waiters.values():
                 fut.cancel()
             self.waiters.clear()
             self.mirror_event({"state": "off", "why": "The phone disconnected"})
             asyncio.create_task(self.stop_view_later())
+
+    @staticmethod
+    async def tell(p, m):
+        try:
+            await p.ws.send(json.dumps(m))
+        except websockets.ConnectionClosed:
+            pass
 
     async def stop_view_later(self):
         """The phone dropped off while showing this laptop's screen: stop sharing it unless it's back in a minute."""
@@ -1318,7 +1354,7 @@ class Hub:
         self.rid += 1
         rid = self.rid
         fut = asyncio.get_running_loop().create_future()
-        self.waiters[rid] = fut
+        self.waiters[rid] = (fut, self.cur)
         try:
             await self.ws.send(json.dumps({**msg, "rid": rid}))
             return await asyncio.wait_for(fut, timeout)
@@ -1334,8 +1370,9 @@ class Hub:
             return True
         shown = p is self.phone  # the phone the windows show: they hear about it
         if "re" in m:
-            if m.get("re") in self.relays:  # another phone's question, answered: back to it
-                src, their_id = self.relays.pop(m["re"])
+            asked = self.relays.get(m.get("re"))
+            if asked and asked[2] is p:  # another phone's question, answered by the phone asked: back to it
+                src, their_id, _ = self.relays.pop(m["re"])
                 reply = {k: v for k, v in m.items() if k != "re"}
                 reply.update({"id": their_id, "from": p.pid})
                 try:
@@ -1343,8 +1380,8 @@ class Hub:
                 except websockets.ConnectionClosed:
                     pass
                 return True
-            fut = self.waiters.get(m.get("re"))
-            if fut and not fut.done():
+            fut, by = self.waiters.get(m.get("re"), (None, None))
+            if fut and by == p.pid and not fut.done():  # only the phone that was asked can answer
                 fut.set_result(m)
             return True
         if t == "mirror":
@@ -1434,7 +1471,7 @@ class Hub:
             await self.broadcast({"t": "sms_new", "thread": m.get("thread")})
         elif t == "file_begin":
             size = int(m.get("size") or 0)
-            if not 0 <= size <= MAX_FILE or len(self.incoming) > 4:
+            if not 0 <= size <= MAX_FILE or len(self.incoming) > 4 or clip(m.get("fid"), 40) in self.incoming:
                 return True
             try:
                 folder = save_folder(m.get("to"), m.get("dir"))
@@ -1449,10 +1486,11 @@ class Hub:
                 data = base64.b64decode(m.get("data", ""), validate=True)
             except ValueError:
                 data = b""
-            self.chunk(clip(m.get("fid"), 40), data)
+            self.chunk(clip(m.get("fid"), 40), data, p)
         elif t == "file_end":
-            f = self.incoming.pop(clip(m.get("fid"), 40), None)
-            if f:
+            f = self.incoming.get(clip(m.get("fid"), 40))
+            if f and f["by"] is p:  # only its sender ends it
+                del self.incoming[clip(m.get("fid"), 40)]
                 f["fh"].close()
                 os.replace(f["path"] + ".part", f["path"])
                 name = os.path.basename(f["path"])
@@ -1505,9 +1543,9 @@ class Hub:
             if self.ws:
                 await self.ws.send(json.dumps({"t": "mirror", "on": False, "rid": 0}))  # nobody waits for the answer
 
-    def chunk(self, fid, data):
+    def chunk(self, fid, data, by=None):
         f = self.incoming.get(fid)
-        if not f:
+        if not f or (by is not None and f["by"] is not by):  # only the phone sending a file adds to it
             return
         f["got"] += len(data)
         if f["got"] > f["size"]:
@@ -1708,7 +1746,7 @@ class Server:
                         if ws is self.hub.ws:
                             self.hub.mirror_video(raw[12:])
                     elif not await self.hub.pipe(self.hub.by_ws(ws), fid, raw[12:]):  # not on its way to another phone
-                        self.hub.chunk(fid, raw[12:])
+                        self.hub.chunk(fid, raw[12:], self.hub.by_ws(ws))
                     continue
                 try:
                     msg = json.loads(raw)

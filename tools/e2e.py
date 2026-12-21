@@ -373,6 +373,8 @@ def main():
             r = pp.ask(t="sms_threads", peer=real["id"])
             check("phone to phone: its texts stay private until it shares them", r and r.get("ok") is False
                   and "private" in r.get("msg", ""))
+            r = pp.ask(t="touch", peer=real["id"], a="down", x=.5, y=.5)
+            check("phone to phone: it can't tap on the other's screen", r and r.get("ok") is False)
             pp.ask(t="share_text", peer=real["id"], text="https://example.org/orbit")
             check("phone to phone: a link arrives as a notification", until(lambda: "Link from Pretend phone" in p.adb(
                 "shell", "dumpsys", "notification", "--noredact", text=True).stdout, 15))
@@ -394,7 +396,7 @@ def main():
         finally:
             svc.terminate()
             rest = svc.communicate()[0]
-            if len(results) < 21 or not all(results):
+            if len(results) < 22 or not all(results):
                 log.seek(0)
                 print("--- service\n" + rest[-3000:] + log.read()[-3000:])
                 print("--- phone's screen\n" + " | ".join(re.findall(r'text="([^"]+)"', p.screen_text())))
