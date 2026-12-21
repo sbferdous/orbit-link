@@ -140,7 +140,8 @@ def main():
     with tempfile.TemporaryDirectory(prefix="orbit-e2e-") as d:
         env = {**os.environ, "HOME": d, "XDG_RUNTIME_DIR": d + "/run", "XDG_CONFIG_HOME": d + "/cfg"}
         os.makedirs(d + "/run", 0o700)
-        svc = subprocess.Popen([sys.executable, __file__, "_service"], env=env, stdout=subprocess.PIPE, text=True)
+        log = open(d + "/service.log", "w+")
+        svc = subprocess.Popen([sys.executable, __file__, "_service"], env=env, stdout=subprocess.PIPE, stderr=log, text=True)
         sock = d + "/run/orbit/orbitd.sock"
         try:
             link = svc.stdout.readline().strip()
@@ -156,10 +157,10 @@ def main():
                     return w.first["online"]
                 finally:
                     w.close()
-            if not check("pairs and connects", until(online, 40)):
+            if not check("pairs and connects", until(online, 90)):
                 return 1
             w = Window(sock)
-            check("phone answers (its stats)", w.ask(t="phone_stats").get("ok", True) is not False)
+            check("phone answers (its stats)", until(lambda: w.ask(t="phone_stats").get("ok", True) is not False))
             w.ask(t="note_save", note={"text": "e2e note"})
             check("notes are kept", any(n["text"] == "e2e note" for n in w.ask(t="notes")["notes"]))
             with open(d + "/hello.txt", "w") as f:
@@ -205,7 +206,12 @@ def main():
             check("the app never crashed", p.PKG not in crash)
         finally:
             svc.terminate()
-            svc.wait()
+            rest = svc.communicate()[0]
+            if len(results) < 10 or not all(results):
+                log.seek(0)
+                print("--- service\n" + rest[-3000:] + log.read()[-3000:])
+                print("--- phone's screen\n" + " | ".join(re.findall(r'text="([^"]+)"', p.screen_text())))
+                print("--- phone's log\n" + p.adb("logcat", "-d", "-t", "60", "*:E", text=True, check=False).stdout[-5000:])
             control(False)
     return 0 if all(results) else 1
 

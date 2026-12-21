@@ -186,6 +186,30 @@ def selftest():
         finally:
             asyncio.sleep = real
     assert asyncio.run(busy()) == ("up", 2)
+
+    async def dropped():  # the phone's link drops mid-question: the window gets an answer and stays connected
+        class Gone:
+            async def send(self, _m):
+                raise websockets.ConnectionClosed(None, None)
+
+        class Out:
+            lines = []
+            write = lines.append
+
+            async def drain(self):
+                pass
+
+            def close(self):
+                pass
+        hub, reader = Hub(), asyncio.StreamReader()
+        hub.ws = Gone()
+        reader.feed_data(b'{"t": "phone_stats", "id": 1}\n{"t": "snapshot", "id": 2}\n')
+        reader.feed_eof()
+        await hub.local_client(reader, Out())
+        return [json.loads(x) for x in Out.lines[1:]]
+    if websockets:
+        first, second = asyncio.run(dropped())
+        assert first["id"] == 1 and first["ok"] is False and second["id"] == 2
     n = clean_note({"text": "  buy milk ", "id": "bad"}, 100)
     assert n["text"] == "buy milk" and len(n["id"]) == 12 and n["time"] == 100 and not n["done"]
     assert clean_note({"text": "x", "id": n["id"], "done": 1}, 5)["id"] == n["id"] and clean_note({"text": " "}, 1) is None
@@ -1320,7 +1344,10 @@ class Hub:
                 if m.get("t") == "mirror":  # from here on this connection carries video, not events
                     self.locals.discard(writer)
                     return await self.mirror_session(m, reader, writer)
-                reply = await self.local(m)
+                try:
+                    reply = await self.local(m)
+                except websockets.ConnectionClosed:  # the phone's link, not this window's: answer, don't hang up
+                    reply = {"ok": False, "msg": "The phone disconnected. Try again in a moment."}
                 reply["id"] = m.get("id")
                 writer.write((json.dumps(reply) + "\n").encode())
                 await writer.drain()
