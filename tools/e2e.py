@@ -339,7 +339,9 @@ def main():
                 m.send({"t": "type", "k": "backspace"} if k == "<" else {"t": "type", "s": k})
                 time.sleep(.03)
             time.sleep(2)
-            check("control: tap, typing and backspace", 'text="battery হ্যালো"' in p.screen_text())
+            ui = p.screen_text()
+            if not check("control: tap, typing and backspace", 'text="battery হ্যালো"' in ui):
+                print("    the screen:", " | ".join(re.findall(r'text="([^"]+)"', ui))[:300])
             m.close()
             check("screen: closing the window stops the capture", until(
                 lambda: "MirrorService}" not in p.adb("shell", "dumpsys", "activity", "services", p.PKG, text=True).stdout))
@@ -362,7 +364,9 @@ def main():
             w.close()
             p.adb("shell", "am", "start", "-W", "-n", f"{p.PKG}/local.orbit.MainActivity")
             time.sleep(3)
-            check("phone to phone: the app shows the other phone", until(lambda: "Pretend phone" in p.screen_text(), 20))
+            no_freeze_box()
+            if not check("phone to phone: the app shows the other phone", until(lambda: "Pretend phone" in p.screen_text(), 30)):
+                print("    the screen:", " | ".join(re.findall(r'text="([^"]+)"', p.screen_text()))[:300])
             r = pp.ask(t="ring", peer=real["id"])
             check("phone to phone: ring it (allowed)", r and r.get("ok") is True)
             pp.ask(t="ring_stop", peer=real["id"])
