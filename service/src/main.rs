@@ -240,6 +240,13 @@ where S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static {
             }));
             continue;
         }
+        if t == "unsubscribe" {
+            // the phone's app went to the background: no stats every 2 s, for both batteries
+            if let Some(s) = stats.take() {
+                s.abort();
+            }
+            continue;
+        }
         if let Some(mut reply) = dispatch(t, &m, &hub).await {
             if let Some(id) = m.get("id") {
                 reply["id"] = id.clone();
@@ -301,6 +308,9 @@ async fn dispatch(t: &str, m: &Value, hub: &Shared) -> Option<Value> {
         "top" => Some(monitor(hub)),
         "kill" => {
             let pid = m["pid"].as_u64().unwrap_or(0) as usize;
+            if pid == std::process::id() as usize {
+                return ack(false, "That's Orbit Link itself");
+            }
             let mut h = hub.lock().unwrap();
             let sys = h.sys.get_or_insert_with(sysinfo::System::new);
             sys.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[sysinfo::Pid::from(pid)]), true);

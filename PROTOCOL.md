@@ -61,7 +61,7 @@ Field details live in the handlers: `desktop/orbitd.py` (`Server.handler`, `Hub`
 | `volume`, `brightness`, `media` | Computer volume, screen brightness, media players |
 | `apps`, `launch`, `appicon`, `icon` | List and open the computer's apps |
 | `commands`, `command_save`, `command_delete`, `run` | Your command buttons |
-| `stats`, `top`, `kill`, `monitor`, `subscribe` | CPU/RAM monitor and processes (`subscribe` starts a stats stream) |
+| `stats`, `top`, `kill`, `monitor`, `subscribe`, `unsubscribe` | CPU/RAM monitor and processes (`subscribe` starts a stats stream every 2 s, while the phone app is on screen; `unsubscribe` stops it) |
 | `insomnia`, `awake`, `hotspot` | Caffeine Mode (stay awake with the lid closed), joining the phone's hotspot |
 | `screen` | Phone as a second screen |
 | `wallpaper`, `lapwall`, `lapart` | Wallpapers and album art shown on the other side |

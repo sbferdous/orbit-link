@@ -1546,6 +1546,9 @@ class Server:
                 reply = await self.dispatch(t, msg, ws)
                 if t == "subscribe" and stats_task is None:
                     stats_task = asyncio.create_task(self.push_stats(ws))
+                elif t == "unsubscribe" and stats_task:  # the phone's app went to the background: save both batteries
+                    stats_task.cancel()
+                    stats_task = None
                 if reply is not None:
                     if "id" in msg:
                         reply["id"] = msg["id"]
@@ -1604,7 +1607,7 @@ class Server:
             if do == "app" and res.get("app"):
                 await notify("A laptop app is open on your phone", "It comes back here when you close it on the phone")
             return {"t": "screen", "ok": ok, **res}
-        elif t == "subscribe":
+        elif t in ("subscribe", "unsubscribe"):
             return None
         elif t == "hotspot":  # the phone's Caffeine card: put the hotspot up, this laptop joins it
             return {"t": "ack", **(await self.hub.hotspot(bool(m.get("on")), ask_phone=False))}

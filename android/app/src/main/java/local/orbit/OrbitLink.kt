@@ -125,6 +125,8 @@ object OrbitLink {
 
     fun onForeground(fg: Boolean) {
         foreground = fg
+        // the laptop's stats are only shown on screen: streaming them every 2 s in the background costs both batteries
+        if (state.value == LinkState.Online) send(JSONObject().put("t", if (fg) "subscribe" else "unsubscribe"))
         if (fg) connect() else if (!keepAlive && !Mirror.wanted) disconnect() // without the service: no connection while closed
     }
 
@@ -249,7 +251,7 @@ object OrbitLink {
                 wallAsked = "" // a fetch cut off by the last disconnect may be retried
                 PhoneSide.init(app)
                 PhoneSide.onConnected()
-                send(JSONObject().put("t", "subscribe"))
+                if (foreground) send(JSONObject().put("t", "subscribe"))
                 request(JSONObject().put("t", "commands")) { r -> commands.value = r.optJSONArray("commands").objects() }
                 request(JSONObject().put("t", "notes")) { r -> notes.value = r.optJSONArray("notes").objects() }
                 request(JSONObject().put("t", "apps")) { r -> apps.value = r.optJSONArray("apps").objects() }

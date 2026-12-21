@@ -140,10 +140,22 @@ def main():
         p.adb("shell", "settings", "put", "secure", "accessibility_enabled", "1" if on else "0")
         time.sleep(3)
 
+    def no_freeze_box():
+        """A slow emulator (GitHub's) shows "… isn't responding" over everything: wait it out."""
+        for _ in range(5):
+            ui = p.screen_text()
+            b = "isn't responding" in ui and p.bounds(ui, 'text="Wait"')
+            if not b:
+                return
+            p.adb("shell", "input", "tap", *map(str, b))
+            time.sleep(3)
+
     def settings_page():
+        no_freeze_box()
         p.adb("shell", "am", "force-stop", "com.android.settings")
         p.adb("shell", "am", "start", "-W", "--activity-clear-task", "-a", "android.settings.SETTINGS")
         time.sleep(3)
+        no_freeze_box()
 
     def ready(m):
         """Reading the screen (uiautomator) unplugs accessibility services for a moment; the phone says when control is back."""

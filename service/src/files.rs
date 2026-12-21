@@ -40,7 +40,15 @@ pub fn part(p: &Path) -> PathBuf {
 }
 
 /// The real path, without Windows' "\\?\" prefix (the phone and people should never see it).
+/// `\\host\share`: touching it makes Windows log in to that host, handing it a password hash. Never from the phone.
+pub fn network_path(p: &str) -> bool {
+    p.starts_with(r"\\") || p.starts_with("//")
+}
+
 pub fn real(p: &Path) -> std::io::Result<PathBuf> {
+    if network_path(&p.to_string_lossy()) {
+        return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "network paths aren't allowed"));
+    }
     let r = p.canonicalize()?;
     let s = r.to_string_lossy();
     Ok(match s.strip_prefix(r"\\?\") {
@@ -65,7 +73,7 @@ fn inside_home(p: &Path) -> bool {
 /// plus the folder path it had on the phone.
 pub fn save_folder(to: &str, rel: &str) -> std::io::Result<PathBuf> {
     let mut base = downloads_dir();
-    if !to.is_empty() && Path::new(to).is_dir() && inside_home(Path::new(to)) {
+    if !to.is_empty() && !network_path(to) && Path::new(to).is_dir() && inside_home(Path::new(to)) {
         base = PathBuf::from(to);
     }
     let mut folder = base;
@@ -153,6 +161,13 @@ pub fn walk_files(path: &Path, limit: usize) -> Vec<(PathBuf, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_network_paths() {
+        assert!(network_path(r"\\evil\share") && network_path("//evil/share"));
+        assert!(!network_path(r"C:\Users\me") && !network_path("/home/me"));
+        assert!(real(Path::new(r"\\evil\share")).is_err());
+    }
 
     #[test]
     fn names() {
