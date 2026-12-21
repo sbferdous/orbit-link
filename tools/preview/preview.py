@@ -336,10 +336,11 @@ def phone_pages(folder):
     """Every tab and the Settings sheet, in dark and light: pages/phone-<mode>-<page>.png. True if all opened."""
     os.makedirs(folder, exist_ok=True)
     ok = True
+    # shortcut: the laptop-screen viewer ("Screen") is left out: it needs a real laptop, and demo mode has none
     for mode in ("dark", "light"):
         adb("shell", "cmd", "uimode", "night", "yes" if mode == "dark" else "no")
         time.sleep(3)  # the app restarts its screen for the new mode
-        for page in ("Home", "Touchpad", "Files", "Apps", "Commands", "Monitor", "Settings", "Screen"):
+        for page in ("Home", "Touchpad", "Files", "Apps", "Commands", "Monitor", "Settings"):
             ui = wait_for('text="Home"', 15) or ""  # the tab bar: always there
             if page == "Screen":  # the laptop-screen viewer, from Home's quick actions
                 adb("shell", "input", "tap", *map(str, bounds(ui, 'text="Home"') or (0, 0)))
