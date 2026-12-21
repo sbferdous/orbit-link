@@ -293,7 +293,8 @@ object OrbitLink {
             when {
                 m.has("rid") -> { val rid = m.getInt("rid"); scope.launch { send((Peers.refusal(m) ?: PhoneSide.answer(m)).put("re", rid)) } }
                 m.has("id") -> synchronized(pending) { pending.remove(m.optInt("id")) }?.invoke(m)  // its answer to us
-                m.optString("t") in setOf("file_begin", "file_chunk", "file_end") -> PhoneSide.fileEvent(m)
+                m.optString("t") in setOf("file_begin", "file_chunk", "file_end") ->
+                    if (m.optString("t") != "file_begin" || PhoneSide.peerFileOk(m)) PhoneSide.fileEvent(m.apply { remove("dir") })
             }
             return
         }

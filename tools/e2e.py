@@ -383,6 +383,12 @@ def main():
             pp.send(t="file_end", fid="pretend00001", peer=real["id"])
             check("phone to phone: a file arrives", until(lambda: b"hello phone" in p.adb(
                 "shell", "cat", "/sdcard/Download/Orbit/from-pretend.txt", check=False).stdout))
+            pp.send(t="file_begin", fid="pretend00002", name="too-big.txt", size=10 ** 11, peer=real["id"])
+            pp.send(t="file_chunk", fid="pretend00002", data="aGVsbG8=", peer=real["id"])
+            pp.send(t="file_end", fid="pretend00002", peer=real["id"])
+            time.sleep(3)
+            check("phone to phone: a file over 4 GB is refused",
+                  b"too-big" not in p.adb("shell", "ls", "/sdcard/Download/Orbit/", check=False).stdout)
             ui = p.screen_text()
             b = p.bounds(ui, 'text="Ring"')
             if b:
@@ -396,7 +402,7 @@ def main():
         finally:
             svc.terminate()
             rest = svc.communicate()[0]
-            if len(results) < 22 or not all(results):
+            if len(results) < 23 or not all(results):
                 log.seek(0)
                 print("--- service\n" + rest[-3000:] + log.read()[-3000:])
                 print("--- phone's screen\n" + " | ".join(re.findall(r'text="([^"]+)"', p.screen_text())))

@@ -433,7 +433,7 @@ object PhoneSide {
             "file_begin" -> {
                 val name = m.optString("name").substringAfterLast('/').trimStart('.').take(180).ifEmpty { "file" }
                 val dir = cleanDir(m.optString("dir"))
-                if (name.endsWith(".apk") && dir.isEmpty()) dropOldCopies(name)
+                if (name.endsWith(".apk") && dir.isEmpty() && !m.has("from")) dropOldCopies(name)
                 val values = ContentValues().apply {
                     put(MediaStore.Downloads.DISPLAY_NAME, name)
                     put(MediaStore.Downloads.RELATIVE_PATH, "Download/Orbit" + if (dir.isEmpty()) "" else "/$dir")
@@ -460,6 +460,10 @@ object PhoneSide {
     }
 
     /** File bytes, from a binary frame (12-byte id first) or an old-style base64 chunk. */
+    /** A file from another phone: at most 4 GB, and 4 at a time. */
+    fun peerFileOk(m: JSONObject) = m.optLong("size", -1) in 0..4L * 1024 * 1024 * 1024 &&
+        incoming.values.count { it.from != "laptop" } < 4
+
     fun chunk(fid: String, data: ByteArray, off: Int = 0) {
         val f = incoming[fid] ?: return
         val n = data.size - off
