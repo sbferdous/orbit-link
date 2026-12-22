@@ -1,7 +1,25 @@
 package local.orbit
 
 import android.content.Context
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionOnScreen
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.window.DialogWindowProvider
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -140,10 +158,17 @@ object Lyrics {
     }.getOrNull()
 }
 
-/** The computer's music, full screen: big cover, controls, the song's words in time, and moving bars. */
+/** The computer's music, full screen: big cover, controls, the song's words in time, and moving bars.
+ *  It grows out of the card it was opened from (from: where that card sits) and shrinks back into it. */
 @Composable
-fun LaptopPlayer(m: JSONObject?, art: android.graphics.Bitmap?, act: (String, Long) -> Unit, close: () -> Unit) =
-    Dialog(close, DialogProperties(usePlatformDefaultWidth = false)) {
+fun LaptopPlayer(m: JSONObject?, art: android.graphics.Bitmap?, from: Rect, act: (String, Long) -> Unit, close: () -> Unit) {
+    val grow = remember { Animatable(0f) }
+    val scope = rememberCoroutineScope()
+    val shut: () -> Unit = { scope.launch { grow.animateTo(0f, tween(220, easing = FastOutLinearInEasing)); close() } }
+    Dialog(shut, DialogProperties(usePlatformDefaultWidth = false)) {
+        // ours, not the system's pop and dimming: the dimming below follows the player as it grows
+        (LocalView.current.parent as? DialogWindowProvider)?.window?.run { setWindowAnimations(0); setDimAmount(0f) }
+        LaunchedEffect(Unit) { grow.animateTo(1f, spring(dampingRatio = 1f, stiffness = 380f)) }
         val ctx = LocalContext.current
         val prefs = remember { ctx.getSharedPreferences("orbit", Context.MODE_PRIVATE) }
         var allowed by remember { mutableStateOf(prefs.getBoolean("lyrics", false)) }
@@ -169,9 +194,23 @@ fun LaptopPlayer(m: JSONObject?, art: android.graphics.Bitmap?, act: (String, Lo
             found = Lyrics.lookup(ctx, song[0], song[1], song[2], len)
             looking = false
         }
-        Column(Modifier.fillMaxSize().background(Orbit.Navy).statusBarsPadding().navigationBarsPadding().padding(horizontal = 20.dp)) {
+        var origin by remember { mutableStateOf(Offset.Zero) }  // where this full-screen window starts on the screen
+        Box(Modifier.fillMaxSize().drawBehind { drawRect(androidx.compose.ui.graphics.Color.Black, alpha = 0.4f * grow.value) }) {
+        Column(Modifier.fillMaxSize().onGloballyPositioned { origin = it.positionOnScreen() }.graphicsLayer {
+            val p = grow.value
+            val full = Rect(Offset.Zero, size)
+            // seen through a window that starts as the card and grows to the whole screen
+            val r = if (from.width > 0f) androidx.compose.ui.geometry.lerp(from.translate(-origin), full, p) else full
+            val corner = CornerRadius((1 - p) * 24.dp.toPx())
+            alpha = (p * 3f).coerceIn(0f, 1f)
+            shape = object : Shape {
+                override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density) =
+                    Outline.Rounded(RoundRect(r, corner))
+            }
+            clip = true
+        }.background(Orbit.Navy).statusBarsPadding().navigationBarsPadding().padding(horizontal = 20.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = close) { Icon(Icons.Rounded.KeyboardArrowDown, "Close the player") }
+                IconButton(onClick = shut) { Icon(Icons.Rounded.KeyboardArrowDown, "Close the player") }
                 Text("On the computer", color = Orbit.Dim, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
                 IconButton(onClick = { allowed = !allowed; prefs.edit().putBoolean("lyrics", allowed).apply() }) {
                     Icon(Icons.Rounded.Lyrics, if (allowed) "Hide the words" else "Show the words", tint = if (allowed) Orbit.Violet else Orbit.Dim)
@@ -237,7 +276,9 @@ fun LaptopPlayer(m: JSONObject?, art: android.graphics.Bitmap?, act: (String, Lo
             }
             MovingBars(playing, Modifier.fillMaxWidth().height(56.dp).padding(bottom = 8.dp))
         }
+        }
     }
+}
 
 private fun clockText(ms: Float): String { val s = (ms / 1000).toInt(); return "%d:%02d".format(s / 60, s % 60) }
 

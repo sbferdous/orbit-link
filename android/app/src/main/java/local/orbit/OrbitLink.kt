@@ -252,6 +252,8 @@ object OrbitLink {
         stats.value = JSONObject().put("model", "ThinkPad T480").put("cpu", 7)
             .put("battery", JSONObject().put("pct", 81).put("status", "Discharging"))
             .put("mem", JSONObject().put("pct", 41))
+            .put("media", JSONObject().put("player", "demo").put("title", "Half Past Ten").put("artist", "The Sample Band")
+                .put("album", "Made Up").put("status", "Playing").put("len", 201000).put("pos", 13000))
         peers.value = listOf(Peer("demo", "Pixel 8 (pretend)", 64, true))
         state.value = LinkState.Online
     }

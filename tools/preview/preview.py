@@ -58,12 +58,10 @@ def video(frames_dir, out, fps):
 # ---------------------------------------------------------------- the laptop app
 def sample_home():
     """A config folder with sample wallpapers and a second paired phone, used instead of yours."""
-    from gi.repository import GdkPixbuf
+    import demo
     d = tempfile.mkdtemp(prefix="orbit-preview-")
-    for name, rgb in (("wallpaper", 0x3d4a5cff), ("desk.png", 0x2f4a44ff)):
-        pb = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, True, 8, 360, 760 if name == "wallpaper" else 400)
-        pb.fill(rgb)
-        pb.savev(os.path.join(d, name), "png", [], [])
+    demo.picture(3, 360, 760).write_to_png(os.path.join(d, "wallpaper"))
+    demo.picture(8, 640, 400).write_to_png(os.path.join(d, "desk.png"))
     with open(os.path.join(d, "devices.json"), "w") as f:
         json.dump({"a" * 64: {"name": "Pixel 8", "last_seen": time.time(), "paired": 1},
                    "b" * 64: {"name": "Work phone", "last_seen": time.time() - 7200, "paired": 1}}, f)
@@ -75,6 +73,9 @@ def laptop(record_dir=None, pages=False):
     sys.path.insert(0, os.path.join(ROOT, "desktop"))
     sys.argv = sys.argv[:1]
     import orbit
+    import demo
+    import gallery
+    import guide
     from gi.repository import Gio, GLib, Gtk
     home = sample_home()
     orbit.APP_ID = "local.orbit.preview"
@@ -82,6 +83,12 @@ def laptop(record_dir=None, pages=False):
     orbit.WALLPAPER = os.path.join(home, "wallpaper")
     orbit.DEVICES = os.path.join(home, "devices.json")
     orbit.CONF = os.path.join(home, "settings.json")  # not your settings: dark/light is chosen per shot
+    orbit.CONF_DIR, orbit.PAIRING, orbit.ICONS = home, os.path.join(home, "pairing.json"), os.path.join(home, "icons")
+    orbit.SOCK = os.path.join(home, "no-service.sock")  # never the running Orbit Link
+    orbit.DOWNLOADS = os.path.join(home, "Downloads", "Orbit")
+    gallery.EDITS = os.path.join(home, "Pictures", "Orbit edits")
+    # no adb, scrcpy, mirror or screen.py: they would reach your real phone and screens
+    orbit.run = guide.run = lambda argv, done=None: done and done(False, "Not in the preview")
     fake = {"t": 0.0}
 
     def still_clock(win):  # a fixed time, so recordings differ only where the app does
@@ -94,11 +101,25 @@ def laptop(record_dir=None, pages=False):
         def do_activate(self):
             win = orbit.Window(self)
             win.set_default_size(1440, 900)
-            win.link.request = lambda m, cb=None: cb and cb({"ok": True})
+            soon = lambda fn, *a: GLib.idle_add(lambda: fn(*a) and False)  # noqa: E731 -- later, like over the socket
+            self.phone = phone = demo.Phone(home, lambda m: soon(win.on_event, m), still=bool(record_dir))
+
+            def request(m, cb=None):
+                r = phone.answer(m)
+                if cb:
+                    soon(cb, r)
+            win.link.request = request
             win.link.on_event = lambda m: None
+
+            def apps():  # the real list comes through adb (left out above)
+                win.apps = demo.APPS
+                win.render_apps()
+                win.apps_stack.set_visible_child_name("grid")
+            win.load_apps = apps
             win.present()
-            win.ph.update({"online": True, "name": "Pixel 8", "ip": "192.168.1.20",
-                           "info": {"battery": 72, "net": "LTE", "signal": 3, "wifi": True}})
+            demo.music(win, still=bool(record_dir))
+            win.on_event(phone.snapshot())
+            win.bat_hist = [pct for _t, pct, _c in phone.log[-9:]]
             win.lap_wall = os.path.join(home, "desk.png")
             win.load_wallpaper()
             win.refresh_status()
@@ -112,7 +133,6 @@ def laptop(record_dir=None, pages=False):
             os.makedirs(record_dir, exist_ok=True)
             todo = [(mode, page) for mode in ("dark", "light") for page, _t, _i in win.PAGES]
             todo += [(mode, "open-" + name) for mode in ("dark", "light") for name in win.FOCUS]  # each card, full size
-            self.sample_music(win)
 
             def next_page():
                 if not todo:
@@ -127,6 +147,10 @@ def laptop(record_dir=None, pages=False):
                 else:
                     win.show_page(page)
                     win.unfocus()
+                if page == "messages":  # a conversation open, once the list is in
+                    GLib.timeout_add(300, lambda: win.open_conversation(0) and False)
+                if page == "open-network":
+                    self.phone.warm_network(win.details["network"])
                 GLib.timeout_add(1400 if page.startswith("open-") else 900, shoot)
                 return False
 
@@ -141,36 +165,6 @@ def laptop(record_dir=None, pages=False):
                 return False
 
             GLib.timeout_add(2500, next_page)
-
-        def sample_music(self, win):
-            """A made-up song with made-up words, a cover, and bars moving as if it played."""
-            import math
-            import player
-            from gi.repository import GdkPixbuf
-            cover = os.path.join(home, "cover.png")
-            pb = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, False, 8, 64, 64)
-            pb.fill(0x2b5d8cff)
-            pb.savev(cover, "png", [], [])
-            words = ["Morning light on the window", "Coffee going cold again", "We said we'd leave by seven",
-                     "Now it's half past ten", "", "Keys are on the table", "Shoes beside the door",
-                     "Every road leads somewhere", "We haven't been before"]
-            player.lookup = lambda *a: {"synced": [(i * 4000, w) for i, w in enumerate(words)], "plain": "",
-                                        "instrumental": False}
-            win.settings["lyrics"] = True
-            win.ph["media"] = {"title": "Half Past Ten", "artist": "The Sample Band", "album": "Made Up",
-                               "playing": True, "pos": 13000, "dur": 201000, "at": time.time(), "app": "Music",
-                               "art": cover, "vol": 60, "seek": True}
-            win.media_now = lambda md: 13000  # still frames: the fourth line is being sung
-            win.refresh_media()
-            t = [0.0]
-
-            def bars():
-                t[0] += 0.05
-                if getattr(win, "player", None):
-                    win.player.feed([int(255 * max(0.05, min(1, (0.85 - i / 40) * (0.6 + 0.4 * math.sin(t[0] * 3 + i * 0.5)))))
-                                     for i in range(32)])
-                return True
-            GLib.timeout_add(40, bars)
 
         def script(self, win):
             m = win.orbit_menu

@@ -19,6 +19,9 @@ gi.require_version("Gsk", "4.0")
 gi.require_version("Graphene", "1.0")
 from gi.repository import Adw, Gdk, GdkPixbuf, Gio, GLib, Graphene, Gsk, Gtk, Pango  # noqa: E402
 
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))  # morph.py sits beside this file (python -I leaves it out)
+import morph  # noqa: E402
+
 PAGE = 24  # the phone sends at most 24 thumbnails a request
 TILE = 170  # the smallest a photo tile gets; the grid adds a column whenever another one fits
 EDITS = os.path.join(GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_PICTURES) or os.path.expanduser("~/Pictures"),
@@ -234,7 +237,10 @@ class Gallery(Gtk.Box):
         self.stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE, transition_duration=150, vexpand=True)
         self.stack.add_named(self.build_grid(), "grid")
         self.stack.add_named(self.build_viewer(), "viewer")
-        self.append(self.stack)
+        self.morph = morph.Morph()  # a photo grows out of its thumbnail, and back
+        over = Gtk.Overlay(child=self.stack)
+        over.add_overlay(self.morph)
+        self.append(over)
         # in the window's top bar, right of "Gallery"
         self.seg = win.segmented([("photos", "Photos", None), ("albums", "Albums", None)], self.view)
         self.seg.add_css_class("small-seg")
@@ -644,7 +650,14 @@ class Gallery(Gtk.Box):
 
     # ---------- the viewer ----------
     def open_viewer(self, i):
-        self.stack.set_visible_child_name("viewer")
+        tile = self.tiles.get(self.photos[i]["id"])
+        if tile and tile.get_mapped() and self.stack.get_visible_child_name() == "grid":
+            grid, thumb = morph.picture(self.stack.get_visible_child()), morph.picture(tile)
+            morph.switch(self.stack, "viewer")
+            self.morph.run(lambda: morph.bounds(tile, self.stack), self.win.morph_colors(), thumb,
+                           morph.live(self.stack.get_visible_child()), bg=grid)
+        else:
+            self.stack.set_visible_child_name("viewer")
         for w in self.actions:
             w.set_visible(False)
         self.show_photo(i)
@@ -728,9 +741,16 @@ class Gallery(Gtk.Box):
             GLib.source_remove(self.fetch_timer)
             self.fetch_timer = 0
         self.end_crop()
+        tile = self.tiles.get(self.photo["id"]) if self.photo else None
+        shown = morph.picture(self.stack.get_visible_child()) if tile and self.get_mapped() else None
         self.photo = self.orig = self.cur = None  # let the big pictures go
         self.canvas.show(None)
-        self.stack.set_visible_child_name("grid")
+        if shown:
+            morph.switch(self.stack, "grid")
+            self.morph.run(lambda: morph.bounds(tile, self.stack), self.win.morph_colors(), morph.live(tile), shown,
+                           opening=False)
+        else:
+            self.stack.set_visible_child_name("grid")
         for w in self.actions:
             w.set_visible(True)
         if self.idx < len(self.photos) and self.photos[self.idx]["id"] in self.tiles:

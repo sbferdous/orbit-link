@@ -80,6 +80,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.positionOnScreen
+import androidx.compose.ui.unit.toSize
 import org.json.JSONObject
 
 /** Home: the laptop drawn with its live wallpaper, then cards that each do something on it. */
@@ -485,11 +487,13 @@ private fun Media(m: JSONObject?) {
         }
     }
     var full by remember { mutableStateOf(false) }
-    if (full) LaptopPlayer(m, art, { a, ms ->
+    var at by remember { mutableStateOf(androidx.compose.ui.geometry.Rect.Zero) }
+    if (full) LaptopPlayer(m, art, at, { a, ms ->
         haptic.performHapticFeedback(HapticFeedbackType.VirtualKey)
         OrbitLink.send(JSONObject().put("t", "media").put("player", player).put("a", a).apply { if (a == "seek") put("ms", ms) })
     }) { full = false }
-    Card(Modifier.fillMaxWidth().clip(RoundedCornerShape(Orbit.Radius)).clickable(onClickLabel = "Open the player") { full = true }) {
+    Card(Modifier.fillMaxWidth().onGloballyPositioned { at = androidx.compose.ui.geometry.Rect(it.positionOnScreen(), it.size.toSize()) }
+        .clip(RoundedCornerShape(Orbit.Radius)).clickable(onClickLabel = "Open the player") { full = true }) {
         Column {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.size(52.dp).clip(RoundedCornerShape(10.dp)).background(Orbit.SurfaceHigh), contentAlignment = Alignment.Center) {

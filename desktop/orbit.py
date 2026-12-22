@@ -41,6 +41,7 @@ import guide  # noqa: E402
 import orbitmenu  # noqa: E402
 import phones  # noqa: E402
 import details  # noqa: E402
+import morph  # noqa: E402
 import gallery  # noqa: E402
 import notepad  # noqa: E402
 import player  # noqa: E402
@@ -1027,6 +1028,7 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
         clip_side.append(icon_button("ph-arrows-out-simple-symbolic", "Open the clipboard history",
                                      lambda: self.focus("clipboard")))
         top.append(self.section("Clipboard", "ph-clipboard-text-symbolic", [self.clip_box], clip_side))
+        top.get_last_child().add_css_class("msrc")  # its page grows out of this part of the card
         self.note_entry = Gtk.Entry(placeholder_text="A note for your phone…", primary_icon_name="ph-note-pencil-symbolic")
         self.note_entry.connect("activate", lambda e: self.save_note({"text": e.get_text()}, e))
         self.note_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
@@ -1034,6 +1036,7 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
         note_side.append(Gtk.Label(label="synced with the phone", css_classes=["faint", "small"]))
         note_side.append(icon_button("ph-arrows-out-simple-symbolic", "Open the notepad", lambda: self.focus("notes")))
         top.append(self.section("Notes", "ph-note-pencil-symbolic", [self.note_entry, self.note_box], note_side))
+        top.get_last_child().add_css_class("msrc")
         left.append(Gtk.ScrolledWindow(child=top, propagate_natural_height=True, max_content_height=330,
                                        hscrollbar_policy=Gtk.PolicyType.NEVER))
 
@@ -1114,7 +1117,11 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
         # any card opens full size over the home page; the back arrow, Esc or the Home tab return
         self.home_stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE, transition_duration=200)
         self.home_stack.add_named(root, "main")
-        return self.home_stack
+        self.home_root, self.morph_src = root, {}
+        self.morph = morph.Morph()  # draws a card growing into its page, and back
+        over = Gtk.Overlay(child=self.home_stack)
+        over.add_overlay(self.morph)
+        return over
 
     FOCUS = {"player": ("Now playing", "ph-music-notes-symbolic"), "gallery": ("Gallery", "ph-images-symbolic"),
              "notes": ("Notes", "ph-notepad-symbolic"), "battery": ("Battery", "ph-battery-medium-symbolic"),
@@ -1126,10 +1133,10 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
         card.add_css_class("tap")
         card.set_cursor(Gdk.Cursor.new_from_name("pointer"))
         click = Gtk.GestureClick()
-        click.connect("released", lambda _g, n, _x, _y: n == 1 and self.focus(name))
+        click.connect("released", lambda _g, n, _x, _y: n == 1 and self.focus(name, card))
         card.add_controller(click)
 
-    def focus(self, name):
+    def focus(self, name, src=None):
         if not self.home_stack.get_child_by_name(name):
             title, icon = self.FOCUS[name]
             page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
@@ -1148,12 +1155,43 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
                 bar.append(w)
             page.append(body)
             self.home_stack.add_named(page, name)
+        src = src or self.clicked_card()
         if self.stack.get_visible_child_name() != "home":
             self.show_page("home")
-        self.home_stack.set_visible_child_name(name)
+            src = None  # the home wasn't on screen, so there's no card to grow out of
+        if src and self.home_stack.get_visible_child_name() == "main" and src.get_mapped():
+            self.morph_src[name] = src
+            home, card = morph.picture(self.home_root), morph.picture(src)
+            morph.switch(self.home_stack, name)
+            self.morph.run(lambda: morph.bounds(src, self.home_stack), self.morph_colors(), card,
+                           morph.live(self.home_stack.get_child_by_name(name)), bg=home)
+        else:
+            self.home_stack.set_visible_child_name(name)
 
     def unfocus(self):
-        self.home_stack.set_visible_child_name("main")
+        name = self.home_stack.get_visible_child_name()
+        src = self.morph_src.pop(name, None)
+        if not src or name == "main" or self.stack.get_visible_child_name() != "home":
+            self.home_stack.set_visible_child_name("main")
+            return
+        page = morph.picture(self.home_stack.get_visible_child())
+        morph.switch(self.home_stack, "main")
+        self.morph.run(lambda: morph.bounds(src, self.home_stack), self.morph_colors(), morph.live(src), page,
+                       opening=False)
+
+    def clicked_card(self):
+        """The card (or part of one) holding the button that was just clicked."""
+        w = self.get_focus()
+        while w and w is not self.home_stack:
+            if w.has_css_class("pcard") or w.has_css_class("msrc"):
+                return w
+            w = w.get_parent()
+        return None
+
+    @staticmethod
+    def morph_colors():
+        t = LOOK["dark" if Adw.StyleManager.get_default().get_dark() else "light"]
+        return t["bg"], t["tile"], t["line"]
 
     def on_key(self, _c, key, _code, _state):
         if key == Gdk.KEY_Escape and self.home_stack.get_visible_child_name() != "main" \

@@ -34,6 +34,7 @@ test: check
 	python3 -I desktop/notepad.py --selftest
 	python3 -I desktop/gallery.py --selftest
 	python3 -I desktop/details.py --selftest
+	python3 -I desktop/morph.py --selftest
 	python3 -I desktop/phones.py --selftest
 
 # the Rust core (core/) for the service: reach the phone from anywhere by its key. Optional: without it the
@@ -47,7 +48,7 @@ core:
 install-app:
 	install -d $(DESTDIR)$(APPDIR)/desktop $(DESTDIR)$(BINDIR)
 	install -m 0644 desktop/orbit.py desktop/orbitd.py desktop/screen.py desktop/system.py desktop/guide.py desktop/orbitmenu.py desktop/tray.py desktop/cli.py desktop/mirror.py \
-		desktop/player.py desktop/gallery.py desktop/notepad.py desktop/details.py desktop/phones.py \
+		desktop/player.py desktop/gallery.py desktop/notepad.py desktop/details.py desktop/morph.py desktop/phones.py \
 		$(DESTDIR)$(APPDIR)/desktop/
 	install -m 0644 desktop/corelink.py $(DESTDIR)$(APPDIR)/desktop/
 	if [ -f desktop/orbit_core.py ]; then install -m 0644 desktop/orbit_core.py desktop/liborbit_core.so $(DESTDIR)$(APPDIR)/desktop/; fi
