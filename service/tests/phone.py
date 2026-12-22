@@ -52,6 +52,14 @@ async def main():
             assert (await ask({"t": "top", "id": 2}, 2))["procs"]
             n = await ask({"t": "note_save", "note": {"text": "milk"}, "id": 3}, 3)
             assert n["notes"][0]["text"] == "milk"
+            # a checklist note, then an older phone ticking it (id, text, done only): the list must survive
+            n = await ask({"t": "note_save", "id": 30, "note": {"title": "Shop", "items": [{"text": "eggs"}],
+                                                                  "remind": 1900000000}}, 30)
+            nid = n["notes"][0]["id"]
+            n = await ask({"t": "note_save", "id": 31, "note": {"id": nid, "text": "", "done": True}}, 31)
+            got = next(x for x in n["notes"] if x["id"] == nid)
+            assert got["done"] and got["title"] == "Shop" and got["items"] == [{"text": "eggs", "done": False}], got
+            assert got["remind"] == 1900000000 and not got["reminded"], got
             assert (await ask({"t": "volume", "id": 4}, 4))["ok"] is False  # unknown here: answered, not ignored
             # phone -> laptop: a folder file, binary chunks
             os.makedirs(d + "/Docs")

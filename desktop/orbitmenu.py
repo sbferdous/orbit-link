@@ -117,25 +117,35 @@ def point(x, y):
 SIZE = {"phone": (66, 142), "laptop": (152, 104), "desktop": (150, 118)}
 
 
-def draw_device(snap, kind, pal, screen=None, lift=0.0):
-    """One device model, centred on the origin. `screen` is an optional Gdk.Texture for its display."""
+def draw_device(snap, kind, pal, screen=None, lift=0.0, design=None):
+    """One device model, centred on the origin. `screen` is an optional Gdk.Texture for its display; `design`
+    (phones.design) gives a phone its own corners, camera cut-out or Home button."""
     shadow = rgba("#000000", 0.28 + 0.22 * lift)
     blur, drop = 18 + 22 * lift, 8 + 10 * lift
     if kind == "phone":
         w, h = SIZE["phone"]
-        body = rounded(-w / 2, -h / 2, w, h, 14)
+        d = design or {"corner": 14 / w, "cut": "hole", "home": False}
+        r = d["corner"] * w
+        body = rounded(-w / 2, -h / 2, w, h, r)
         snap.append_outset_shadow(body, shadow, 0, drop, 0, blur)
         snap.push_rounded_clip(body)
         snap.append_color(rgba("#0b0c0d"), rect(-w / 2, -h / 2, w, h))
         snap.pop()
         rim(snap, body, pal)
-        glass = rounded(-w / 2 + 3, -h / 2 + 3, w - 6, h - 6, 11.5)
-        snap.push_rounded_clip(glass)
-        fill_screen(snap, -w / 2 + 3, -h / 2 + 3, w - 6, h - 6, pal, screen)
+        bezel = 13 if d["home"] else 3  # iPhone SE: wide bezels, a Home button below
+        top = -h / 2 + bezel
+        snap.push_rounded_clip(rounded(-w / 2 + 3, top, w - 6, h - 2 * bezel, 2 if d["home"] else max(2, r - 2.5)))
+        fill_screen(snap, -w / 2 + 3, top, w - 6, h - 2 * bezel, pal, screen)
         snap.pop()
-        snap.push_rounded_clip(rounded(-2.5, -h / 2 + 8, 5, 5, 2.5))  # punch-hole camera
-        snap.append_color(rgba("#000000"), rect(-2.5, -h / 2 + 8, 5, 5))
-        snap.pop()
+        cut = {"island": (-w * 0.15, top + 3, w * 0.3, 4.5, 2.25), "notch": (-w * 0.22, top - 2, w * 0.44, 7, 2.5),
+               "waterdrop": (-2.5, top - 1, 5, 5, 2.5), "hole": (-2.5, top + 5, 5, 5, 2.5),
+               "hole-left": (-w / 2 + 8, top + 5, 5, 5, 2.5)}.get(d["cut"])
+        if cut:
+            snap.push_rounded_clip(rounded(*cut))
+            snap.append_color(rgba("#000000"), rect(*cut[:4]))
+            snap.pop()
+        if d["home"]:
+            snap.append_border(rounded(-4.5, h / 2 - 11, 9, 9, 4.5), [0.8] * 4, [rgba(pal["rim"])] * 4)
         return
     if kind == "laptop":
         lw, lh, bh = 150, 96, 8
@@ -497,7 +507,7 @@ class OrbitMenu(Gtk.Widget):
             snap.save()
             snap.translate(point(x, y))
             snap.scale(scale, scale)
-            draw_device(snap, d["kind"], self.pal, d.get("screen"), lift=near * 0.6)
+            draw_device(snap, d["kind"], self.pal, d.get("screen"), lift=near * 0.6, design=d.get("design"))
             snap.restore()
         # far devices fade into the background colour but stay solid, so what's behind them (a name) stays hidden
         snap.push_mask(Gsk.MaskMode.ALPHA)
@@ -544,7 +554,8 @@ class OrbitMenu(Gtk.Widget):
         snap.push_opacity(q if self.glide or self.from_i is not None else 1.0)
         snap.translate(point(x, y))
         snap.scale(s, s)
-        draw_device(snap, self.current["kind"], self.pal, self.current.get("screen"), lift=q)
+        draw_device(snap, self.current["kind"], self.pal, self.current.get("screen"), lift=q,
+                    design=self.current.get("design"))
         snap.pop()
         snap.restore()
 
@@ -570,7 +581,7 @@ class ModelCard(Gtk.Widget):
         snap.save()
         snap.translate(point(self.get_width() / 2, self.get_height() / 2))
         snap.scale(self.k, self.k)
-        draw_device(snap, self.device["kind"], self.pal, self.device.get("screen"))
+        draw_device(snap, self.device["kind"], self.pal, self.device.get("screen"), design=self.device.get("design"))
         snap.restore()
 
 

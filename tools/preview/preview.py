@@ -111,6 +111,8 @@ def laptop(record_dir=None, pages=False):
             """Every page, in dark and in light: pages/<mode>-<page>.png."""
             os.makedirs(record_dir, exist_ok=True)
             todo = [(mode, page) for mode in ("dark", "light") for page, _t, _i in win.PAGES]
+            todo += [(mode, "open-" + name) for mode in ("dark", "light") for name in win.FOCUS]  # each card, full size
+            self.sample_music(win)
 
             def next_page():
                 if not todo:
@@ -120,8 +122,12 @@ def laptop(record_dir=None, pages=False):
                 with open(orbit.CONF, "w") as f:
                     json.dump({"mode": mode, "setup_done": True}, f)
                 self.apply_theme()
-                win.show_page(page)
-                GLib.timeout_add(900, shoot)
+                if page.startswith("open-"):
+                    win.focus(page[5:])
+                else:
+                    win.show_page(page)
+                    win.unfocus()
+                GLib.timeout_add(1400 if page.startswith("open-") else 900, shoot)
                 return False
 
             def shoot():
@@ -135,6 +141,36 @@ def laptop(record_dir=None, pages=False):
                 return False
 
             GLib.timeout_add(2500, next_page)
+
+        def sample_music(self, win):
+            """A made-up song with made-up words, a cover, and bars moving as if it played."""
+            import math
+            import player
+            from gi.repository import GdkPixbuf
+            cover = os.path.join(home, "cover.png")
+            pb = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, False, 8, 64, 64)
+            pb.fill(0x2b5d8cff)
+            pb.savev(cover, "png", [], [])
+            words = ["Morning light on the window", "Coffee going cold again", "We said we'd leave by seven",
+                     "Now it's half past ten", "", "Keys are on the table", "Shoes beside the door",
+                     "Every road leads somewhere", "We haven't been before"]
+            player.lookup = lambda *a: {"synced": [(i * 4000, w) for i, w in enumerate(words)], "plain": "",
+                                        "instrumental": False}
+            win.settings["lyrics"] = True
+            win.ph["media"] = {"title": "Half Past Ten", "artist": "The Sample Band", "album": "Made Up",
+                               "playing": True, "pos": 13000, "dur": 201000, "at": time.time(), "app": "Music",
+                               "art": cover, "vol": 60, "seek": True}
+            win.media_now = lambda md: 13000  # still frames: the fourth line is being sung
+            win.refresh_media()
+            t = [0.0]
+
+            def bars():
+                t[0] += 0.05
+                if getattr(win, "player", None):
+                    win.player.feed([int(255 * max(0.05, min(1, (0.85 - i / 40) * (0.6 + 0.4 * math.sin(t[0] * 3 + i * 0.5)))))
+                                     for i in range(32)])
+                return True
+            GLib.timeout_add(40, bars)
 
         def script(self, win):
             m = win.orbit_menu

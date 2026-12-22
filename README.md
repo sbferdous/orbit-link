@@ -199,6 +199,9 @@ talks to the service over a local unix socket. Mirroring, apps in windows and th
   Pairing gives the phone a long-lived token; the laptop stores only its hash.
 - **You decide what runs.** Commands can ask on the phone before they run, and unpairing from either side
   cuts the phone off.
+- **Song words only if you ask.** The music player can show a song's words. It asks lrclib.net for them only
+  after you turn that on, and sends just the song's name, artist, album and length. Answers are kept on your
+  device, so each song is asked once.
 
 ## Build from source
 

@@ -128,6 +128,7 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         testPair(intent)
+        if (intent.getBooleanExtra("notes", false)) OrbitLink.openNotes.value = true
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -138,6 +139,7 @@ class MainActivity : ComponentActivity() {
         PhoneSide.init(this)
         LinkService.start(this)
         Updates.check(this)
+        if (intent?.getBooleanExtra("notes", false) == true) OrbitLink.openNotes.value = true
         // debug builds only: `am start -n local.orbit/.MainActivity --ez demo true` shows Home with a sample
         // laptop, for screenshots without pairing
         if (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0 &&
@@ -203,6 +205,8 @@ fun OrbitApp() {
     val haptic = LocalHapticFeedback.current
     var settings by remember { mutableStateOf(false) }
     var notesOpen by remember { mutableStateOf(false) }
+    val wantNotes by OrbitLink.openNotes.collectAsState()
+    LaunchedEffect(wantNotes) { if (wantNotes) { notesOpen = true; OrbitLink.openNotes.value = false } }
     val prefs = remember { ctx.getSharedPreferences("orbit", android.content.Context.MODE_PRIVATE) }
     var tour by remember { mutableStateOf(!prefs.getBoolean("toured", false)) }  // once, right after pairing
     Scaffold(

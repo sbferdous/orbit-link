@@ -80,12 +80,12 @@ Field details live in the handlers: `desktop/orbitd.py` (`Server.handler`, `Hub`
 **Phone → computer: the phone's own data**
 | Type | Purpose |
 |---|---|
-| `phone` | Battery, signal, and other phone status |
+| `phone` | Battery, signal, and other phone status; `maker` and `model` (Android's names) so the computer draws this phone's design |
 | `notif`, `notif_gone`, `notifs` | Phone notifications appearing, going away, the full list |
 | `ring_stopped` | Find my phone was stopped on the phone itself (the computer resets its Stop button) |
 | `sms_new` | A new text message |
 | `clip` | The phone's clipboard changed |
-| `notes`, `note_save`, `note_delete` | Shared notes |
+| `notes`, `note_save`, `note_delete`, `note_image` | Shared notes (see Notes below) |
 
 **Computer → phone** (sent on behalf of the computer's window)
 | Type | Purpose |
@@ -98,10 +98,38 @@ Field details live in the handlers: `desktop/orbitd.py` (`Server.handler`, `Hub`
 | `app_icons`, `contact_photos` | Icons and pictures for the window |
 | `media_ctl`, `media_vol`, `media_seek` | Control the phone's media |
 | `ring`, `ring_stop`, `torch`, `ringer`, `dnd` | Find the phone (rings up to 45 s) and stop it, torch, ringer mode, Do Not Disturb |
-| `clip_set`, `phone_stats`, `adb_wifi` | Set the phone's clipboard, phone stats, enable wireless adb for mirroring |
+| `clip_set`, `phone_stats`, `adb_wifi` | Set the phone's clipboard, phone stats (also `volumes`: media, ring, notification, alarm, call 0–100; `full_in`: seconds to full while charging, -1 unknown), enable wireless adb for mirroring |
+| `stream_vol`, `storage_detail` | One of the phone's volumes (`stream`, `v` 0–100); what fills the phone (`total`, `free`, `photos`, `videos`, `audio`, `downloads` in bytes) |
+| `timer`, `alarm` | `secs` (1–86400) or `hour`/`minute`, and `label`: the phone rings it itself (exact when "Alarms & reminders" is allowed); one of each at a time. The reply's `msg` says what was set |
+| `backup` | Photo backup to this computer: `on` sets it; without `on` it only asks. Replies `on` and `note` (why it waits, if it does) |
 | `mirror` | `on`, `max` (longest side), `fps`: show the phone's screen on the computer, or stop (below) |
 
 **Computer → phone: events**: `alert`, `toast`, `received`, `clips`, `notes`, `snapshot`, `ack`.
+
+## Notes
+The computer keeps the notes (`~/.config/orbit/notes.json`); every phone and window gets the whole list as
+`{"t": "notes", "notes": [...]}` after any change (and `fresh`: the id of a note just written on the computer).
+A note:
+
+| Field | |
+|---|---|
+| `id` | 12 hex characters; a sender may choose it for a new note (anything else gets a new one) |
+| `title` | one line, up to 200 characters |
+| `text` | the body, up to 20000 characters; light markdown (`**bold**`, `_italic_`, `# heading`, `- item`) shown as typed by apps that don't draw it |
+| `done` | the whole note ticked off |
+| `time` | last change, seconds since 1970 |
+| `pinned` | listed first |
+| `items` | the checklist: up to 200 `{"text" (≤500), "done"}`; empty ones are dropped |
+| `remind` | when to remind, seconds since 1970; 0 = none. The computer shows a notification then; phones set their own alarm from it |
+| `reminded` | the computer has shown it; a new `remind` time sets it back to false |
+| `images` | up to 10 pictures, each the SHA-256 (64 lowercase hex) of a JPEG the computer keeps |
+
+- `note_save {note}` saves; fields a sender leaves out keep their stored value, so apps from before titles and
+  checklists (which send only `id`, `text`, `done`) never wipe them. Unknown fields are dropped, long ones clipped.
+  A note needs a title, text, an item or a picture: otherwise `{"ok": false, "msg": "Write something first"}`.
+- `note_delete {nid}` deletes. Pictures no note uses are deleted a while later (10 minutes, room for an undo).
+- `note_image {sha}` → `{"ok": true, "sha", "jpeg": <base64>}`: a note's picture, at most 1600 px on its longest side.
+- Window only: `note_image_put {path}` → `{"ok": true, "sha"}` stores a scaled private copy of a picture the user picked.
 
 ## The phone's screen
 1. The computer asks `{"t": "mirror", "on": true, "max": 1600, "fps": 60}`. The phone shows Android's own "share your screen?" question, every time.
@@ -121,6 +149,8 @@ A computer keeps every paired phone connected at once. Each has a short id (from
 
 ## The window socket (computer only)
 The computer's window talks to its background service over a Unix socket at `$XDG_RUNTIME_DIR/orbit/orbitd.sock`, one JSON object per line. The first line is a state snapshot. Requests carry an `id`, which the service uses for reply matching and strips before forwarding anything to the phone. Only the same user can open the socket.
+
+The window's own requests (not forwarded): `battery_log` (the shown phone's charge over two days: `[[unix time, percent, charging], …]`, kept in `battery.json`), `clip_forget` (`text`) and `clip_clear` (the clipboard history is memory only), plus the notes requests above.
 
 A connection whose first request is `{"t": "mirror"}` becomes the phone's screen: `J` (JSON) or `V` (a picture, from its age on) + a 4-byte length + the bytes come down, and `touch`/`nav`/`type` go up as lines. Closing it stops the capture.
 

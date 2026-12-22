@@ -23,6 +23,7 @@ PORT = 57471
 
 
 def main():
+    sys.stdout.reconfigure(encoding="utf-8")  # Windows consoles default to cp1252, which has no ✓
     import orbit_core as oc
     import websockets
     results = []

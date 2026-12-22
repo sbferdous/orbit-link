@@ -215,7 +215,8 @@ private fun OrbitLaptop(width: androidx.compose.ui.unit.Dp, wall: android.graphi
             val kind = if (stats?.optJSONObject("battery") == null) "desktop" else "laptop"
             val me = "${android.os.Build.MANUFACTURER.replaceFirstChar { it.uppercase() }} ${android.os.Build.MODEL}"
             OrbitMenu.show(
-                OrbitDevice(me, "phone", true, "this phone", own?.asImageBitmap()),
+                OrbitDevice(me, "phone", true, "this phone", own?.asImageBitmap(),
+                    PhoneDesign.of(android.os.Build.MANUFACTURER, android.os.Build.MODEL)),
                 listOf(OrbitDevice(name.ifEmpty { "Laptop" }, kind, online,
                     if (online) "online · CPU $cpu%" else "away", wall?.asImageBitmap())) +
                     others.map { c -> OrbitDevice(c.optString("name").ifEmpty { "Computer" }, "laptop", false, "tap to switch", null) } +
@@ -483,7 +484,12 @@ private fun Media(m: JSONObject?) {
                 .let { android.graphics.BitmapFactory.decodeByteArray(it, 0, it.size) }
         }
     }
-    Card(Modifier.fillMaxWidth()) {
+    var full by remember { mutableStateOf(false) }
+    if (full) LaptopPlayer(m, art, { a, ms ->
+        haptic.performHapticFeedback(HapticFeedbackType.VirtualKey)
+        OrbitLink.send(JSONObject().put("t", "media").put("player", player).put("a", a).apply { if (a == "seek") put("ms", ms) })
+    }) { full = false }
+    Card(Modifier.fillMaxWidth().clip(RoundedCornerShape(Orbit.Radius)).clickable(onClickLabel = "Open the player") { full = true }) {
         Column {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.size(52.dp).clip(RoundedCornerShape(10.dp)).background(Orbit.SurfaceHigh), contentAlignment = Alignment.Center) {
@@ -540,43 +546,5 @@ private fun clock(ms: Float): String { val s = (ms / 1000).toInt(); return "%d:%
 @Composable
 fun NotesSheet(close: () -> Unit) = androidx.compose.material3.ModalBottomSheet(onDismissRequest = close,
     containerColor = Orbit.Surface) {
-    Box(Modifier.padding(horizontal = 12.dp).padding(bottom = 24.dp)) { Notes() }
-}
-
-@Composable
-private fun Notes() {
-    val notes by OrbitLink.notes.collectAsState()
-    var text by remember { mutableStateOf("") }
-    val haptic = LocalHapticFeedback.current
-    fun save(n: JSONObject) = OrbitLink.send(JSONObject().put("t", "note_save").put("note", n))
-    Box(Modifier.fillMaxWidth()) {
-        Column {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.AutoMirrored.Rounded.StickyNote2, null, tint = Orbit.Violet, modifier = Modifier.size(20.dp))
-                Spacer(Modifier.width(12.dp))
-                Text("Notes", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                Text("shared with the laptop", color = Orbit.Dim, style = MaterialTheme.typography.labelSmall)
-            }
-            notes.take(40).forEach { n ->
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    androidx.compose.material3.Checkbox(n.optBoolean("done"), {
-                        haptic.performHapticFeedback(if (it) HapticFeedbackType.ToggleOn else HapticFeedbackType.ToggleOff)
-                        save(JSONObject(n.toString()).put("done", it))
-                    }, colors = androidx.compose.material3.CheckboxDefaults.colors(checkedColor = Orbit.Indigo, checkmarkColor = Orbit.OnAccent))
-                    Text(n.optString("text"), modifier = Modifier.weight(1f), maxLines = 3, overflow = TextOverflow.Ellipsis,
-                        color = if (n.optBoolean("done")) Orbit.Dim else Orbit.Text,
-                        textDecoration = if (n.optBoolean("done")) androidx.compose.ui.text.style.TextDecoration.LineThrough else null)
-                    IconButton(onClick = { OrbitLink.send(JSONObject().put("t", "note_delete").put("id", n.optString("id"))) }) {
-                        Icon(Icons.Rounded.Close, "Delete note", tint = Orbit.Dim, modifier = Modifier.size(18.dp))
-                    }
-                }
-            }
-            androidx.compose.material3.OutlinedTextField(text, { text = it }, Modifier.fillMaxWidth().padding(top = 6.dp),
-                placeholder = { Text("Add a note…") }, singleLine = true, shape = RoundedCornerShape(12.dp),
-                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Done),
-                keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = {
-                    if (text.isNotBlank()) { save(JSONObject().put("text", text.trim())); text = "" }
-                }))
-        }
-    }
+    Box(Modifier.padding(horizontal = 12.dp).padding(bottom = 24.dp)) { Notepad() }
 }

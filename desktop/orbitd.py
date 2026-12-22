@@ -31,6 +31,7 @@ DEVICES = os.path.join(CONF_DIR, "devices.json")
 PAIRING = os.path.join(CONF_DIR, "pairing.json")
 COMMANDS = os.path.join(CONF_DIR, "commands.json")
 NOTES = os.path.join(CONF_DIR, "notes.json")
+BATLOG = os.path.join(CONF_DIR, "battery.json")  # each phone's charge over the last two days, for the battery page
 WALLPAPER = os.path.join(CONF_DIR, "wallpaper")
 SCREEN = os.path.join(os.path.dirname(os.path.realpath(__file__)), "screen.py")
 PORT = 47391
@@ -78,17 +79,96 @@ def clean_command(c, taken):
     return {"id": cid, "name": name, "kind": kind, "cmd": cmd, "icon": icon, "confirm": bool(c.get("confirm"))}
 
 
+NOTE_IMAGES = os.path.join(CONF_DIR, "note-images")  # pictures in notes, <sha256>.jpg; a note keeps only the hash
+LATEST = 4102444800  # 2100-01-01: a time past this is garbage
+
+
+def _int(v):
+    try:
+        return int(v)
+    except (TypeError, ValueError, OverflowError):
+        return 0
+
+
 def clean_note(n, now):
-    """A note from either side -> stored form, or None. Keeps the id so edits replace the same note."""
+    """A note from either side -> stored form, or None. Keeps the id so edits replace the same note.
+    `text` stays the body and `done` the tick: phone apps from before titles and checklists still show both."""
     if not isinstance(n, dict):
         return None
-    text = str(n.get("text", "")).strip()[:2000]
-    if not text:
+    items = n.get("items") if isinstance(n.get("items"), list) else []
+    items = [{"text": str(i.get("text", "")).strip()[:500], "done": bool(i.get("done"))} for i in items[:200] if isinstance(i, dict)]
+    images = n.get("images") if isinstance(n.get("images"), list) else []
+    images = list(dict.fromkeys(s for s in images if isinstance(s, str) and re.fullmatch(r"[0-9a-f]{64}", s)))[:10]
+    title, text = " ".join(str(n.get("title", "")).split())[:200], str(n.get("text", "")).strip()[:20000]
+    items = [i for i in items if i["text"]]
+    if not (title or text or items or images):
         return None
     nid = str(n.get("id") or "")
     if not re.fullmatch(r"[0-9a-f]{12}", nid):
         nid = secrets.token_hex(6)
-    return {"id": nid, "text": text, "done": bool(n.get("done")), "time": int(n.get("time") or now)}
+    t, remind = _int(n.get("time")), _int(n.get("remind"))
+    return {"id": nid, "title": title, "text": text, "done": bool(n.get("done")), "time": t if 0 < t < LATEST else now,
+            "pinned": bool(n.get("pinned")), "items": items, "remind": remind if 0 < remind < LATEST else 0,
+            "reminded": bool(n.get("reminded")), "images": images}
+
+
+def next_reminder(notes):
+    """The note whose reminder rings next (one missed while the computer was off rings at once), or None."""
+    due = [n for n in notes if isinstance(n, dict) and type(n.get("remind")) is int and n["remind"] > 0
+           and not n.get("reminded") and not n.get("done")]
+    return min(due, key=lambda n: n["remind"], default=None)
+
+
+def store_note_image(path):
+    """A picture the window picked -> a private JPEG copy, at most 1600 px, named by its SHA-256. Runs on a thread."""
+    try:
+        import gi
+        gi.require_version("GdkPixbuf", "2.0")
+        from gi.repository import GdkPixbuf
+        fmt, w, h = GdkPixbuf.Pixbuf.get_file_info(path)
+        if not fmt or w * h > 100_000_000 or os.path.getsize(path) > 64 << 20:
+            return {"ok": False, "msg": "That isn't a picture Orbit Link can read"}
+        k = min(1, 1600 / max(w, h))
+        pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(path, max(1, round(w * k)), max(1, round(h * k)), True)
+        pb = pb.apply_embedded_orientation() or pb
+        if pb.get_has_alpha():  # JPEG has no alpha: flatten onto white, like paper
+            flat = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, False, 8, pb.get_width(), pb.get_height())
+            flat.fill(0xffffffff)
+            pb.composite(flat, 0, 0, pb.get_width(), pb.get_height(), 0, 0, 1, 1, GdkPixbuf.InterpType.NEAREST, 255)
+            pb = flat
+        ok, data = pb.save_to_bufferv("jpeg", ["quality"], ["85"])
+        data = bytes(data)
+    except Exception:  # noqa: BLE001 -- GLib.Error, no GdkPixbuf, a file that went away: say so, never crash
+        return {"ok": False, "msg": "Couldn't read that picture"}
+    sha = hashlib.sha256(data).hexdigest()
+    os.makedirs(NOTE_IMAGES, mode=0o700, exist_ok=True)
+    tmp = os.path.join(NOTE_IMAGES, sha + ".tmp")
+    with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as f:
+        f.write(data)
+    os.replace(tmp, os.path.join(NOTE_IMAGES, sha + ".jpg"))  # also new mtime: a picture put again isn't pruned yet
+    return {"ok": True, "sha": sha}
+
+
+def read_note_image(sha):
+    if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{64}", sha):
+        return {"ok": False, "msg": "No such picture"}
+    try:
+        with open(os.path.join(NOTE_IMAGES, sha + ".jpg"), "rb") as f:
+            return {"ok": True, "sha": sha, "jpeg": base64.b64encode(f.read()).decode()}
+    except OSError:
+        return {"ok": False, "msg": "That picture is gone"}
+
+
+def prune_note_images(notes, now, grace=600):
+    """Deletes pictures no note refers to. A fresh one (just attached, or its note just deleted) waits out
+    `grace` seconds first, for the save that uses it or an undo."""
+    used = {s for n in notes for s in n.get("images") or []}
+    for f in glob.glob(os.path.join(NOTE_IMAGES, "*.jpg")):
+        try:
+            if os.path.basename(f)[:-4] not in used and os.path.getmtime(f) < now - grace:
+                os.remove(f)
+        except OSError:
+            pass
 
 
 def command_argv(c, term):
@@ -266,6 +346,60 @@ def selftest():
     n = clean_note({"text": "  buy milk ", "id": "bad"}, 100)
     assert n["text"] == "buy milk" and len(n["id"]) == 12 and n["time"] == 100 and not n["done"]
     assert clean_note({"text": "x", "id": n["id"], "done": 1}, 5)["id"] == n["id"] and clean_note({"text": " "}, 1) is None
+    old = clean_note({"id": "0123456789ab", "text": "eggs", "done": True, "time": 50}, 99)  # an old phone's note
+    assert old == {"id": "0123456789ab", "title": "", "text": "eggs", "done": True, "time": 50, "pinned": False,
+                   "items": [], "remind": 0, "reminded": False, "images": []}
+    n = clean_note({"title": "a\nb " * 99, "text": "x" * 30000, "time": "soon", "remind": 10 ** 30, "evil": 1,
+                    "items": [{"text": " milk ", "done": 1}, {"text": ""}, "junk", {"text": "y" * 900}] + [{"text": "z"}] * 300,
+                    "images": ["a" * 64, "a" * 64, "../../etc/passwd", "A" * 64, 7, "b" * 63] + ["%064x" % i for i in range(20)]}, 7)
+    assert len(n["title"]) == 200 and "\n" not in n["title"] and len(n["text"]) == 20000 and n["time"] == 7 and "evil" not in n
+    assert n["remind"] == 0 and len(n["items"]) == 198 and n["items"][0] == {"text": "milk", "done": True}
+    assert len(n["items"][1]["text"]) == 500 and n["images"][:2] == ["a" * 64, "%064x" % 0] and len(n["images"]) == 10
+    assert clean_note({"items": [{"text": "bread"}]}, 1)["text"] == "" and clean_note({"title": " ", "items": "x"}, 1) is None
+    assert clean_note({"text": "x", "items": None, "images": {"a": 1}, "remind": "12"}, 1)["remind"] == 12
+    later, soon = {"id": "a", "remind": 500}, {"id": "b", "remind": 300}
+    assert next_reminder([later, soon, {"id": "c", "remind": 100, "reminded": True}, {"id": "d", "remind": 50, "done": True},
+                          {"id": "e", "remind": 0}, {"id": "f"}, {"id": "g", "remind": "9"}]) is soon
+    assert next_reminder([]) is None and next_reminder([{"id": "x", "remind": True}]) is None
+
+    async def notes_kept(d):  # an old phone's save keeps what it doesn't know about; pictures come and go
+        hub = Hub()
+        hub.broadcast = lambda ev: asyncio.sleep(0)
+        nid = (await hub.notes_op({"t": "note_save", "note": {"title": "Shop", "items": [{"text": "eggs"}], "remind": 50}},
+                                  False))["notes"][0]["id"]
+        await hub.notes_op({"t": "note_save", "note": {"id": nid, "reminded": True}}, False)
+        n = (await hub.notes_op({"t": "note_save", "note": {"id": nid, "text": "for Sunday", "done": True}}, True))["notes"][0]
+        assert n["title"] == "Shop" and n["items"] == [{"text": "eggs", "done": False}] and n["reminded"] and n["done"]
+        assert not (await hub.notes_op({"t": "note_save", "note": {"id": nid, "remind": 60}}, False))["notes"][0]["reminded"]
+        try:
+            import gi
+            gi.require_version("GdkPixbuf", "2.0")
+            from gi.repository import GdkPixbuf
+        except (ImportError, ValueError):
+            return
+        pb = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, True, 8, 2000, 1000)
+        pb.fill(0x3366ff80)
+        pb.savev(os.path.join(d, "big.png"), "png", [], [])
+        r = store_note_image(os.path.join(d, "big.png"))
+        f = os.path.join(NOTE_IMAGES, r["sha"] + ".jpg")
+        assert r["ok"] and GdkPixbuf.Pixbuf.get_file_info(f)[1:] == (1600, 800) and os.stat(f).st_mode & 0o777 == 0o600
+        assert not store_note_image(os.path.join(d, "notes.json"))["ok"] and not store_note_image(d + "/nope")["ok"]
+        assert read_note_image(r["sha"])["jpeg"] and not read_note_image("../notes")["ok"] and not read_note_image("f" * 64)["ok"]
+        await hub.notes_op({"t": "note_save", "note": {"id": nid, "images": [r["sha"]]}}, False)
+        prune_note_images(read_json(NOTES, []), time.time() + 3600)
+        assert os.path.exists(f)  # in use
+        await hub.notes_op({"t": "note_delete", "nid": nid}, False)
+        assert read_json(NOTES, []) == [] and os.path.exists(f)  # deleted just now: kept a while for an undo
+        prune_note_images([], time.time() + 3600)
+        assert not os.path.exists(f)
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        was = NOTES, NOTE_IMAGES
+        globals().update(NOTES=os.path.join(d, "notes.json"), NOTE_IMAGES=os.path.join(d, "img"))
+        try:
+            asyncio.run(notes_kept(d))
+        finally:
+            globals().update(NOTES=was[0], NOTE_IMAGES=was[1])
     good = clean_command({"name": " Update ", "kind": "terminal", "cmd": "sudo dnf upgrade", "icon": "nope"}, {"update"})
     assert good == {"id": "update-2", "name": "Update", "kind": "terminal", "cmd": "sudo dnf upgrade",
                     "icon": "terminal", "confirm": False}
@@ -607,7 +741,7 @@ class Laptop:
                 md = props.get("Metadata", {})
                 art = md.get("mpris:artUrl", "") or ""
                 item = {"player": n, "status": props.get("PlaybackStatus", ""), "title": md.get("xesam:title", ""),
-                        "artist": ", ".join(md.get("xesam:artist", []) or []),
+                        "artist": ", ".join(md.get("xesam:artist", []) or []), "album": md.get("xesam:album", "") or "",
                         "pos": int(props.get("Position", 0) or 0) // 1000, "len": int(md.get("mpris:length", 0) or 0) // 1000,
                         "art": hashlib.sha256(art.encode()).hexdigest()[:12] if art.startswith("file://") else "",
                         "seek": bool(props.get("CanSeek")) and bool(md.get("mpris:trackid"))}
@@ -923,7 +1057,8 @@ MAX_FILE = 4 * 1024 ** 3
 # requests the Orbit window may pass on to the phone; nothing else is forwarded
 TO_PHONE = {"sms_threads", "sms_thread", "sms_send", "ring", "ring_stop", "notif_reply", "notif_dismiss", "notif_action",
             "media_ctl", "clip_set", "phone_stats", "ringer", "dnd", "torch", "media_vol", "media_seek",
-            "adb_wifi", "gallery", "photo", "calls", "call", "albums", "app_icons", "contact_photos", "files", "pull"}
+            "adb_wifi", "gallery", "photo", "calls", "call", "albums", "app_icons", "contact_photos", "files", "pull",
+            "backup", "timer", "alarm", "stream_vol", "storage_detail"}
 ART = os.path.join(RUN_DIR, "art.jpg")
 
 
@@ -1254,30 +1389,81 @@ class Hub:
             self.pipes.pop(fid, None)
         return True
 
+    def log_battery(self, pid, level, charging):
+        """A point each time the charge or charging changes; two days kept."""
+        if not 0 <= level <= 100:
+            return
+        log = read_json(BATLOG, {})
+        mine = log.get(pid, [])
+        if mine and mine[-1][1:] == [level, charging]:
+            return
+        now = int(time.time())
+        log[pid] = [x for x in mine if x[0] > now - 2 * 86400][-1500:] + [[now, level, charging]]
+        write_json(BATLOG, log)
+
     async def clipped(self, text, source):
         self.clips = ([{"text": text[:5000], "from": source, "time": int(time.time())}]
                       + [c for c in self.clips if c["text"] != text[:5000]])[:12]
         await self.broadcast({"t": "clips", "clips": self.clips})
+
+    replan = None  # set while the reminder clock runs: a notes change wakes it to look again
+
+    async def reminders(self):
+        """Each note's reminder, once, as a desktop notification (phones ring their own alarm from the same field).
+        Sleeps until the next one, at most a minute, and looks again after every notes change."""
+        self.replan = asyncio.Event()
+        while True:
+            try:
+                n = next_reminder(read_json(NOTES, []))
+                wait = 60 if n is None else min(60, n["remind"] - time.time())
+                if wait <= 0:
+                    lines = (re.sub(r"^[#\-*\s]+|\*\*", "", l).strip() for l in str(n.get("text", "")).splitlines())
+                    head = n.get("title") or next((l for l in lines if l), "") or "Note"
+                    await notify(head[:120], "Reminder from your notes")
+                    if not (await self.notes_op({"t": "note_save", "note": {"id": n["id"], "reminded": True}}, False))["ok"]:
+                        await asyncio.sleep(60)  # couldn't mark it: don't ring again at once
+                    continue
+                self.replan.clear()
+                await asyncio.wait_for(self.replan.wait(), wait)
+            except asyncio.TimeoutError:
+                pass
+            except Exception as e:  # noqa: BLE001 -- a bad notes file must not stop reminders for good
+                print(f"orbitd: reminders: {e!r}", file=sys.stderr, flush=True)
+                await asyncio.sleep(60)
 
     async def notes_op(self, m, from_phone):
         """notes / note_save / note_delete from the window or the phone; both sides see every change."""
         notes = read_json(NOTES, [])
         t = m.get("t")
         if t == "note_save":
-            n = clean_note(m.get("note"), int(time.time()))
+            got = m.get("note")
+            i = next((i for i, x in enumerate(notes) if isinstance(got, dict) and x["id"] == got.get("id")), None)
+            old = notes[i] if i is not None else {}
+            # what a sender leaves out keeps its value: phone apps from before checklists send only id, text, done
+            n = clean_note({**old, **got} if isinstance(got, dict) else got, int(time.time()))
             if not n:
                 return {"ok": False, "msg": "Write something first"}
-            i = next((i for i, x in enumerate(notes) if x["id"] == n["id"]), None)
+            if old and n["remind"] != old.get("remind"):
+                n["reminded"] = False  # a new time rings again
             new = i is None
             if new:
                 notes.insert(0, n)
             else:
                 notes[i] = n
         elif t == "note_delete":
-            new, notes = False, [x for x in notes if x["id"] != m.get("nid", m.get("id"))]  # window requests use "id" for replies
+            nid = m.get("nid", m.get("id"))  # window requests use "id" for replies
+            for s in [s for x in notes if x["id"] == nid for s in x.get("images") or []]:
+                try:  # its pictures wait out the grace time again, for an undo
+                    os.utime(os.path.join(NOTE_IMAGES, s + ".jpg"))
+                except OSError:
+                    pass
+            new, notes = False, [x for x in notes if x["id"] != nid]
         else:
             return {"ok": True, "notes": notes}
         write_json(NOTES, notes)
+        prune_note_images(notes, time.time())
+        if self.replan:
+            self.replan.set()
         await self.broadcast({"t": "notes", "notes": notes})
         for ph in list(self.phones.values()):  # every phone keeps the same notes
             try:  # "fresh" makes the phone ring a notification for a note written on the laptop
@@ -1401,9 +1587,11 @@ class Hub:
             return True
         if t == "phone":
             old = p.card()
+            self.log_battery(p.pid, int(m.get("battery", -1)), bool(m.get("charging")))
             p.info = {"battery": int(m.get("battery", -1)), "charging": bool(m.get("charging")),
                       "net": clip(m.get("net"), 20), "signal": int(m.get("signal", -1)),
-                      "wifi": clip(m.get("wifi"), 64)}
+                      "wifi": clip(m.get("wifi"), 64), "maker": clip(m.get("maker"), 40),
+                      "model": clip(m.get("model"), 60)}
             if p.card() != old:
                 await self.peers()
             if not shown:
@@ -1460,7 +1648,7 @@ class Hub:
                     os.replace(ART + ".tmp", ART)
                     self.art_id = art_id
             p.media = None if m.get("none") else {
-                "title": clip(m.get("title"), 200), "artist": clip(m.get("artist"), 200),
+                "title": clip(m.get("title"), 200), "artist": clip(m.get("artist"), 200), "album": clip(m.get("album"), 200),
                 "playing": bool(m.get("playing")), "pos": int(m.get("pos") or 0), "dur": int(m.get("dur") or 0),
                 "app": clip(m.get("app"), 80), "at": time.time(),
                 "art": ART if art_id and art_id == getattr(self, "art_id", "") else "",
@@ -1634,10 +1822,20 @@ class Hub:
         t = m.get("t")
         if t == "clip_set":
             await self.clipped(str(m.get("text", "")), "laptop")
+        if t in ("clip_forget", "clip_clear"):  # one item (by its text) or all of them
+            self.clips = [c for c in self.clips if t == "clip_forget" and c["text"] != str(m.get("text", ""))[:5000]]
+            await self.broadcast({"t": "clips", "clips": self.clips})
+            return {"ok": True}
+        if t == "battery_log":  # the shown phone's charge: [[unix time, percent, charging], ...]
+            return {"ok": True, "log": read_json(BATLOG, {}).get(self.cur or "", [])}
         if t in TO_PHONE:
             return await self.ask({k: v for k, v in m.items() if k != "id"})
         if t in ("notes", "note_save", "note_delete"):
             return await self.notes_op(m, False)
+        if t == "note_image":
+            return read_note_image(m.get("sha"))
+        if t == "note_image_put":  # a picture the window picked, for a note
+            return await asyncio.to_thread(store_note_image, str(m.get("path", "")))
         if t == "lapart":
             return {"ok": True, **self.server.laptop.media_art(m.get("id"))}
         if t == "use_phone":
@@ -1700,6 +1898,7 @@ class Hub:
         if read_json(AWAKE, {}).get("on"):
             await self.awake.set(True)  # survive a restart of the service
         await self.awake.tray()
+        self.reminder = asyncio.create_task(self.reminders())  # kept: tasks need a reference
 
 
 # ---------------- server ----------------
@@ -1933,6 +2132,8 @@ class Server:
             return {"t": "ack", "ok": ok, "msg": "" if ok else out}
         elif t in ("notes", "note_save", "note_delete"):
             return {"t": "notes", **await self.hub.notes_op(m, True)}
+        elif t == "note_image":  # the phone has only the hash of a picture in a note
+            return {"t": "note_image", **read_note_image(m.get("sha"))}
         elif t == "lapart":
             return {"t": "lapart", **self.laptop.media_art(m.get("id"))}
         elif t == "media" and m.get("a") == "seek":

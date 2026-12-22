@@ -27,6 +27,7 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.BatteryManager
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -58,6 +59,7 @@ object PhoneSide {
         if (::app.isInitialized) return
         app = ctx.applicationContext
         PhoneControls.init(app)
+        Clock.init(app)
         val nm = app.getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(NotificationChannel(CH_LINK, "Connection", NotificationManager.IMPORTANCE_MIN))
         nm.createNotificationChannel(NotificationChannel(CH_ALERT, "From the laptop", NotificationManager.IMPORTANCE_DEFAULT))
@@ -93,6 +95,7 @@ object PhoneSide {
         val m = JSONObject().put("t", "phone").put("battery", if (level >= 0) level * 100 / scale else -1)
             .put("charging", status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL)
             .put("net", net).put("signal", signal).put("wifi", if (wifi) "Wi-Fi" else "")
+            .put("maker", Build.MANUFACTURER).put("model", Build.MODEL)  // so the computer draws this phone's design
         val s = m.toString()
         if (s != lastPhone && OrbitLink.online) { lastPhone = s; OrbitLink.send(m) }
     }
@@ -249,6 +252,7 @@ object PhoneSide {
         val m = JSONObject().put("t", "media")
             .put("title", md.getString(MediaMetadata.METADATA_KEY_TITLE) ?: "")
             .put("artist", md.getString(MediaMetadata.METADATA_KEY_ARTIST) ?: md.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST) ?: "")
+            .put("album", md.getString(MediaMetadata.METADATA_KEY_ALBUM) ?: "")  // finds the right lyrics
             .put("playing", playing).put("pos", pos).put("dur", md.getLong(MediaMetadata.METADATA_KEY_DURATION))
             .put("app", label).put("vol", PhoneControls.mediaVolume())
             .put("seek", (ps?.actions ?: 0L) and PlaybackState.ACTION_SEEK_TO != 0L)
@@ -583,6 +587,18 @@ object PhoneSide {
             "share_text" -> Peers.received(m.optString("from_name").ifEmpty { "Another phone" }, m.optString("text"))
             "calls" -> PhoneControls.calls(m.optInt("n", 8))
             "call" -> PhoneControls.call(m.optString("number"))
+            "stream_vol" -> PhoneControls.streamVol(m.optString("stream"), m.optInt("v"))
+            "storage_detail" -> PhoneControls.storageDetail()
+            "timer" -> Clock.timer(m.optInt("secs"), m.optString("label"))
+            "alarm" -> Clock.alarm(m.optInt("hour", -1), m.optInt("minute", -1), m.optString("label"))
+            "backup" -> {  // the computer's switch; without "on" it only asks
+                if (m.has("on") && m.optBoolean("on") && !PhoneSide.granted(PhoneControls.PHOTOS))
+                    JSONObject().put("ok", false).put("msg", "Allow photos and videos for Orbit Link on the phone first")
+                else {
+                    if (m.has("on")) PhotoBackup.set(m.optBoolean("on"))
+                    JSONObject().put("ok", true).put("on", PhotoBackup.wanted()).put("note", PhotoBackup.status.value)
+                }
+            }
             else -> JSONObject().put("ok", false).put("msg", "Unknown request")
         }
     }.getOrElse { JSONObject().put("ok", false).put("msg", it.message ?: "Failed on the phone") }

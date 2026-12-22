@@ -462,9 +462,23 @@ async fn notes(t: &str, m: &Value, hub: &Shared) -> Value {
     let mut notes = store::read_json(&path, json!([])).as_array().cloned().unwrap_or_default();
     match t {
         "note_save" => {
-            let Some(n) = store::clean_note(&m["note"], store::now()) else { return json!({"ok": false, "msg": "Write something first"}) };
-            match notes.iter().position(|x| x["id"] == n["id"]) {
-                Some(i) => notes[i] = n,
+            let got = &m["note"];
+            let at = notes.iter().position(|x| got.get("id").is_some_and(|id| x["id"] == *id));
+            // what a sender leaves out keeps its value: phone apps from before checklists send only id, text, done
+            let mut merged = at.map(|i| notes[i].clone()).unwrap_or_else(|| json!({}));
+            if let (Some(o), Some(g)) = (merged.as_object_mut(), got.as_object()) {
+                o.extend(g.iter().map(|(k, v)| (k.clone(), v.clone())));
+            }
+            let Some(mut n) = store::clean_note(if got.is_object() { &merged } else { got }, store::now()) else {
+                return json!({"ok": false, "msg": "Write something first"});
+            };
+            match at {
+                Some(i) => {
+                    if n["remind"] != notes[i]["remind"] {
+                        n["reminded"] = json!(false); // a new time rings again
+                    }
+                    notes[i] = n
+                }
                 None => notes.insert(0, n),
             }
         }

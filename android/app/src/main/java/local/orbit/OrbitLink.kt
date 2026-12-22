@@ -87,6 +87,7 @@ object OrbitLink {
     val commands = MutableStateFlow<List<JSONObject>>(emptyList())
     /** Notes shared with the laptop (the laptop keeps them). */
     val notes = MutableStateFlow<List<JSONObject>>(emptyList())
+    val openNotes = MutableStateFlow(false)  // a note's reminder was tapped: show the notes
     val icons = MutableStateFlow<Map<String, Bitmap?>>(emptyMap())
     val toast = MutableStateFlow<String?>(null)
     /** The laptop's desktop wallpaper, drawn on the laptop on Home; refetched only when the laptop says it changed. */
@@ -379,7 +380,7 @@ object OrbitLink {
                 PhoneSide.onConnected()
                 if (foreground) send(JSONObject().put("t", "subscribe"))
                 request(JSONObject().put("t", "commands")) { r -> commands.value = r.optJSONArray("commands").objects() }
-                request(JSONObject().put("t", "notes")) { r -> notes.value = r.optJSONArray("notes").objects() }
+                request(JSONObject().put("t", "notes")) { r -> notes.value = r.optJSONArray("notes").objects(); Clock.notes(notes.value) }
                 request(JSONObject().put("t", "apps")) { r -> apps.value = r.optJSONArray("apps").objects() }
                 scope.launch { sendWallpaperIfChanged() }
                 PhotoBackup.kick()
@@ -394,8 +395,9 @@ object OrbitLink {
             "alert" -> PhoneSide.alert(m.optString("title"), m.optString("text"))
             "notes" -> {
                 notes.value = m.optJSONArray("notes").objects()
+                Clock.notes(notes.value)
                 notes.value.firstOrNull { it.optString("id") == m.optString("fresh") }?.let {
-                    PhoneSide.alert("Note from your laptop", it.optString("text"))
+                    PhoneSide.alert("Note from your laptop", it.optString("title").ifBlank { it.optString("text") })
                 }
             }
             "file_begin", "file_chunk", "file_end" -> PhoneSide.fileEvent(m)

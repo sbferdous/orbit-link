@@ -15,6 +15,7 @@ import android.media.AudioManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.TrafficStats
+import android.os.Build
 import android.os.BatteryManager
 import android.os.Environment
 import android.os.Handler
@@ -123,6 +124,41 @@ object PhoneControls {
             .put("dnd", nm.currentInterruptionFilter > NotificationManager.INTERRUPTION_FILTER_ALL)
             .put("torch", torchOn).put("has_torch", torchId != null)
             .put("vol", am.getStreamVolume(AudioManager.STREAM_MUSIC) * 100 / am.getStreamMaxVolume(AudioManager.STREAM_MUSIC))
+            .put("volumes", JSONObject().apply { for ((k, s) in STREAMS) put(k, am.getStreamVolume(s) * 100 / am.getStreamMaxVolume(s)) })
+            .put("full_in", if (Build.VERSION.SDK_INT >= 28) bm.computeChargeTimeRemaining().let { if (it > 0) it / 1000 else -1 } else -1)
+    }
+
+    private val STREAMS = mapOf("media" to AudioManager.STREAM_MUSIC, "ring" to AudioManager.STREAM_RING,
+        "notification" to AudioManager.STREAM_NOTIFICATION, "alarm" to AudioManager.STREAM_ALARM,
+        "call" to AudioManager.STREAM_VOICE_CALL)
+
+    /** One of the phone's volumes, 0..100. Ring and notifications can't change while Do not disturb holds them. */
+    fun streamVol(name: String, pct: Int): JSONObject {
+        val s = STREAMS[name] ?: return ok(false, "No such volume")
+        val am = app.getSystemService(AudioManager::class.java)
+        val min = if (Build.VERSION.SDK_INT >= 28) am.getStreamMinVolume(s) else 0
+        val max = am.getStreamMaxVolume(s)
+        return runCatching { am.setStreamVolume(s, ((pct.coerceIn(0, 100) * max + 50) / 100).coerceAtLeast(min), 0); ok() }
+            .getOrElse { ok(false, "Turn off Do not disturb to change this volume") }
+    }
+
+    /** What fills the phone: photos, videos, music and downloads by size (from the media index), the rest as other. */
+    fun storageDetail(): JSONObject {
+        val st = StatFs(Environment.getDataDirectory().path)
+        val out = JSONObject().put("ok", true).put("total", st.totalBytes).put("free", st.availableBytes)
+        if (!PhoneSide.granted(PHOTOS)) return out.put("msg", "Allow photos and videos for Orbit Link to see what fills the phone")
+        fun sum(uri: android.net.Uri) = runCatching {
+            app.contentResolver.query(uri, arrayOf(MediaStore.MediaColumns.SIZE), null, null, null)?.use { c ->
+                var n = 0L
+                while (c.moveToNext()) n += c.getLong(0)
+                n
+            } ?: 0L
+        }.getOrDefault(0L)
+        return out.put("photos", sum(MediaStore.Images.Media.EXTERNAL_CONTENT_URI))
+            .put("videos", sum(MediaStore.Video.Media.EXTERNAL_CONTENT_URI))
+            .put("audio", sum(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI))
+            // shortcut: Android 13+ shows an app only its own downloads and music without more permissions; the rest counts as other
+            .put("downloads", sum(MediaStore.Downloads.EXTERNAL_CONTENT_URI))
     }
 
     fun mediaVolume(): Int {

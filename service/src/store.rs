@@ -150,15 +150,35 @@ pub fn host() -> String {
 }
 
 /// A note from either side -> stored form, or None. Keeps a valid id so edits replace the same note.
+const LATEST: u64 = 4_102_444_800; // 2100-01-01: a time past this is garbage
+
+/// A note from either side -> stored form, or None; the same rules as orbitd.py's clean_note. `text` stays the
+/// body and `done` the tick, so phone apps from before titles and checklists still show both.
 pub fn clean_note(n: &Value, now: u64) -> Option<Value> {
-    let text: String = n.get("text")?.as_str()?.trim().chars().take(2000).collect();
-    if text.is_empty() {
+    let int = |k: &str| n.get(k).and_then(|v| v.as_u64().or_else(|| v.as_f64().filter(|f| *f >= 0.0).map(|f| f as u64))).unwrap_or(0);
+    let flag = |k: &str| n.get(k).and_then(Value::as_bool).unwrap_or(false);
+    let title: String = n.get("title").and_then(Value::as_str).unwrap_or("").split_whitespace().collect::<Vec<_>>().join(" ")
+        .chars().take(200).collect();
+    let text: String = n.get("text").and_then(Value::as_str).unwrap_or("").trim().chars().take(20000).collect();
+    let items: Vec<Value> = n.get("items").and_then(Value::as_array).map(|a| a.iter().take(200).filter(|i| i.is_object())
+        .map(|i| json!({"text": i.get("text").and_then(Value::as_str).unwrap_or("").trim().chars().take(500).collect::<String>(),
+                        "done": i.get("done").and_then(Value::as_bool).unwrap_or(false)}))
+        .filter(|i| i["text"] != "").collect()).unwrap_or_default();
+    let mut images: Vec<String> = Vec::new();
+    for s in n.get("images").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str) {
+        if s.len() == 64 && s.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)) && !images.iter().any(|x| x == s) && images.len() < 10 {
+            images.push(s.to_owned());
+        }
+    }
+    if title.is_empty() && text.is_empty() && items.is_empty() && images.is_empty() {
         return None;
     }
     let id = n.get("id").and_then(Value::as_str).filter(|s| s.len() == 12 && s.bytes().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()))
         .map(str::to_owned).unwrap_or_else(|| random_hex(6));
-    Some(json!({"id": id, "text": text, "done": n.get("done").and_then(Value::as_bool).unwrap_or(false),
-                "time": n.get("time").and_then(Value::as_u64).unwrap_or(now)}))
+    let (t, remind) = (int("time"), int("remind"));
+    Some(json!({"id": id, "title": title, "text": text, "done": flag("done"), "time": if t > 0 && t < LATEST { t } else { now },
+                "pinned": flag("pinned"), "items": items, "remind": if remind > 0 && remind < LATEST { remind } else { 0 },
+                "reminded": flag("reminded"), "images": images}))
 }
 
 #[cfg(test)]
@@ -181,6 +201,17 @@ mod tests {
         let n = clean_note(&json!({"text": "milk", "id": "0123456789ab"}), 7).unwrap();
         assert_eq!((n["id"].as_str(), n["time"].as_u64()), (Some("0123456789ab"), Some(7)));
         assert_ne!(clean_note(&json!({"text": "x", "id": "../../etc"}), 1).unwrap()["id"], "../../etc");
+        // titles, checklists, reminders and pictures; garbage dropped, sizes capped
+        let full = clean_note(&json!({"title": "  Shop   list ", "items": [{"text": " milk ", "done": true}, {"text": "  "}, 5],
+            "remind": 1_900_000_000u64, "images": ["a".repeat(64), "a".repeat(64), "../x", "A".repeat(64)], "pinned": true,
+            "time": 9_999_999_999u64, "evil": 1}), 7).unwrap();
+        assert_eq!(full["title"], "Shop list");
+        assert_eq!(full["items"], json!([{"text": "milk", "done": true}]));
+        assert_eq!(full["images"], json!(["a".repeat(64)]));
+        assert_eq!((full["remind"].as_u64(), full["time"].as_u64(), full["pinned"].as_bool()), (Some(1_900_000_000), Some(7), Some(true)));
+        assert!(full.get("evil").is_none());
+        assert!(clean_note(&json!({"items": [{"text": "bread"}]}), 1).is_some());
+        assert_eq!(clean_note(&json!({"text": "x".repeat(30000)}), 1).unwrap()["text"].as_str().unwrap().len(), 20000);
     }
 
     #[test]

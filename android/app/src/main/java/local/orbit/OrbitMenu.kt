@@ -53,8 +53,62 @@ import kotlin.math.sqrt
  * out to its orbit; swipe to swing the view round to another device; tap one to pick it.
  */
 
-/** One device in the menu. kind: phone, laptop or desktop. */
-class OrbitDevice(val name: String, val kind: String, val online: Boolean, val status: String, val screen: ImageBitmap?)
+/** One device in the menu. kind: phone, laptop or desktop. A phone is drawn in its own design. */
+class OrbitDevice(val name: String, val kind: String, val online: Boolean, val status: String, val screen: ImageBitmap?,
+                  val design: PhoneDesign = PhoneDesign.of("", name))
+
+/**
+ * How a phone looks from the front: corner roundness (of its width), camera cut-out (island, notch, waterdrop,
+ * hole, hole-left or none) and a Home button. The same rules as desktop/phones.py; keep the two in step.
+ */
+class PhoneDesign(val corner: Float, val cut: String, val home: Boolean = false) {
+    companion object {
+        fun of(maker: String, model: String): PhoneDesign {
+            var mk = maker.trim().lowercase()
+            val md = model.trim().lowercase()
+            if (mk.isEmpty() && md.isNotEmpty()) mk = md.substringBefore(' ')
+            return when {
+                mk == "apple" || md.startsWith("iphone") -> iphone(md)
+                mk == "google" || md.startsWith("pixel") -> PhoneDesign(.16f, "hole")
+                mk == "samsung" || md.startsWith("sm-") || md.startsWith("galaxy") -> PhoneDesign(
+                    if (Regex("sm-s9\\d8|sm-g998").containsMatchIn(md) || "ultra" in md) .05f else .12f,
+                    if (Regex("sm-a[01]").containsMatchIn(md)) "waterdrop" else "hole")
+                mk == "motorola" || md.startsWith("moto") -> PhoneDesign(if ("edge" in md) .17f else .13f, "hole")
+                mk == "oneplus" -> PhoneDesign(.15f,
+                    if (Regex("oneplus (8|9|10|11|12)\\b|cph2(4|5[0-8])").containsMatchIn(md)) "hole-left" else "hole")
+                mk == "nothing" -> PhoneDesign(.14f,
+                    if (Regex("phone \\(?[12]\\)?$|^a06[35]$").containsMatchIn(md)) "hole-left" else "hole")
+                else -> PhoneDesign(.145f, "hole")
+            }
+        }
+
+        private fun iphone(md: String): PhoneDesign {
+            val id = Regex("iphone(\\d+),(\\d+)").matchEntire(md.replace(" ", ""))
+            val gen: String = if (id != null) {
+                val (a, b) = id.destructured.toList().map { it.toInt() }
+                when {
+                    a to b in setOf(12 to 8, 14 to 6) -> "se"
+                    a == 17 && b == 5 -> "16e"
+                    else -> mapOf(10 to "x", 11 to "xs", 12 to "11", 13 to "12", 14 to "13",
+                        15 to if (b in 2..3) "14pro" else "14", 16 to if (b in 1..2) "15pro" else "15", 17 to "16",
+                        18 to "17")[a] ?: "16"
+                }
+            } else {
+                val m = Regex("iphone\\s*(se|x[sr]?|\\d+e?)\\s*(pro|plus|max|mini|air)?").find(md)
+                when {
+                    md.startsWith("iphone air") -> "17"
+                    m == null -> "16"
+                    m.groupValues[1] == "se" -> "se"
+                    else -> m.groupValues[1] + if (m.groupValues[2] == "pro") "pro" else ""
+                }
+            }
+            if (gen == "se") return PhoneDesign(.13f, "none", home = true)
+            val num = Regex("^\\d+").find(gen)?.value?.toInt() ?: 10
+            val island = gen != "16e" && (num >= 15 || (num == 14 && gen.endsWith("pro")))
+            return PhoneDesign(.17f, if (island) "island" else "notch")
+        }
+    }
+}
 
 /** A damped spring in closed form, so every frame is exact. */
 internal class Spring(val from: Float, val to: Float, val t0: Double, val w: Double = 15.0, val z: Double = .8) {
@@ -300,11 +354,22 @@ private fun DrawScope.model(d: OrbitDevice, x: Float, y: Float, k: Float, alpha:
         when (d.kind) {
             "phone" -> {
                 val w = 66f; val h = 142f
-                drawRoundRect(shadow, Offset(-w / 2, -h / 2 + 7), Size(w, h), CornerRadius(14f))
-                drawRoundRect(Color(0xFF0B0C0D), Offset(-w / 2, -h / 2), Size(w, h), CornerRadius(14f))
-                drawRoundRect(rim, Offset(-w / 2, -h / 2), Size(w, h), CornerRadius(14f), style = Stroke(1f))
-                screen(d.screen, Rect(-w / 2 + 3, -h / 2 + 3, w / 2 - 3, h / 2 - 3), 11.5f, look)
-                drawCircle(Color.Black, 2.5f, Offset(0f, -h / 2 + 10.5f))
+                val g = d.design
+                val r = CornerRadius(g.corner * w)
+                drawRoundRect(shadow, Offset(-w / 2, -h / 2 + 7), Size(w, h), r)
+                drawRoundRect(Color(0xFF0B0C0D), Offset(-w / 2, -h / 2), Size(w, h), r)
+                drawRoundRect(rim, Offset(-w / 2, -h / 2), Size(w, h), r, style = Stroke(1f))
+                val bezel = if (g.home) 13f else 3f  // iPhone SE: wide bezels, a Home button below
+                val top = -h / 2 + bezel
+                screen(d.screen, Rect(-w / 2 + 3, top, w / 2 - 3, h / 2 - bezel), if (g.home) 2f else maxOf(2f, g.corner * w - 2.5f), look)
+                when (g.cut) {
+                    "island" -> drawRoundRect(Color.Black, Offset(-w * .15f, top + 3), Size(w * .3f, 4.5f), CornerRadius(2.25f))
+                    "notch" -> drawRoundRect(Color.Black, Offset(-w * .22f, top - 2), Size(w * .44f, 7f), CornerRadius(2.5f))
+                    "waterdrop" -> drawCircle(Color.Black, 2.5f, Offset(0f, top + 1.5f))
+                    "hole" -> drawCircle(Color.Black, 2.5f, Offset(0f, top + 7.5f))
+                    "hole-left" -> drawCircle(Color.Black, 2.5f, Offset(-w / 2 + 10.5f, top + 7.5f))
+                }
+                if (g.home) drawCircle(rim, 4.5f, Offset(0f, h / 2 - 6.5f), style = Stroke(.8f))
             }
             "laptop" -> {
                 val lw = 150f; val lh = 96f; val top = -52f

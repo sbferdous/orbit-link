@@ -442,6 +442,16 @@ def main():
             check("phone answers (its stats)", until(lambda: w.ask(t="phone_stats").get("ok", True) is not False))
             w.ask(t="note_save", note={"text": "e2e note"})
             check("notes are kept", any(n["text"] == "e2e note" for n in w.ask(t="notes")["notes"]))
+            # the cards, full size: every volume, what fills the phone, timer and alarm rung by the phone, backup switch
+            st = w.ask(t="phone_stats")
+            check("cards: the phone sends all its volumes", {"media", "ring", "alarm"} <= set(st.get("volumes") or {}))
+            check("cards: what fills the phone", w.ask(t="storage_detail").get("total", 0) > 0)
+            p.adb("shell", "pm", "grant", p.PKG, "android.permission.POST_NOTIFICATIONS", check=False)
+            r = w.ask(t="timer", secs=900, label="e2e tea")
+            check("timer: set on the phone, which shows it counting down", r.get("ok") and until(
+                lambda: b"e2e tea" in p.adb("shell", "dumpsys notification --noredact", check=False).stdout, 10))
+            check("alarm: set on the phone", w.ask(t="alarm", hour=6, minute=45).get("msg", "").startswith("Alarm set"))
+            check("backup: the computer's switch reads the phone's", "on" in w.ask(t="backup"))
             p.adb("shell", "rm", "-f", "/sdcard/Download/Orbit/hello.txt")  # shared storage outlives a reinstall
             with open(d + "/hello.txt", "w") as f:
                 f.write("from the laptop")
@@ -569,7 +579,7 @@ def main():
         finally:
             svc.terminate()
             rest = svc.communicate()[0]
-            if len(results) < 36 or not all(results):
+            if len(results) < 41 or not all(results):
                 log.seek(0)
                 print("--- service\n" + rest[-3000:] + log.read()[-3000:])
                 print("--- phone's screen\n" + " | ".join(re.findall(r'text="([^"]+)"', p.screen_text())))
