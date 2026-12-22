@@ -1,23 +1,51 @@
-//! Try the core by hand: `orbit-node listen DIR`, then on another device `orbit-node ping DIR ID`.
+//! Try the core by hand. `orbit-node DIR` shows a pairing code and waits; `orbit-node DIR join CODE` pairs;
+//! `orbit-node DIR send ID FILE` sends a file; `orbit-node DIR ask ID JSON` asks something. Answers every
+//! request with {"ok":true,"echo":…} and says yes to every permission.
 use std::path::PathBuf;
+use std::sync::Arc;
+
+struct Cli;
+impl orbit_core::Platform for Cli {
+    fn handle(&self, from: String, request: String) -> String {
+        println!("{} asks {request}", &from[..8]);
+        serde_json::json!({"ok": true, "echo": request}).to_string()
+    }
+    fn event(&self, from: String, event: String) {
+        println!("{} says {event}", &from[..8]);
+    }
+    fn ask(&self, from: String, capability: String) -> Option<bool> {
+        println!("{} may use {capability}: yes", &from[..8]);
+        Some(true)
+    }
+    fn file(&self, from: String, name: String, path: String) {
+        println!("{} sent {name} → {path}", &from[..8]);
+    }
+    fn progress(&self, _: String, _: u64, _: u64) {}
+    fn changed(&self) {}
+}
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let a: Vec<String> = std::env::args().collect();
-    let (cmd, dir) = (a.get(1).map(String::as_str), PathBuf::from(a.get(2).cloned().unwrap_or_else(|| ".orbit-node".into())));
-    let node = orbit_core::Node::start(&dir).await?;
-    match cmd {
-        Some("listen") => {
-            println!("{}", node.id());
-            println!("online: {}", node.online(15).await);
+    let dir = PathBuf::from(a.get(1).cloned().unwrap_or_else(|| ".orbit-node".into()));
+    let host = std::fs::read_to_string("/etc/hostname").unwrap_or_default();
+    let me = orbit_core::Info { name: host.trim().to_string(), kind: "laptop".into(), os: std::env::consts::OS.into() };
+    let node = orbit_core::Node::start(&dir, &dir.join("inbox"), me, vec!["files.receive".into()], Arc::new(Cli)).await?;
+    println!("id {}", node.id());
+    match a.get(2).map(String::as_str) {
+        None => {
+            node.online(10).await;
+            println!("{}", node.pair_link());
+            node.connect_all();
             tokio::signal::ctrl_c().await?;
         }
-        Some("ping") => {
-            for p in node.ping(a.get(3).map(String::as_str).unwrap_or(""), 5).await? {
-                println!("connect {} ms, ping {} ms, {}", p.connect_ms, p.ms, if p.direct { "direct" } else { "relay" });
-            }
-        }
-        _ => eprintln!("usage: orbit-node listen|ping DIR [ID]"),
+        Some("join") => println!("paired with {}", node.join(&a[3]).await?),
+        Some("send") => node.send_file(&a[3], &a[4], "cli").await?,
+        Some("ask") => println!("{}", node.request(&a[3], &a[4]).await?),
+        Some(x) => anyhow::bail!("unknown command {x}"),
+    }
+    for d in node.devices() {
+        println!("device {} {} ({} {}) online={}", &d.id[..8], d.name, d.kind, d.os, d.online);
     }
     node.stop().await;
     Ok(())
