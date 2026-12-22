@@ -594,7 +594,7 @@ object PhoneSide {
     fun alert(title: String, text: String) = notify(title.hashCode(), Notification.Builder(app, CH_ALERT)
         .setSmallIcon(R.drawable.ic_stat_orbit).setContentTitle(title).setContentText(text).setAutoCancel(true).build())
 
-    private fun notify(id: Int, n: Notification) {
+    fun notify(id: Int, n: Notification) {
         if (android.os.Build.VERSION.SDK_INT >= 33 && !granted(Manifest.permission.POST_NOTIFICATIONS)) return
         app.getSystemService(NotificationManager::class.java).notify(id, n)
     }

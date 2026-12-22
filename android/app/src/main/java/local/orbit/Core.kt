@@ -1,0 +1,237 @@
+package local.orbit
+
+import android.app.Notification
+import android.app.PendingIntent
+import android.content.ContentValues
+import android.content.Context
+import android.content.Intent
+import android.content.res.Configuration
+import android.net.Uri
+import android.provider.MediaStore
+import android.provider.OpenableColumns
+import android.util.Log
+import java.io.File
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
+import org.json.JSONObject
+import uniffi.orbit_core.Device
+import uniffi.orbit_core.Info
+import uniffi.orbit_core.OrbitNode
+import uniffi.orbit_core.Platform
+import uniffi.orbit_core.startNode
+
+/**
+ * This phone as an equal Orbit device (the Rust core, core/): it pairs with any phone, tablet or computer and
+ * talks to each directly, no laptop in between. Other devices' requests are answered by the same code that
+ * answers the laptop (PhoneSide.answer); the core has already checked they're allowed.
+ */
+object Core {
+    private const val TAG = "OrbitCore"
+    /** What this phone offers others (core/CAPABILITIES.md); their apps show only what's here. */
+    private val CAPS = listOf("find.ring", "stats.read", "clipboard.sync", "share.text", "files.receive",
+        "files.browse", "photos.browse", "sms.read", "sms.send", "calls.log", "calls.dial", "contacts.read",
+        "phone.switches", "media.control")
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private lateinit var app: Context
+    @Volatile var node: OrbitNode? = null
+        private set
+    val devices = MutableStateFlow<List<Device>>(emptyList())
+    /** Battery of my other phones, by id: (percent, charging). */
+    val battery = MutableStateFlow<Map<String, Pair<Int, Boolean>>>(emptyMap())
+    /** A question for the owner ("Add … ?", "May … ?"), shown by [CoreQuestion]. */
+    val question = MutableStateFlow<Question?>(null)
+    /** Debug builds, for tools/e2e.py: answer every question yes. */
+    @Volatile var sayYes = false
+
+    class Question(val title: String, val text: String, val yes: String, val no: String) {
+        val answer = CompletableFuture<Boolean?>()
+    }
+
+    @Synchronized fun init(ctx: Context) {
+        if (::app.isInitialized) return
+        app = ctx.applicationContext
+        scope.launch {
+            runCatching {
+                val tablet = app.resources.configuration.smallestScreenWidthDp >= 600
+                val me = Info(name = deviceName(), kind = if (tablet) "tablet" else "phone", os = "android")
+                val n = startNode(File(app.filesDir, "core").path, File(app.cacheDir, "inbox").path, me, CAPS, Bridge)
+                node = n
+                Log.i(TAG, "id ${n.id()}")
+                refresh()
+                n.connectAll()
+            }.onFailure { Log.e(TAG, "the core didn't start: $it") }
+        }
+    }
+
+    private fun deviceName() = android.provider.Settings.Global.getString(app.contentResolver, "device_name")
+        ?.takeIf { it.isNotBlank() } ?: android.os.Build.MODEL
+
+    fun name(id: String) = devices.value.firstOrNull { it.id == id }?.name ?: "Another device"
+
+    private fun refresh() {
+        devices.value = node?.devices().orEmpty().sortedBy { it.name.lowercase() }
+    }
+
+    /** A new pairing code (as the link a QR code shows), or null while the core is starting. */
+    fun pairLink(): String? = node?.pairLink()
+
+    fun join(link: String, done: (Boolean, String) -> Unit) = scope.launch {
+        val n = node ?: return@launch done(false, "Orbit Link is still starting, try again in a moment")
+        runCatching { n.join(link) }
+            .onSuccess { id -> refresh(); done(true, "Paired with ${name(id)}") }
+            .onFailure { done(false, it.message ?: "Couldn't pair") }
+    }
+
+    fun remove(id: String) {
+        node?.remove(id)
+        refresh()
+    }
+
+    fun connectAll() = node?.connectAll()
+
+    fun networkChanged() = scope.launch { node?.networkChanged() }
+
+    /** Asks device `id` something; `cb` gets its answer, with a "msg" a person can read when it says no. */
+    fun request(id: String, m: JSONObject, cb: (JSONObject) -> Unit) = scope.launch {
+        val r = runCatching { JSONObject(node!!.request(id, m.toString())) }
+            .getOrElse { JSONObject().put("ok", false).put("msg", "${name(id)} isn't reachable right now") }
+        if (r.has("error") && !r.has("msg")) r.put("msg", when (r.optString("error")) {
+            "not allowed" -> "${name(id)} didn't allow that"
+            else -> r.optString("error")
+        })
+        cb(r)
+    }
+
+    /** Battery of every connected phone, for the cards that show it. */
+    fun refreshBattery() = devices.value.filter { it.online && "stats.read" in it.caps }.forEach { d ->
+        request(d.id, JSONObject().put("t", "phone_stats")) { r ->
+            if (r.has("battery")) battery.value = battery.value + (d.id to (r.optInt("battery", -1) to r.optBoolean("charging")))
+        }
+    }
+
+    /** Files picked on this phone, to device `id`, one after another. */
+    fun sendUris(id: String, uris: List<Uri>) = scope.launch { uris.forEach { sendUri(id, it) } }
+
+    suspend fun sendUri(id: String, uri: Uri): Boolean {
+        val n = node ?: return false
+        var name = uri.lastPathSegment?.substringAfterLast('/') ?: "file"
+        if (uri.scheme != "file") app.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+            if (it.moveToFirst()) name = it.getString(0) ?: name
+        }
+        val fid = java.util.UUID.randomUUID().toString().take(12)
+        val ok = runCatching {
+            val pfd = app.contentResolver.openFileDescriptor(uri, "r") ?: error("can't open it")
+            val size = pfd.statSize
+            check(size >= 0) { "unknown size" }  // shortcut: streams without a size (rare) can't be sent yet
+            Transfers.begin(fid, name, size, up = true, folder = "")
+            n.sendFd(id, pfd.detachFd(), name, size.toULong(), fid)
+        }.onFailure { Log.w(TAG, "send $name: $it") }.isSuccess
+        Transfers.finish(fid, ok)
+        return ok
+    }
+
+    /** A file another device sent: into Download/Orbit, with a notification that opens it. */
+    private fun received(from: String, name: String, path: String) {
+        val f = File(path)
+        val values = ContentValues().apply {
+            put(MediaStore.Downloads.DISPLAY_NAME, name)
+            put(MediaStore.Downloads.RELATIVE_PATH, "Download/Orbit")
+            put(MediaStore.Downloads.IS_PENDING, 1)
+        }
+        val uri = runCatching {
+            val u = app.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)!!
+            app.contentResolver.openOutputStream(u)!!.use { out -> f.inputStream().use { it.copyTo(out, 256 * 1024) } }
+            app.contentResolver.update(u, ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }, null, null)
+            u
+        }.getOrNull()
+        f.delete()
+        Transfers.finish("$from/$name", uri != null, uri)
+        if (uri == null) return
+        val open = PendingIntent.getActivity(app, uri.hashCode(),
+            Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), PendingIntent.FLAG_IMMUTABLE)
+        PhoneSide.notify(uri.hashCode(), Notification.Builder(app, PhoneSide.CH_ALERT).setSmallIcon(R.drawable.ic_stat_orbit)
+            .setContentTitle("Received from ${name(from)}").setContentText(name).setContentIntent(open).setAutoCancel(true).build())
+    }
+
+    /** Puts a question to the owner and waits (on the core's thread) up to 55 s; null: no answer. */
+    private fun ask(q: Question): Boolean? {
+        if (sayYes) return true
+        question.value = q
+        // not looking at the app: a notification brings them to the question
+        val open = PendingIntent.getActivity(app, 7, app.packageManager.getLaunchIntentForPackage(app.packageName),
+            PendingIntent.FLAG_IMMUTABLE)
+        PhoneSide.notify(7, Notification.Builder(app, PhoneSide.CH_ALERT).setSmallIcon(R.drawable.ic_stat_orbit)
+            .setContentTitle(q.title).setContentText(q.text).setContentIntent(open).setAutoCancel(true).build())
+        val a = runCatching { q.answer.get(55, TimeUnit.SECONDS) }.getOrNull()
+        question.compareAndSet(q, null)
+        app.getSystemService(android.app.NotificationManager::class.java).cancel(7)
+        return a
+    }
+
+    /** What "may … ?" asks, in words. */
+    private fun what(cap: String) = when (cap) {
+        "sms.read" -> "read your texts"
+        "sms.send" -> "send texts from this phone"
+        "calls.log" -> "see your recent calls"
+        "calls.dial" -> "start calls on this phone"
+        "photos.browse" -> "see your photos"
+        "files.browse" -> "browse and copy your files"
+        "contacts.read" -> "see your contacts' photos"
+        "notify.act" -> "answer and clear your notifications"
+        "input.control" -> "tap and type on this phone"
+        "screen.view" -> "see this phone's screen"
+        "phone.switches" -> "switch the torch, ringer and Do Not Disturb"
+        "notes.sync" -> "read and change your notes"
+        else -> "use \"$cap\""
+    }
+
+    private object Bridge : Platform {
+        override fun handle(from: String, request: String): String {
+            val m = JSONObject(request).put("from", from).put("from_name", name(from))
+            return when (m.optString("t")) {
+                // the file goes to whoever asked, straight
+                "photo" -> m.optLong("photo").takeIf { it > 0 }?.let { PhoneControls.photoUri(it) }?.let { uri ->
+                    scope.launch { sendUri(from, uri) }
+                    JSONObject().put("ok", true)
+                } ?: JSONObject().put("ok", false).put("msg", "Allow photos in Orbit Link on ${deviceName()}")
+                "pull" -> PhoneControls.storageFile(m.optString("path"))?.takeIf { it.isFile }?.let { f ->
+                    scope.launch { sendUri(from, Uri.fromFile(f)) }
+                    JSONObject().put("ok", true)
+                } ?: JSONObject().put("ok", false).put("msg", "That file isn't there")
+                else -> PhoneSide.answer(m)
+            }.toString()
+        }
+
+        override fun event(from: String, event: String) {
+            val m = JSONObject(event)
+            when (m.optString("t")) {
+                "phone" -> if (m.has("battery"))
+                    battery.value = battery.value + (from to (m.optInt("battery", -1) to m.optBoolean("charging")))
+                "ring_stopped" -> OrbitLink.toast.value = "${name(from)} stopped ringing"
+            }
+        }
+
+        override fun ask(from: String, capability: String) =
+            ask(Question("Allow ${name(from)}?", "${name(from)} wants to ${what(capability)}.", "Allow", "Don't allow"))
+
+        override fun confirm(name: String, kind: String) = ask(Question("Add $name?",
+            "$name ($kind) scanned this phone's code. Add it to your devices? Only say yes if it's yours.",
+            "Add", "Cancel")) == true
+
+        override fun file(from: String, name: String, path: String) = received(from, name, path)
+
+        override fun progress(transfer: String, done: ULong, total: ULong) {
+            if (Transfers.list.value.none { it.id == transfer })  // a file arriving: its id is "from/name"
+                Transfers.begin(transfer, transfer.substringAfter('/'), total.toLong(), up = false, folder = "")
+            Transfers.progress(transfer, done.toLong())
+        }
+
+        override fun changed() = refresh()
+    }
+}

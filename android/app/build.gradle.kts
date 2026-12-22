@@ -12,6 +12,8 @@ android {
         targetSdk = 36
         versionCode = 7
         versionName = "0.1.6"
+        // the Rust core is built for these; JNA's other phone types would only take space
+        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") }
     }
     // Release key from the environment (CI secrets); the keystore itself never goes in the repo.
     // Without it, release builds fall back to the debug key so local builds still install.
@@ -28,7 +30,7 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             signingConfig = signingConfigs.getByName(if (keystore != null) "release" else "debug")
         }
     }
@@ -53,3 +55,14 @@ dependencies {
     implementation("net.java.dev.jna:jna:5.17.0@aar")  // loads the Rust core (UniFFI)  // QR pairing; free, no Google services needed
     testImplementation("junit:junit:4.13.2")
 }
+
+// The Rust core (../core) and its Kotlin glue, built before the app (needs Rust and cargo-ndk: core/android.sh).
+val buildCore by tasks.registering(Exec::class) {
+    val core = rootDir.resolve("../core")
+    workingDir = core
+    commandLine("sh", "android.sh")
+    inputs.dir(core.resolve("src"))
+    inputs.files(core.resolve("Cargo.toml"), core.resolve("Cargo.lock"), core.resolve("android.sh"))
+    outputs.dirs("src/main/jniLibs", "src/main/java/uniffi")
+}
+tasks.named("preBuild") { dependsOn(buildCore) }

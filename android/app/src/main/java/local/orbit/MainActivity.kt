@@ -103,7 +103,10 @@ class MainActivity : ComponentActivity() {
     /** Debug builds only: `--es pair <orbit:// link>` pairs without a camera (tools/e2e.py), also while open. */
     private fun testPair(i: Intent?) {
         if (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE == 0) return
-        CoreSpike.handle(this, i)
+        // the Rust core, for tools/e2e.py: log this phone's pairing code, pair with a code, say yes to everything
+        if (i?.getBooleanExtra("core_yes", false) == true) Core.sayYes = true
+        if (i?.getBooleanExtra("core_code", false) == true) android.util.Log.i("OrbitCore", "code ${Core.pairLink()}")
+        i?.getStringExtra("core_join")?.let { Core.join(it) { _, msg -> android.util.Log.i("OrbitCore", "join: $msg") } }
         i?.getStringExtra("pair")?.let(PairInfo::parse)?.let { info ->
             getSharedPreferences("orbit", MODE_PRIVATE).edit().putBoolean("toured", true).apply()
             OrbitLink.pair(info) { _, msg -> OrbitLink.toast.value = msg }
@@ -118,6 +121,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Orbit.load(this)
+        Core.init(this)
         OrbitLink.init(this)
         PhoneSide.init(this)
         LinkService.start(this)
@@ -173,10 +177,12 @@ fun OrbitApp() {
     LaunchedEffect(toast) {
         toast?.let { snack.showSnackbar(it); OrbitLink.toast.value = null }
     }
+    val mine by Core.devices.collectAsState()
     if (state == LinkState.Unpaired) {
         Box(Modifier.fillMaxSize()) {
-            PairScreen()
+            if (mine.isEmpty()) PairScreen() else PhonesHome()  // no computer: the phone stands on its own
             SnackbarHost(snack, Modifier.align(Alignment.BottomCenter).navigationBarsPadding())
+            CoreQuestion()
         }
         return
     }
@@ -226,6 +232,7 @@ fun OrbitApp() {
     if (settings) SettingsSheet({ settings = false; tour = true }) { settings = false }
     if (notesOpen) NotesSheet { notesOpen = false }
     if (tour) TourSheet { tour = false; prefs.edit().putBoolean("toured", true).apply() }
+    CoreQuestion()
     OrbitMenuLayer()  // over everything, in root coordinates like the card it flies from
 }
 
@@ -274,11 +281,10 @@ private fun PairScreen() {
     var link by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    var pairing by remember { mutableStateOf(false) }
     fun tryPair(text: String) {
-        val info = PairInfo.parse(text)
-        if (info == null) { error = "That isn't an Orbit Link pairing code"; return }
         busy = true; error = null
-        OrbitLink.pair(info) { ok, msg -> busy = false; if (!ok) error = msg else OrbitLink.toast.value = msg }
+        pairAny(text) { ok, msg -> busy = false; if (!ok) error = msg else OrbitLink.toast.value = msg }
     }
     val scanner = androidx.activity.compose.rememberLauncherForActivityResult(ScanContract()) { r ->
         r.contents?.let(::tryPair)  // null when the user backs out
@@ -315,7 +321,11 @@ private fun PairScreen() {
         )
         TextButton(onClick = { tryPair(link) }, enabled = link.isNotBlank() && !busy) { Text("Pair with link") }
         error?.let { Text(it, color = Orbit.Bad, textAlign = TextAlign.Center) }
+        Spacer(Modifier.height(20.dp))
+        androidx.compose.material3.OutlinedButton(onClick = { pairing = true }, modifier = Modifier.fillMaxWidth().height(52.dp),
+            shape = RoundedCornerShape(16.dp)) { Text("No computer? Pair with a phone or tablet") }
     }
+    if (pairing) PairDeviceSheet { pairing = false }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -363,6 +373,7 @@ private fun SettingsSheet(openTour: () -> Unit, onDismiss: () -> Unit) {
                 leadingContent = { BadgeIcon(Icons.Rounded.Explore) }, colors = colors,
                 modifier = Modifier.clip(RoundedCornerShape(16.dp)).clickableRow(openTour),
             )
+            MyDevices(colors)
             Computers(colors)
             Section("Look")
             ThemePicker()
@@ -391,6 +402,38 @@ private fun SettingsSheet(openTour: () -> Unit, onDismiss: () -> Unit) {
 }
 
 fun Modifier.clickableRow(onClick: () -> Unit) = this.clickable(onClick = onClick)
+
+/** Phones, tablets and computers paired with this phone directly (the core): pair more, or remove a lost one. */
+@Composable
+private fun MyDevices(colors: androidx.compose.material3.ListItemColors) {
+    val mine by Core.devices.collectAsState()
+    var pairing by remember { mutableStateOf(false) }
+    var removing by remember { mutableStateOf<uniffi.orbit_core.Device?>(null) }
+    Section("My devices")
+    for (d in mine) ListItem(
+        headlineContent = { Text(d.name) },
+        supportingContent = { Text((if (d.online) "Connected" else "Not connected") + " · tap to remove") },
+        leadingContent = { BadgeIcon(if (d.kind == "phone" || d.kind == "tablet") Icons.Rounded.PhoneAndroid else Icons.Rounded.Laptop) },
+        colors = colors, modifier = Modifier.clip(RoundedCornerShape(16.dp)).clickableRow { removing = d },
+    )
+    ListItem(
+        headlineContent = { Text("Pair a device") },
+        supportingContent = { Text("Another phone, tablet or computer: show this phone's code, or scan theirs") },
+        leadingContent = { BadgeIcon(Icons.Rounded.QrCodeScanner) }, colors = colors,
+        modifier = Modifier.clip(RoundedCornerShape(16.dp)).clickableRow { pairing = true },
+    )
+    if (pairing) PairDeviceSheet { pairing = false }
+    removing?.let { d ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { removing = null },
+            title = { Text("Remove ${d.name}?") },
+            text = { Text("It's removed from all your devices and can't connect any more. Lost or sold it? This is the button.") },
+            confirmButton = { TextButton(onClick = { Core.remove(d.id); removing = null }) { Text("Remove") } },
+            dismissButton = { TextButton(onClick = { removing = null }) { Text("Keep") } },
+            containerColor = Orbit.Surface,
+        )
+    }
+}
 
 /** The other computers this phone knows: switch with a tap, or add one by scanning its code. */
 @Composable

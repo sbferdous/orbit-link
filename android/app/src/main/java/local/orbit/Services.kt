@@ -34,13 +34,15 @@ class LinkService : Service() {
         override fun onReceive(c: Context, i: Intent) = PhoneSide.pushPhone()
     }
     private val net = object : ConnectivityManager.NetworkCallback() {
-        override fun onAvailable(network: Network) = OrbitLink.connect()
+        override fun onAvailable(network: Network) { OrbitLink.connect(); Core.networkChanged() }
+        override fun onLost(network: Network) { Core.networkChanged() }
     }
 
     override fun onCreate() {
         super.onCreate()
         OrbitLink.init(this)
         PhoneSide.init(this)
+        Core.init(this)  // also when started at boot, before the app is opened
         startForeground(1, note(OrbitLink.state.value), ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
         OrbitLink.keepAlive = true
         OrbitLink.connect()

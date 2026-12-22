@@ -139,6 +139,14 @@ async fn phones_pair_join_a_group_ask_send_and_remove() {
     let got = base.join("phone-b/inbox/photo of us (1).jpg");
     assert_eq!(std::fs::read(&got).unwrap(), data);
     assert!(fb.saw("file photo of us.jpg"));
+    // the same from an open file, as Android hands over a photo
+    #[cfg(unix)]
+    {
+        use std::os::fd::IntoRawFd;
+        let fd = std::fs::File::open(&src).unwrap().into_raw_fd();
+        a.send_fd(&b.id(), fd, "from gallery.jpg", data.len() as u64, "t2").await.unwrap();
+        assert_eq!(std::fs::read(base.join("phone-b/inbox/from gallery.jpg")).unwrap(), data);
+    }
     std::fs::remove_file(&src).unwrap();
 
     // A removes the lost laptop C: B hears of it, and C can no longer ask either of them

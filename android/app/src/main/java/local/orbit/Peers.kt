@@ -61,8 +61,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.json.JSONObject
 
-/** Another phone on the same laptop. */
-data class Peer(val id: String, val name: String, val battery: Int, val charging: Boolean)
+/** Another phone: through the laptop both are linked to, or paired with this one directly (`direct`, the core). */
+data class Peer(val id: String, val name: String, val battery: Int, val charging: Boolean, val direct: Boolean = false)
 
 /**
  * Phone to phone, through a laptop both are linked to: the laptop passes a request on (`peer`), the other phone
@@ -89,8 +89,12 @@ object Peers {
             else "Another phone can't do that")
     }
 
+    /** Asks another phone something: straight to it when paired directly, else through the laptop. */
+    fun send(peer: Peer, m: JSONObject, cb: (JSONObject) -> Unit) =
+        if (peer.direct) { Core.request(peer.id, m, cb); Unit } else OrbitLink.request(m.put("peer", peer.id), cb)
+
     fun ask(peer: Peer, m: JSONObject, ok: String? = null, then: (JSONObject) -> Unit = {}) =
-        OrbitLink.request(m.put("peer", peer.id)) { r ->
+        send(peer, m) { r ->
             if (!r.optBoolean("ok", true)) OrbitLink.toast.value = r.optString("msg").ifEmpty { "${peer.name} couldn't do that" }
             else ok?.let { OrbitLink.toast.value = it }
             then(r)
@@ -119,13 +123,22 @@ object Peers {
 /** The other phones on this laptop, each with what you can do to it from here. Nothing shows with only one phone. */
 @Composable
 fun OtherPhones() {
-    val peers by OrbitLink.peers.collectAsState()
+    val relayed by OrbitLink.peers.collectAsState()
+    val mine by Core.devices.collectAsState()
+    val battery by Core.battery.collectAsState()
+    LaunchedEffect(mine.count { it.online }) { Core.refreshBattery() }
+    // paired directly first; the same phone through the laptop too is shown once
+    val direct = mine.filter { it.kind == "phone" || it.kind == "tablet" }.map { d ->
+        val b = battery[d.id]
+        Peer(d.id, d.name, if (d.online) b?.first ?: -1 else -1, b?.second ?: false, direct = true)
+    }
+    val peers = direct + relayed.filter { r -> direct.none { it.name == r.name } }
     if (peers.isEmpty()) return
     var sendTo by remember { mutableStateOf<Peer?>(null) }
     var textTo by remember { mutableStateOf<Peer?>(null) }
     var texts by remember { mutableStateOf<Peer?>(null) }
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-        sendTo?.let { p -> Transfers.sendToPhone(uris, p.id) }
+        sendTo?.let { p -> if (p.direct) Core.sendUris(p.id, uris) else Transfers.sendToPhone(uris, p.id) }
         if (uris.isNotEmpty()) sendTo?.let { OrbitLink.toast.value = "Sending to ${it.name}" }
     }
     Card(Modifier.fillMaxWidth()) {
@@ -195,11 +208,12 @@ private fun PeerTexts(p: Peer, close: () -> Unit) = ModalBottomSheet(onDismissRe
     var open by remember { mutableStateOf<JSONObject?>(null) }
     var msgs by remember { mutableStateOf<List<JSONObject>>(emptyList()) }
     var reply by remember { mutableStateOf("") }
-    fun load() = OrbitLink.request(JSONObject().put("t", "sms_threads").put("peer", p.id)) { r ->
+    fun load() = Peers.send(p, JSONObject().put("t", "sms_threads")) { r ->
         if (r.optBoolean("ok")) threads = r.optJSONArray("threads").objects() else why = r.optString("msg")
     }
-    fun loadThread(t: JSONObject) = OrbitLink.request(JSONObject().put("t", "sms_thread").put("thread", t.optLong("thread"))
-        .put("peer", p.id)) { r -> msgs = r.optJSONArray("messages").objects() }
+    fun loadThread(t: JSONObject) = Peers.send(p, JSONObject().put("t", "sms_thread").put("thread", t.optLong("thread"))) { r ->
+        msgs = r.optJSONArray("messages").objects()
+    }
     LaunchedEffect(p.id) { load() }
     Column(Modifier.padding(horizontal = 20.dp).padding(bottom = 24.dp).heightIn(min = 320.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {

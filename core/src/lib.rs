@@ -159,8 +159,20 @@ impl Inner {
         Ok(tokio::task::spawn_blocking(move || f(&*p)).await?)
     }
 
+    /// A few of this device's addresses, likeliest to be reachable first (home Wi-Fi, then Tailscale, then the
+    /// rest): a laptop's container bridges would otherwise crowd the pairing code.
     fn my_addrs(&self) -> Vec<String> {
-        self.ep.addr().ip_addrs().map(|a| a.to_string()).collect()
+        let rank = |a: &SocketAddr| match a.ip() {
+            std::net::IpAddr::V4(v) if v.octets()[0] == 192 && v.octets()[1] == 168 => 0,
+            std::net::IpAddr::V4(v) if v.octets()[0] == 10 => 1,
+            std::net::IpAddr::V4(v) if v.octets()[0] == 100 && (64..128).contains(&v.octets()[1]) => 2,
+            std::net::IpAddr::V4(v) if !v.is_private() => 3,
+            std::net::IpAddr::V4(_) => 5,
+            std::net::IpAddr::V6(_) => 4,
+        };
+        let mut all: Vec<SocketAddr> = self.ep.addr().ip_addrs().copied().collect();
+        all.sort_by_key(rank);
+        all.into_iter().take(5).map(|a| a.to_string()).collect()
     }
 
     fn hello_msg(&self) -> Value {
@@ -641,10 +653,26 @@ impl Node {
 
     /// Sends the file at `path` to device `id`; progress is reported under `transfer`.
     pub async fn send_file(&self, id: &str, path: &str, transfer: &str) -> Result<()> {
-        let inner = &self.inner;
-        let mut f = tokio::fs::File::open(path).await?;
+        let f = tokio::fs::File::open(path).await?;
         let size = f.metadata().await?.len();
         let name = Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        self.send(id, f, &name, size, transfer).await
+    }
+
+    /// Sends `size` bytes from an open file descriptor, which this takes over and closes (on Android a photo or
+    /// a shared file is an open file, not a path).
+    #[cfg(unix)]
+    pub async fn send_fd(&self, id: &str, fd: i32, name: &str, size: u64, transfer: &str) -> Result<()> {
+        use std::os::fd::FromRawFd;
+        ensure!(fd >= 0, "no file");
+        // SAFETY: the app hands over an open descriptor it no longer uses (ParcelFileDescriptor.detachFd)
+        let f = unsafe { std::fs::File::from_raw_fd(fd) };
+        self.send(id, tokio::fs::File::from_std(f), name, size, transfer).await
+    }
+
+    async fn send(&self, id: &str, f: tokio::fs::File, name: &str, size: u64, transfer: &str) -> Result<()> {
+        let inner = &self.inner;
+        let mut f = f.take(size); // a file that grows while sent still sends what was announced
         let conn = inner.link(id).await?;
         let (mut send, mut recv) = conn.open_bi().await?;
         wire::write(&mut send, &json!({"t": "file", "name": name, "size": size})).await?;
@@ -662,11 +690,23 @@ impl Node {
                 inner.platform.progress(transfer.to_string(), done, size);
             }
         }
+        ensure!(done == size, "the file got shorter while it was sent");
         send.finish()?;
         let a = wire::read(&mut recv, wire::MAX).await?;
         ensure!(a["ok"] == true, "{}", a["error"].as_str().unwrap_or("the other device said no"));
         inner.platform.progress(transfer.to_string(), size, size);
         Ok(())
+    }
+
+    /// The phone moved to another network (Wi-Fi to mobile data, …): look for better routes now. Apps call
+    /// this from the system's network callback; Android doesn't let apps watch the network list themselves.
+    pub async fn network_changed(&self) {
+        self.inner.ep.network_change().await
+    }
+
+    /// Renames this device; others see it the next time they connect.
+    pub fn set_name(&self, name: &str) {
+        self.inner.me.lock().unwrap().name = name.chars().take(64).collect();
     }
 
     /// Removes a device from my group, here and on every member it reaches (now or when they next connect).

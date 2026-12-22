@@ -1,6 +1,6 @@
 //! Try the core by hand. `orbit-node DIR` shows a pairing code and waits; `orbit-node DIR join CODE` pairs;
 //! `orbit-node DIR send ID FILE` sends a file; `orbit-node DIR ask ID JSON` asks something. Answers every
-//! request with {"ok":true,"echo":…} and says yes to every permission.
+//! request with {"ok":true,"echo":…} and says yes to every permission. ORBIT_NAME / ORBIT_KIND set who it says it is.
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -33,7 +33,9 @@ async fn main() -> anyhow::Result<()> {
     let a: Vec<String> = std::env::args().collect();
     let dir = PathBuf::from(a.get(1).cloned().unwrap_or_else(|| ".orbit-node".into()));
     let host = std::fs::read_to_string("/etc/hostname").unwrap_or_default();
-    let me = orbit_core::Info { name: host.trim().to_string(), kind: "laptop".into(), os: std::env::consts::OS.into() };
+    let env = |k: &str, d: &str| std::env::var(k).unwrap_or_else(|_| d.to_string());
+    // ORBIT_NAME / ORBIT_KIND let it pretend to be another phone in tests
+    let me = orbit_core::Info { name: env("ORBIT_NAME", host.trim()), kind: env("ORBIT_KIND", "laptop"), os: std::env::consts::OS.into() };
     let node = orbit_core::Node::start(&dir, &dir.join("inbox"), me, vec!["files.receive".into()], Arc::new(Cli)).await?;
     println!("id {}", node.id());
     match a.get(2).map(String::as_str) {

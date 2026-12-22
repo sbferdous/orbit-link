@@ -98,6 +98,21 @@ impl OrbitNode {
         Ok(self.0.send_file(&id, &path, &transfer).await?)
     }
 
+    pub async fn send_fd(&self, id: String, fd: i32, name: String, size: u64, transfer: String) -> Result<(), OrbitError> {
+        #[cfg(unix)]
+        return Ok(self.0.send_fd(&id, fd, &name, size, &transfer).await?);
+        #[cfg(not(unix))]
+        return Err(OrbitError::Failed(format!("no open files here ({id} {fd} {name} {size} {transfer})")));
+    }
+
+    pub async fn network_changed(&self) {
+        self.0.network_changed().await
+    }
+
+    pub fn set_name(&self, name: String) {
+        self.0.set_name(&name)
+    }
+
     pub fn remove(&self, id: String) {
         self.0.remove(&id)
     }
