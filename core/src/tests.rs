@@ -8,6 +8,8 @@ struct Fake {
     /// The owner's answer to "may … use …?".
     answer: M<Option<bool>>,
     asked: AtomicUsize,
+    /// The owner says no to "Add … to your devices?".
+    refuse_pair: std::sync::atomic::AtomicBool,
 }
 
 impl Platform for Fake {
@@ -23,6 +25,10 @@ impl Platform for Fake {
         std::thread::sleep(Duration::from_millis(50)); // the owner reads the question
         self.log.lock().unwrap().push(format!("ask {cap}"));
         *self.answer.lock().unwrap()
+    }
+    fn confirm(&self, name: String, _kind: String) -> bool {
+        self.log.lock().unwrap().push(format!("confirm {name}"));
+        !self.refuse_pair.load(Ordering::SeqCst)
     }
     fn file(&self, _from: String, name: String, path: String) {
         self.log.lock().unwrap().push(format!("file {name} {path}"));
@@ -66,13 +72,16 @@ async fn phones_pair_join_a_group_ask_send_and_remove() {
     let (b, fb) = device(&base, "phone-b", "phone").await;
     let (c, _fc) = device(&base, "laptop-c", "laptop").await;
 
-    // a wrong code is refused, and nothing is added
+    // wrong codes are refused and add nothing, and don't spoil the right one for whoever is really pairing
     let link = a.pair_link();
     let at = link.find("&s=").unwrap() + 3;
     let mut wrong = link.clone();
     wrong.replace_range(at..at + 4, if &link[at..at + 4] == "0000" { "1111" } else { "0000" });
-    assert!(b.join(&wrong).await.unwrap_err().to_string().contains("wrong pairing code"));
+    for _ in 0..6 {
+        assert!(b.join(&wrong).await.unwrap_err().to_string().contains("wrong pairing code"));
+    }
     assert!(a.devices().is_empty() && b.devices().is_empty());
+    assert!(!fa.saw("confirm"), "the owner is only asked about a right code");
 
     // B scans A's code: both know each other, by name and kind, and see what the other can do
     let id = b.join(&link).await.unwrap();
@@ -82,8 +91,17 @@ async fn phones_pair_join_a_group_ask_send_and_remove() {
     assert_eq!(ad[0].caps, vec!["phone.things".to_string()]);
     until("A lists B", || has(&a, &b.id())).await;
 
+    assert!(fa.saw("confirm phone-b"), "A's owner said yes to phone-b by name");
+
     // a code works once
     assert!(c.join(&link).await.is_err());
+
+    // someone who photographed a code still needs the owner's yes
+    _fc.refuse_pair.store(false, Ordering::SeqCst);
+    fb.refuse_pair.store(true, Ordering::SeqCst);
+    assert!(c.join(&b.pair_link()).await.unwrap_err().to_string().contains("said no"));
+    assert!(!has(&b, &c.id()) && !has(&c, &b.id()));
+    fb.refuse_pair.store(false, Ordering::SeqCst);
 
     // C pairs with B only, and A learns about C through B; A then reaches C directly
     c.join(&b.pair_link()).await.unwrap();
@@ -157,4 +175,25 @@ fn names_are_made_safe() {
     assert_eq!(safe_name("a<b>:c?.png"), "a_b__c_.png");
     assert_eq!(safe_name(""), "file");
     assert_eq!(safe_name(".."), "file");
+    assert_eq!(safe_name("CON.txt"), "_CON.txt");
+    assert_eq!(safe_name("lpt1"), "_lpt1");
+    assert_eq!(safe_name("console.txt"), "console.txt");
+    assert_eq!(safe_name("notes. . "), "notes");
+    let long = safe_name(&"ভ".repeat(200)); // 3 bytes a letter
+    assert!(long.len() <= 180 && long.chars().all(|c| c == 'ভ'));
+}
+
+#[test]
+fn two_files_with_one_name_never_mix() {
+    let d = std::env::temp_dir().join(format!("orbit-core-claim-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    std::fs::write(d.join("a.part"), b"someone's file really called a.part").unwrap();
+    let (p1, part1, _) = claim(&d, "a").unwrap();
+    let (p2, part2, _) = claim(&d, "a").unwrap();
+    assert_ne!(p1, p2);
+    assert_ne!(part1, part2);
+    assert_eq!((p1.file_name().unwrap(), p2.file_name().unwrap()), ("a (1)".as_ref(), "a (2)".as_ref()), "\"a\" is skipped: its part name is taken");
+    assert_eq!(std::fs::read(d.join("a.part")).unwrap(), b"someone's file really called a.part");
+    std::fs::remove_dir_all(&d).unwrap();
 }

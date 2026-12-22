@@ -27,11 +27,16 @@ use perms::Level;
 uniffi::setup_scaffolding!();
 
 pub const ALPN: &[u8] = b"orbit/2";
-/// How long a pairing code works, and how many wrong tries burn it.
+/// How long a pairing code works. Wrong tries don't burn it (128 random bits can't be guessed), so nobody
+/// nearby can spoil a code by trying wrong ones.
 const PAIR_TTL: Duration = Duration::from_secs(300);
-const PAIR_TRIES: u32 = 5;
-/// Devices not in my group that may be mid-pairing at once.
-const STRANGERS: usize = 8;
+/// Devices not in my group that may be mid-pairing at once, and how long one gets to send its request.
+const STRANGERS: usize = 32;
+const STRANGER_TIME: Duration = Duration::from_secs(5);
+/// How long the owner gets to answer "Add … to your devices?" or "May … ?".
+const OWNER_TIME: Duration = Duration::from_secs(60);
+/// Files arriving at once, from all devices.
+const INCOMING: usize = 8;
 
 /// This device's key: made once, kept in `dir/device.key` (only this user can read it).
 pub fn load_key(dir: &Path) -> Result<SecretKey> {
@@ -65,7 +70,6 @@ fn write_private(path: &Path, data: &[u8], replace: bool) -> Result<()> {
 struct Pairing {
     secret: [u8; 16],
     until: Instant,
-    tries: u32,
 }
 
 struct Inner {
@@ -83,8 +87,11 @@ struct Inner {
     their_caps: Mutex<HashMap<String, Vec<String>>>,
     inbox: PathBuf,
     strangers: AtomicUsize,
-    /// One "may this device …?" question at a time, so a burst of requests asks once.
-    asking: tokio::sync::Mutex<()>,
+    /// Per device: one link being made at a time, one "may it …?" question at a time (a burst asks once).
+    locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// Calls into the app at once: a busy or broken device can't use up every thread.
+    calls: tokio::sync::Semaphore,
+    incoming: tokio::sync::Semaphore,
 }
 
 pub struct Node {
@@ -112,9 +119,9 @@ impl ProtocolHandler for Handler {
                 conn.close(1u32.into(), b"busy");
                 return Ok(());
             }
-            let paired = tokio::time::timeout(Duration::from_secs(10), inner.accept_pair(&conn, &id)).await;
+            let paired = inner.accept_pair(&conn, &id).await;
             inner.strangers.fetch_sub(1, Ordering::SeqCst);
-            if !matches!(paired, Ok(Ok(()))) {
+            if paired.is_err() {
                 conn.close(2u32.into(), b"not paired");
                 return Ok(());
             }
@@ -141,6 +148,17 @@ fn strings(v: &Value) -> Vec<String> {
 }
 
 impl Inner {
+    fn lock_for(&self, key: String) -> Arc<tokio::sync::Mutex<()>> {
+        self.locks.lock().unwrap().entry(key).or_default().clone()
+    }
+
+    /// Runs `f` with the app, on a thread that may block, a limited number at a time.
+    async fn call<T: Send + 'static>(&self, f: impl FnOnce(&dyn Platform) -> T + Send + 'static) -> Result<T> {
+        let _turn = self.calls.acquire().await?;
+        let p = self.platform.clone();
+        Ok(tokio::task::spawn_blocking(move || f(&*p)).await?)
+    }
+
     fn my_addrs(&self) -> Vec<String> {
         self.ep.addr().ip_addrs().map(|a| a.to_string()).collect()
     }
@@ -208,22 +226,29 @@ impl Inner {
             *p = None; // one use
             return Ok(());
         }
-        cur.tries += 1;
-        if cur.tries >= PAIR_TRIES {
-            *p = None;
-        }
         bail!("wrong pairing code")
     }
 
     async fn accept_pair(self: &Arc<Self>, conn: &Connection, id: &str) -> Result<()> {
-        let (mut send, mut recv) = conn.accept_bi().await?;
-        let m = wire::read(&mut recv, wire::MAX_STRANGER).await?;
-        let ok = (|| {
+        let (mut send, mut recv, m) = tokio::time::timeout(STRANGER_TIME, async {
+            let (send, mut recv) = conn.accept_bi().await?;
+            let m = wire::read(&mut recv, wire::MAX_STRANGER).await?;
+            anyhow::Ok((send, recv, m))
+        })
+        .await??;
+        let _ = &mut recv;
+        let ok = async {
             ensure!(m["t"] == "pair", "not a pairing request");
             let s = data_encoding::HEXLOWER.decode(m["s"].as_str().unwrap_or("").as_bytes()).unwrap_or_default();
             self.check_secret(&s)?;
-            Ok(serde_json::from_value::<Info>(m["info"].clone())?)
-        })();
+            let info = serde_json::from_value::<Info>(m["info"].clone())?.tidy();
+            // someone may have photographed the code: the owner says yes to this device by name
+            let (n, k) = (info.name.clone(), info.kind.clone());
+            let yes = tokio::time::timeout(OWNER_TIME, self.call(move |p| p.confirm(n, k))).await;
+            ensure!(matches!(yes, Ok(Ok(true))), "the other device said no");
+            Ok(info)
+        }
+        .await;
         let info = match ok {
             Ok(i) => i,
             Err(e) => {
@@ -234,7 +259,9 @@ impl Inner {
             }
         };
         self.group.add(id, info);
-        if let Ok(d) = serde_json::from_value(m["group"].clone()) {
+        // its devices join mine; but a newcomer doesn't get to remove anyone
+        if let Ok(mut d) = serde_json::from_value::<group::Digest>(m["group"].clone()) {
+            d.removed.clear();
             self.group.merge(&self.id, d);
         }
         let me = self.me.lock().unwrap().clone();
@@ -272,16 +299,20 @@ impl Inner {
 
     /// May device `id` use this capability? Asks this device's owner the first time for "ask" ones.
     async fn allowed(&self, id: &str, cap: Option<(&'static str, Level)>) -> Result<()> {
+        // checked on every request: a device removed while linked (or linked twice) can't do anything more
+        ensure!(self.group.get(id).is_some(), "not allowed");
         let Some((cap, level)) = cap else { bail!("not allowed") };
         if level == Level::Open {
             return Ok(());
         }
-        let _one = self.asking.lock().await;
+        let one = self.lock_for(format!("ask {id}"));
+        let _one = one.lock().await;
         let answer = match self.group.get(id).and_then(|m| m.perms.get(cap).copied()) {
             Some(a) => Some(a),
             None => {
-                let (p, i, c) = (self.platform.clone(), id.to_string(), cap.to_string());
-                let a = tokio::task::spawn_blocking(move || p.ask(i, c)).await.ok().flatten();
+                let (i, c) = (id.to_string(), cap.to_string());
+                // no answer in time counts as "not now", and asks again next time
+                let a = tokio::time::timeout(OWNER_TIME, self.call(move |p| p.ask(i, c))).await.ok().and_then(Result::ok).flatten();
                 if a.is_some() {
                     self.group.set_perm(id, cap, a);
                 }
@@ -296,6 +327,7 @@ impl Inner {
         let r: Result<()> = async {
             let m = wire::read(&mut recv, wire::MAX).await?;
             let t = m["t"].as_str().unwrap_or("").to_string();
+            ensure!(self.group.get(&id).is_some(), "not one of my devices any more");
             let answer = match t.as_str() {
                 "hello" => {
                     self.took_hello(&id, &m);
@@ -305,8 +337,8 @@ impl Inner {
                 "file" => return self.receive_file(&id, &m, send, recv).await,
                 _ => match self.allowed(&id, perms::request(&t)).await {
                     Ok(()) => {
-                        let (p, from) = (self.platform.clone(), id.clone());
-                        let s = tokio::task::spawn_blocking(move || p.handle(from, m.to_string())).await?;
+                        let from = id.clone();
+                        let s = self.call(move |p| p.handle(from, m.to_string())).await?;
                         serde_json::from_str(&s).unwrap_or_else(|_| refused("the app gave a broken answer"))
                     }
                     Err(e) => refused(e),
@@ -326,32 +358,39 @@ impl Inner {
         let Ok(m) = wire::read(&mut recv, wire::MAX).await else { return };
         let t = m["t"].as_str().unwrap_or("");
         if t == "sync" {
-            return self.took_group(&id, &m["group"]);
+            if self.group.get(&id).is_some() {
+                self.took_group(&id, &m["group"]);
+            }
+            return;
         }
         if self.allowed(&id, perms::event(t)).await.is_ok() {
-            let p = self.platform.clone();
-            let _ = tokio::task::spawn_blocking(move || p.event(id, m.to_string())).await;
+            let _ = self.call(move |p| p.event(id, m.to_string())).await;
         }
     }
 
     async fn receive_file(&self, id: &str, m: &Value, mut send: SendStream, mut recv: RecvStream) -> Result<()> {
         let size = m["size"].as_u64().context("no size")?;
         let name = safe_name(m["name"].as_str().unwrap_or(""));
-        if let Err(e) = self.allowed(id, Some(("files.receive", Level::Open))).await {
+        let turn = self.incoming.try_acquire();
+        let ok = self.allowed(id, Some(("files.receive", Level::Open))).await.and_then(|()| {
+            ensure!(turn.is_ok(), "busy: too many files arriving at once, try again soon");
+            Ok(())
+        });
+        if let Err(e) = ok {
             wire::write(&mut send, &refused(e)).await?;
             return Ok(send.finish()?);
         }
-        tokio::fs::create_dir_all(&self.inbox).await?;
-        let path = free_path(&self.inbox, &name);
-        let mut part = path.clone().into_os_string();
-        part.push(".part");
-        let part = PathBuf::from(part);
+        // shortcut: no free-space check (needs a per-OS call); a full disk fails the write and drops the part file
+        std::fs::create_dir_all(&self.inbox)?;
+        let (path, part, f) = claim(&self.inbox, &name)?;
         let transfer = format!("{id}/{name}");
         let got: Result<()> = async {
-            let mut f = tokio::fs::File::create(&part).await?;
+            let mut f = tokio::fs::File::from_std(f);
             let (mut done, mut told) = (0u64, 0u64);
             let mut buf = vec![0u8; 256 << 10];
-            while let Some(n) = recv.read(&mut buf).await? {
+            loop {
+                // a sender that stalls for a minute has gone
+                let Some(n) = tokio::time::timeout(Duration::from_secs(60), recv.read(&mut buf)).await.context("the sender went quiet")?? else { break };
                 done += n as u64;
                 ensure!(done <= size, "more bytes than announced");
                 f.write_all(&buf[..n]).await?;
@@ -366,23 +405,31 @@ impl Inner {
         }
         .await;
         if let Err(e) = got {
-            let _ = tokio::fs::remove_file(&part).await;
+            let _ = std::fs::remove_file(&part);
+            let _ = std::fs::remove_file(&path);
             let _ = wire::write(&mut send, &refused(&e)).await;
             let _ = send.finish();
             return Err(e);
         }
-        tokio::fs::rename(&part, &path).await?;
-        self.platform.progress(transfer, size, size);
-        let (p, from, n, at) = (self.platform.clone(), id.to_string(), name, path.to_string_lossy().into_owned());
-        tokio::task::spawn_blocking(move || p.file(from, n, at)).await?;
+        std::fs::rename(&part, &path)?; // onto its own empty placeholder
         wire::write(&mut send, &json!({"ok": true})).await?;
-        Ok(send.finish()?)
+        send.finish()?;
+        self.platform.progress(transfer, size, size);
+        let (from, at) = (id.to_string(), path.to_string_lossy().into_owned());
+        self.call(move |p| p.file(from, name, at)).await?;
+        Ok(())
     }
 
     /// The open link to a device in my group, or a new one (then we say hello first).
     async fn link(self: &Arc<Self>, id: &str) -> Result<Connection> {
-        if let Some(c) = self.conns.lock().unwrap().get(id).filter(|c| c.close_reason().is_none()).cloned() {
+        let open = || self.conns.lock().unwrap().get(id).filter(|c| c.close_reason().is_none()).cloned();
+        if let Some(c) = open() {
             return Ok(c);
+        }
+        let one = self.lock_for(format!("link {id}"));
+        let _one = one.lock().await;
+        if let Some(c) = open() {
+            return Ok(c); // made while we waited
         }
         let m = self.group.get(id).context("that isn't one of my devices")?;
         let key: EndpointId = id.parse().context("that isn't a device id")?;
@@ -390,10 +437,18 @@ impl Inner {
         let conn = self.ep.connect(EndpointAddr::from_parts(key, addrs), ALPN).await?;
         self.conns.lock().unwrap().insert(id.to_string(), conn.clone());
         self.rt.spawn(self.clone().serve(conn.clone(), id.to_string()));
-        let answer = self.ask(&conn, &self.hello_msg()).await?;
-        ensure!(answer["t"] == "hello", "that device doesn't know this one any more");
-        self.took_hello(id, &answer);
-        Ok(conn)
+        let answer = self.ask(&conn, &self.hello_msg()).await;
+        match answer {
+            Ok(a) if a["t"] == "hello" => {
+                self.took_hello(id, &a);
+                Ok(conn)
+            }
+            other => {
+                conn.close(4u32.into(), b"no hello");
+                other?;
+                bail!("that device doesn't know this one any more")
+            }
+        }
     }
 
     async fn ask(&self, conn: &Connection, m: &Value) -> Result<Value> {
@@ -404,25 +459,60 @@ impl Inner {
     }
 }
 
-/// Only a file's own name: no folders, nothing hidden, nothing a file system refuses.
+/// Only a file's own name: no folders, nothing hidden, nothing Windows, Android or Linux refuse.
 fn safe_name(n: &str) -> String {
     let base = n.rsplit(['/', '\\']).next().unwrap_or("");
     let clean: String = base.chars().map(|c| if c.is_control() || "<>:\"|?*".contains(c) { '_' } else { c }).collect();
-    let clean = clean.trim().trim_start_matches('.').to_string();
-    if clean.is_empty() { "file".into() } else { clean.chars().take(200).collect() }
+    let mut clean = clean.trim().trim_start_matches('.').trim_end_matches(['.', ' ']).to_string();
+    // names Windows keeps for devices, also with an extension (con.txt)
+    let stem = clean.split('.').next().unwrap_or("").to_ascii_uppercase();
+    let reserved = ["CON", "PRN", "AUX", "NUL"].contains(&stem.as_str())
+        || (stem.len() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")) && stem.as_bytes()[3].is_ascii_digit());
+    if reserved {
+        clean.insert(0, '_');
+    }
+    // at most 180 bytes (file systems allow 255, and " (12).part" is added), cut between letters
+    while clean.len() > 180 {
+        clean.pop();
+    }
+    if clean.is_empty() { "file".into() } else { clean }
 }
 
-/// `dir/name`, or `name (1)`, `name (2)` … when taken.
-fn free_path(dir: &Path, name: &str) -> PathBuf {
-    let p = dir.join(name);
-    if !p.exists() {
-        return p;
+/// `name`, then `name (1)`, `name (2)` …
+fn numbered(name: &str, i: u32) -> String {
+    if i == 0 {
+        return name.to_string();
     }
-    let (stem, ext) = match name.rsplit_once('.') {
-        Some((s, e)) if !s.is_empty() => (s.to_string(), format!(".{e}")),
-        _ => (name.to_string(), String::new()),
-    };
-    (1..).map(|i| dir.join(format!("{stem} ({i}){ext}"))).find(|p| !p.exists()).unwrap()
+    match name.rsplit_once('.') {
+        Some((s, e)) if !s.is_empty() => format!("{s} ({i}).{e}"),
+        _ => format!("{name} ({i})"),
+    }
+}
+
+/// Claims a free name in `dir`: an empty placeholder under the final name, and the part file being written,
+/// both created only if absent, so two files with one name arriving at once never mix.
+/// shortcut: part files left by a crash stay in the inbox; sweep old ones at start if they ever pile up.
+fn claim(dir: &Path, name: &str) -> Result<(PathBuf, PathBuf, std::fs::File)> {
+    let new = |p: &Path| std::fs::OpenOptions::new().write(true).create_new(true).open(p);
+    for i in 0..10_000 {
+        let path = dir.join(numbered(name, i));
+        let part = dir.join(format!("{}.part", numbered(name, i)));
+        match new(&path) {
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e.into()),
+        }
+        match new(&part) {
+            Ok(f) => return Ok((path, part, f)),
+            Err(e) => {
+                let _ = std::fs::remove_file(&path);
+                if e.kind() != std::io::ErrorKind::AlreadyExists {
+                    return Err(e.into());
+                }
+            }
+        }
+    }
+    bail!("no free name for {name}")
 }
 
 impl Node {
@@ -434,7 +524,12 @@ impl Node {
         let mdns = iroh_mdns_address_lookup::MdnsAddressLookup::builder()
             .service_name("orbit")
             .discovery_cadence(Duration::from_secs(5)); // the 0.7 s default would keep a phone's Wi-Fi awake
-        let ep = Endpoint::builder(presets::N0).secret_key(key).address_lookup(mdns).bind().await?;
+        // a few dozen requests at once per device is plenty; more would only let a broken one use up memory
+        let quic = iroh::endpoint::QuicTransportConfig::builder()
+            .max_concurrent_bidi_streams(32u32.into())
+            .max_concurrent_uni_streams(32u32.into())
+            .build();
+        let ep = Endpoint::builder(presets::N0).secret_key(key).address_lookup(mdns).transport_config(quic).bind().await?;
         let inner = Arc::new(Inner {
             rt: tokio::runtime::Handle::current(),
             ep: ep.clone(),
@@ -448,7 +543,9 @@ impl Node {
             their_caps: Mutex::new(HashMap::new()),
             inbox: inbox.to_path_buf(),
             strangers: AtomicUsize::new(0),
-            asking: tokio::sync::Mutex::new(()),
+            locks: Mutex::new(HashMap::new()),
+            calls: tokio::sync::Semaphore::new(16),
+            incoming: tokio::sync::Semaphore::new(INCOMING),
         });
         let router = Router::builder(ep).accept(ALPN, Handler(inner.clone())).spawn();
         Ok(Node { inner, router })
@@ -468,7 +565,7 @@ impl Node {
     pub fn pair_link(&self) -> String {
         let mut secret = [0u8; 16];
         getrandom::fill(&mut secret).expect("no randomness");
-        *self.inner.pairing.lock().unwrap() = Some(Pairing { secret, until: Instant::now() + PAIR_TTL, tries: 0 });
+        *self.inner.pairing.lock().unwrap() = Some(Pairing { secret, until: Instant::now() + PAIR_TTL });
         let me = self.inner.me.lock().unwrap().clone();
         let mut u = url::Url::parse("orbit://join").unwrap();
         u.query_pairs_mut()

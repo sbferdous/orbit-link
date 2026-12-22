@@ -52,6 +52,22 @@ pub struct Group {
     data: Mutex<Data>,
 }
 
+/// At most this many devices in a group: a member can't flood the list.
+const MAX_MEMBERS: usize = 64;
+
+impl Info {
+    /// Names and kinds of a sensible length, whoever sent them.
+    pub fn tidy(self) -> Info {
+        let short = |s: String, n: usize| s.chars().take(n).collect::<String>();
+        Info { name: short(self.name, 64), kind: short(self.kind, 16), os: short(self.os, 16) }
+    }
+}
+
+/// No record dated more than a day ahead: a wrong or forged clock can't make one that nothing beats.
+fn clamp(at: u64) -> u64 {
+    at.min(now_ms() + 86_400_000)
+}
+
 pub fn now_ms() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
@@ -86,24 +102,36 @@ impl Group {
         self.data.lock().unwrap().members.iter().map(|(k, v)| (k.clone(), v.clone())).collect()
     }
 
+    /// The time for a new record about `id`: now, but always after every record about it seen so far, so a
+    /// removal beats the add it was made against even when this device's clock is behind.
+    fn next(d: &Data, id: &str) -> u64 {
+        let seen = d.members.get(id).map(|m| m.at).max(d.removed.get(id).copied()).unwrap_or(0);
+        now_ms().max(seen + 1)
+    }
+
     pub fn add(&self, id: &str, info: Info) {
         let mut d = self.data.lock().unwrap();
+        let at = Self::next(&d, id);
+        let info = info.tidy();
         d.removed.remove(id);
         let m = d.members.entry(id.to_string()).or_insert_with(|| Member { info: info.clone(), at: 0, perms: Default::default(), addrs: vec![] });
         m.info = info;
-        m.at = now_ms();
+        m.at = at;
         self.save(&d);
     }
 
     pub fn remove(&self, id: &str) {
         let mut d = self.data.lock().unwrap();
+        let at = Self::next(&d, id);
         d.members.remove(id);
-        d.removed.insert(id.to_string(), now_ms());
+        d.removed.insert(id.to_string(), at);
         self.save(&d);
     }
 
     /// A member said who it is (its own name, kind, os are its to tell).
     pub fn update(&self, id: &str, info: Info, addrs: Vec<String>) {
+        let info = info.tidy();
+        let addrs: Vec<String> = addrs.into_iter().take(16).collect();
         let mut d = self.data.lock().unwrap();
         let Some(m) = d.members.get_mut(id) else { return };
         if m.info == info && (addrs.is_empty() || m.addrs == addrs) {
@@ -140,6 +168,7 @@ impl Group {
         let mut d = self.data.lock().unwrap();
         let mut changed = false;
         for (id, at) in other.removed {
+            let at = clamp(at);
             if id == me {
                 continue;
             }
@@ -152,6 +181,8 @@ impl Group {
             }
         }
         for (id, (info, at)) in other.members {
+            let at = clamp(at);
+            let full = d.members.len() >= MAX_MEMBERS;
             if id == me || d.removed.get(&id).is_some_and(|r| *r >= at) {
                 continue;
             }
@@ -161,9 +192,10 @@ impl Group {
                     m.at = at;
                     changed = true;
                 }
+                None if full => {}
                 None => {
                     d.removed.remove(&id);
-                    d.members.insert(id, Member { info, at, perms: Default::default(), addrs: vec![] });
+                    d.members.insert(id, Member { info: info.tidy(), at, perms: Default::default(), addrs: vec![] });
                     changed = true;
                 }
             }
@@ -213,6 +245,37 @@ mod tests {
         rm.removed.insert("a".into(), u64::MAX);
         rm.members.insert("a".into(), (info("A"), u64::MAX));
         assert!(!a.merge("a", rm));
+    }
+
+    #[test]
+    fn forged_or_wrong_clocks_cant_lock_anyone_in_or_out() {
+        let (a, c) = (g("clock-a"), g("clock-c"));
+        // a device whose clock is an hour ahead added B; C's clock is right, and C's removal still wins
+        let mut ahead = Digest::default();
+        ahead.members.insert("b".into(), (info("B"), now_ms() + 3_600_000));
+        c.merge("c", ahead.clone());
+        a.merge("a", ahead);
+        c.remove("b");
+        a.merge("a", c.digest());
+        assert!(a.get("b").is_none(), "the removal beat the add from the fast clock");
+        // a removal dated far in the future is cut to a day ahead, so pairing B again still brings it back
+        let mut forged = Digest::default();
+        forged.removed.insert("d".into(), u64::MAX);
+        a.add("d", info("D"));
+        a.merge("a", forged);
+        assert!(a.get("d").is_none());
+        a.add("d", info("D"));
+        assert!(a.get("d").is_some());
+        c.merge("c", a.digest());
+        assert!(c.get("d").is_some(), "and the others agree");
+        // a member can't flood the list or send endless names
+        let mut flood = Digest::default();
+        for i in 0..500 {
+            flood.members.insert(format!("x{i}"), (Info { name: "n".repeat(10_000), ..info("X") }, 1));
+        }
+        c.merge("c", flood);
+        assert!(c.members().len() <= MAX_MEMBERS);
+        assert!(c.members().iter().all(|(_, m)| m.info.name.chars().count() <= 64));
     }
 
     #[test]

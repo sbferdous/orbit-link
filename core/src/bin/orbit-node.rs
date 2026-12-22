@@ -17,6 +17,10 @@ impl orbit_core::Platform for Cli {
         println!("{} may use {capability}: yes", &from[..8]);
         Some(true)
     }
+    fn confirm(&self, name: String, kind: String) -> bool {
+        println!("{name} ({kind}) joins: yes");
+        true
+    }
     fn file(&self, from: String, name: String, path: String) {
         println!("{} sent {name} → {path}", &from[..8]);
     }

@@ -1,6 +1,9 @@
 //! On every stream: a 4-byte length, then a JSON header; file bytes, if any, follow it raw.
 
-use anyhow::{Result, ensure};
+use std::time::Duration;
+
+use anyhow::{Context, Result, ensure};
+use tokio::time::timeout;
 use iroh::endpoint::{RecvStream, SendStream};
 use serde_json::Value;
 
@@ -18,12 +21,20 @@ pub async fn write(s: &mut SendStream, head: &Value) -> Result<()> {
     Ok(())
 }
 
+/// The other side may think (or ask its owner) this long before answering, or pause this long mid-message.
+const QUIET: Duration = Duration::from_secs(90);
+
 pub async fn read(r: &mut RecvStream, max: usize) -> Result<Value> {
     let mut n = [0u8; 4];
-    r.read_exact(&mut n).await?;
+    timeout(QUIET, r.read_exact(&mut n)).await.context("no answer")??;
     let n = u32::from_be_bytes(n) as usize;
     ensure!(n <= max, "message too big");
-    let mut b = vec![0; n];
-    r.read_exact(&mut b).await?;
+    // grown as the bytes arrive: announcing a big message costs the sender as much as us
+    let mut b = Vec::with_capacity(n.min(64 << 10));
+    while b.len() < n {
+        let at = b.len();
+        b.resize((at + (64 << 10)).min(n), 0);
+        timeout(QUIET, r.read_exact(&mut b[at..])).await.context("the message stopped")??;
+    }
     Ok(serde_json::from_slice(&b)?)
 }

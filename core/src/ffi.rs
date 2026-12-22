@@ -35,7 +35,8 @@ pub struct Device {
     pub caps: Vec<String>,
 }
 
-/// What the app does for the core. Called on background threads; each may block.
+/// What the app does for the core. Called on background threads; handle, event, ask, file and confirm may block
+/// (ask and confirm up to a minute, while the owner decides); progress and changed must return at once.
 #[uniffi::export(with_foreign)]
 pub trait Platform: Send + Sync {
     /// Another device asks something this system does (read texts, move the pointer …): JSON in, JSON answer out.
@@ -44,6 +45,8 @@ pub trait Platform: Send + Sync {
     fn event(&self, from: String, event: String);
     /// May device `from` use `capability` here? Some(true/false) is remembered; None (no answer) asks again next time.
     fn ask(&self, from: String, capability: String) -> Option<bool>;
+    /// Someone scanned this device's pairing code: "Add `name` (`kind`) to your devices?" (true: yes).
+    fn confirm(&self, name: String, kind: String) -> bool;
     /// A file arrived from `from`, saved at `path`.
     fn file(&self, from: String, name: String, path: String);
     /// A transfer moved on.
