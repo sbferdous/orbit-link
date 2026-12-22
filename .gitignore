@@ -15,3 +15,6 @@ DISTRIBUTION.md
 android/build-release.log
 preview-out/
 service/target/
+core/target/
+android/app/src/main/jniLibs/
+android/app/src/main/java/uniffi/

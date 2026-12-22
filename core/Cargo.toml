@@ -1,0 +1,26 @@
+[package]
+name = "orbit-core"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow = "1.0.105"
+iroh = "1.7"
+tokio = { version = "1.55.0", features = ["rt-multi-thread", "macros", "sync", "time", "fs", "signal"] }
+uniffi = { version = "0.33", features = ["tokio"] }
+
+[lib]
+crate-type = ["lib", "cdylib"]
+
+[features]
+bindgen = ["uniffi/cli"]
+
+[[bin]]
+name = "uniffi-bindgen"
+required-features = ["bindgen"]
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true

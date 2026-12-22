@@ -49,6 +49,7 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.9.1")
     implementation("androidx.core:core-ktx:1.16.0")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
-    implementation("com.journeyapps:zxing-android-embedded:4.3.0")  // QR pairing; free, no Google services needed
+    implementation("com.journeyapps:zxing-android-embedded:4.3.0")
+    implementation("net.java.dev.jna:jna:5.17.0@aar")  // loads the Rust core (UniFFI)  // QR pairing; free, no Google services needed
     testImplementation("junit:junit:4.13.2")
 }

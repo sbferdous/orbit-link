@@ -103,6 +103,7 @@ class MainActivity : ComponentActivity() {
     /** Debug builds only: `--es pair <orbit:// link>` pairs without a camera (tools/e2e.py), also while open. */
     private fun testPair(i: Intent?) {
         if (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE == 0) return
+        CoreSpike.handle(this, i)
         i?.getStringExtra("pair")?.let(PairInfo::parse)?.let { info ->
             getSharedPreferences("orbit", MODE_PRIVATE).edit().putBoolean("toured", true).apply()
             OrbitLink.pair(info) { _, msg -> OrbitLink.toast.value = msg }
