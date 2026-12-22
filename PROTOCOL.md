@@ -55,6 +55,10 @@ Either side sends a file as:
 {"t": "file_end",   "fid": "<id>"}
 ```
 The receiver writes to `<name>.part` and renames it at the end. Received files go to `~/Downloads/Orbit/` on the computer.
+Optional in `file_begin` from a phone: `"dir"` (a folder path kept under it; each such file arrives quietly, and
+`{"t": "files_done", "name": …, "n": …}` makes one notification for all), `"to"` (a home folder picked in the Files tab),
+and `"backup": true` (the phone's photo backup: into the computer's Pictures folder, quietly, not listed as received).
+Messages are handled in order, so a `ping` answered after `file_end` means the file is saved.
 
 ## Messages
 Field details live in the handlers: `desktop/orbitd.py` (`Server.handler`, `Hub`) and `android/app/src/main/java/local/orbit/` (`OrbitLink.kt`, `PhoneSide.kt`).

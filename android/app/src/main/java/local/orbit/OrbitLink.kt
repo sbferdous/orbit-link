@@ -103,6 +103,7 @@ object OrbitLink {
         computers.value = p.getString("computers", null)?.let { runCatching { JSONArray(it).objects() }.getOrNull() } ?: emptyList()
         state.value = if (p.contains("token")) LinkState.Offline else LinkState.Unpaired
         pointerSpeed.value = p.getFloat("pointer_speed", 1f)
+        PhotoBackup.init(app)
         scope.launch { lapWall.value = runCatching { android.graphics.BitmapFactory.decodeFile(wallFile().path) }.getOrNull() }
     }
 
@@ -381,6 +382,7 @@ object OrbitLink {
                 request(JSONObject().put("t", "notes")) { r -> notes.value = r.optJSONArray("notes").objects() }
                 request(JSONObject().put("t", "apps")) { r -> apps.value = r.optJSONArray("apps").objects() }
                 scope.launch { sendWallpaperIfChanged() }
+                PhotoBackup.kick()
             } else if (socket === ws) {  // a late answer on an old connection must not undo a newer pairing
                 toast.value = "${laptopName.value.ifEmpty { "This computer" }} no longer knows the phone. Pair again."
                 forget()

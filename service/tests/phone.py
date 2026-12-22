@@ -68,6 +68,13 @@ async def main():
             await ws.send(json.dumps({"t": "file_end", "fid": "b1"}))
             await ask({"t": "ping"})
             assert open(d + "/Downloads/Orbit/evil.txt").read() == "abc"
+            # the phone's photo backup: into Pictures, whatever "to" says
+            await ws.send(json.dumps({"t": "file_begin", "fid": "cccccccccccc", "name": "IMG_1.jpg", "size": 3,
+                                      "backup": True, "dir": "Orbit backup/Pixel 8/2026-12", "to": d + "/Docs"}))
+            await ws.send(b"ccccccccccccxyz")
+            await ws.send(json.dumps({"t": "file_end", "fid": "cccccccccccc"}))
+            await ask({"t": "ping"})
+            assert open(d + "/Pictures/Orbit backup/Pixel 8/2026-12/IMG_1.jpg").read() == "xyz"
             # browse + pull, and nothing outside home
             r = await ask({"t": "lfiles", "path": d + "/Docs", "id": 5}, 5)
             assert [i["name"] for i in r["items"]] == ["Trip"], r

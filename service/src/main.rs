@@ -38,6 +38,7 @@ struct Incoming {
     size: u64,
     got: u64,
     quiet: bool,
+    backup: bool, // the phone's photo backup: kept out of the window's "received" list
 }
 
 struct Phone {
@@ -372,10 +373,13 @@ async fn dispatch(t: &str, m: &Value, hub: &Shared) -> Option<Value> {
             if size > MAX_FILE || h.incoming.len() > 4 {
                 return None;
             }
-            let folder = files::save_folder(s("to"), s("dir")).ok()?;
+            let backup = m["backup"] == true; // the phone's photo backup: into Pictures, no word about each one
+            let to = if backup { files::pictures_dir().to_string_lossy().into_owned() } else { s("to").to_string() };
+            let folder = files::save_folder(&to, s("dir")).ok()?;
             let path = files::unique_path(&folder, &files::safe_name(s("name")));
             let file = std::fs::File::create(files::part(&path)).ok()?;
-            h.incoming.insert(s("fid").chars().take(40).collect(), Incoming { path, file, size, got: 0, quiet: !s("dir").is_empty() });
+            let quiet = backup || !s("dir").is_empty();
+            h.incoming.insert(s("fid").chars().take(40).collect(), Incoming { path, file, size, got: 0, quiet, backup });
             None
         }
         "file_chunk" => {
@@ -391,7 +395,9 @@ async fn dispatch(t: &str, m: &Value, hub: &Shared) -> Option<Value> {
                 if !f.quiet { // files of a folder: one notification at the end (files_done) instead of hundreds
                     app::notify("Received from phone", &f.path.file_name().unwrap_or_default().to_string_lossy());
                 }
-                app::emit(app::Event::Received(f.path));
+                if !f.backup {
+                    app::emit(app::Event::Received(f.path));
+                }
             }
             None
         }

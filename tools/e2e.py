@@ -419,6 +419,28 @@ def main():
                 "shell", "cat", "/sdcard/Download/Orbit/hello.txt", check=False).stdout))
             w.close()
 
+            # photo backup: the camera's photos reach the computer's Pictures by themselves, each one once
+            cam, shot = "/sdcard/DCIM/Camera", os.path.join(ROOT, "docs/screenshots/apps.png")
+
+            def take(name):
+                p.adb("push", shot, f"{cam}/{name}")
+                p.adb("shell", "am", "broadcast", "-a", "android.intent.action.MEDIA_SCANNER_SCAN_FILE", "-d", f"file://{cam}/{name}")
+
+            def backed_up():
+                return sorted(n for _, _, ns in os.walk(d + "/Pictures/Orbit backup") for n in ns)
+            p.adb("shell", "mkdir", "-p", cam)
+            p.adb("shell", f"rm -f {cam}/orbit-e2e-*")  # shared storage outlives a reinstall
+            take("orbit-e2e-1.png")
+            p.adb("shell", f"am start -W --activity-single-top -n {p.PKG}/local.orbit.MainActivity --ez backup true")
+            check("photos: the camera's photos are backed up to the computer by themselves",
+                  until(lambda: "orbit-e2e-1.png" in backed_up(), 60))
+            take("orbit-e2e-2.png")
+            check("photos: a new one follows, and none is sent twice", until(lambda: "orbit-e2e-2.png" in backed_up(), 60)
+                  and not [n for n in backed_up() if n.startswith("orbit-e2e-1 ")])
+            print("    backed up:", [n for n in backed_up() if "e2e" in n])
+            p.adb("shell", f"am start -W --activity-single-top -n {p.PKG}/local.orbit.MainActivity --ez backup false")
+            p.adb("shell", f"rm -f {cam}/orbit-e2e-*")
+
             control(True)
             until(online, 60)  # switching on touch control makes the phone reconnect once
             m = Window(sock)
@@ -516,7 +538,7 @@ def main():
         finally:
             svc.terminate()
             rest = svc.communicate()[0]
-            if len(results) < 30 or not all(results):
+            if len(results) < 32 or not all(results):
                 log.seek(0)
                 print("--- service\n" + rest[-3000:] + log.read()[-3000:])
                 print("--- phone's screen\n" + " | ".join(re.findall(r'text="([^"]+)"', p.screen_text())))

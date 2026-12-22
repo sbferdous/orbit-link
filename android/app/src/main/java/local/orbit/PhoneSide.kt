@@ -488,7 +488,8 @@ object PhoneSide {
     /** Phone -> laptop, chunked so a large video never sits in memory. `dir` keeps a folder's shape on the
      *  laptop; `to` is a laptop folder picked in the Files tab (else Downloads/Orbit). */
     /** One file to the laptop, or (`peer`) through it to another phone. */
-    suspend fun sendFile(uri: Uri, dir: String = "", to: String = "", known: Pair<String, Long>? = null, peer: String = ""): Boolean {
+    suspend fun sendFile(uri: Uri, dir: String = "", to: String = "", known: Pair<String, Long>? = null, peer: String = "",
+                         backup: Boolean = false): Boolean {
         var name = uri.lastPathSegment?.takeIf { uri.scheme == "file" } ?: "file"
         var size = if (uri.scheme == "file") java.io.File(uri.path!!).length() else -1L
         if (known != null) { name = known.first; size = known.second }
@@ -496,18 +497,20 @@ object PhoneSide {
             if (it.moveToFirst()) { name = it.getString(0) ?: name; size = if (it.isNull(1)) -1L else it.getLong(1) }
         }
         val fid = java.util.UUID.randomUUID().toString().replace("-", "").take(12)
-        Transfers.begin(fid, name, size, up = true, folder = dir)
-        val ok = runCatching { sendBytes(uri, fid, name, size, dir, to, peer) }.getOrDefault(false)
-        Transfers.finish(fid, ok)
+        if (!backup) Transfers.begin(fid, name, size, up = true, folder = dir)  // a backup shows one line of its own
+        val ok = runCatching { sendBytes(uri, fid, name, size, dir, to, peer, backup) }.getOrDefault(false)
+        if (!backup) Transfers.finish(fid, ok)
         return ok
     }
 
-    private suspend fun sendBytes(uri: Uri, fid: String, name: String, size: Long, dir: String, to: String, peer: String): Boolean {
+    private suspend fun sendBytes(uri: Uri, fid: String, name: String, size: Long, dir: String, to: String, peer: String,
+                                  backup: Boolean): Boolean {
         val input = app.contentResolver.openInputStream(uri) ?: return false
         fun JSONObject.toPeer() = if (peer.isEmpty()) this else put("peer", peer)
         input.use { s ->
             if (!OrbitLink.sendQueued(JSONObject().put("t", "file_begin").put("fid", fid).put("name", name)
-                    .put("size", if (size < 0) Long.MAX_VALUE else size).put("dir", dir).put("to", to).toPeer())) return false
+                    .put("size", if (size < 0) Long.MAX_VALUE else size).put("dir", dir).put("to", to)
+                    .apply { if (backup) put("backup", true) }.toPeer())) return false
             val head = fid.toByteArray()
             val buf = ByteArray(256 * 1024)
             var sent = 0L
@@ -519,7 +522,7 @@ object PhoneSide {
                     .put("data", Base64.encodeToString(buf, 0, n, Base64.NO_WRAP)).toPeer())
                 if (!ok) return false
                 sent += n
-                Transfers.progress(fid, sent)
+                if (!backup) Transfers.progress(fid, sent)
             }
             return OrbitLink.sendQueued(JSONObject().put("t", "file_end").put("fid", fid).toPeer())
         }

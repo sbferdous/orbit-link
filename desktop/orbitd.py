@@ -954,11 +954,22 @@ def wifi_seen(nmcli_out, ssid):
     return bool(ssid) and any(line.replace("\\:", ":") == ssid for line in nmcli_out.splitlines())
 
 
-def downloads_dir():
-    ok = subprocess.run(["xdg-user-dir", "DOWNLOAD"], capture_output=True, text=True) if os.path.exists(
+def user_dir(kind, usual):
+    """The desktop's Downloads or Pictures folder (xdg-user-dir names it; it says home when none is set)."""
+    ok = subprocess.run(["xdg-user-dir", kind], capture_output=True, text=True) if os.path.exists(
         "/usr/bin/xdg-user-dir") else None
-    d = ok.stdout.strip() if ok and ok.returncode == 0 and ok.stdout.strip() else os.path.expanduser("~/Downloads")
-    return os.path.join(d, "Orbit")
+    d = ok.stdout.strip() if ok and ok.returncode == 0 else ""
+    return d if d and os.path.realpath(d) != os.path.realpath(os.path.expanduser("~")) else os.path.expanduser(usual)
+
+
+def downloads_dir():
+    return os.path.join(user_dir("DOWNLOAD", "~/Downloads"), "Orbit")
+
+
+def pictures_dir():
+    d = user_dir("PICTURES", "~/Pictures")
+    os.makedirs(d, exist_ok=True)
+    return d
 
 
 def safe_name(name):
@@ -1473,14 +1484,15 @@ class Hub:
             size = int(m.get("size") or 0)
             if not 0 <= size <= MAX_FILE or len(self.incoming) > 4 or clip(m.get("fid"), 40) in self.incoming:
                 return True
+            backup = m.get("backup") is True  # the phone's photo backup: into Pictures, no word about each one
             try:
-                folder = save_folder(m.get("to"), m.get("dir"))
+                folder = save_folder(pictures_dir() if backup else m.get("to"), m.get("dir"))
                 path = unique_path(folder, safe_name(m.get("name")))
                 fh = open(path + ".part", "wb")
             except OSError:
                 return True
             self.incoming[clip(m.get("fid"), 40)] = {"path": path, "fh": fh, "size": size, "got": 0,
-                                                     "quiet": bool(m.get("dir")), "by": p}
+                                                     "quiet": bool(m.get("dir")) or backup, "backup": backup, "by": p}
         elif t == "file_chunk":
             try:
                 data = base64.b64decode(m.get("data", ""), validate=True)
@@ -1496,7 +1508,8 @@ class Hub:
                 name = os.path.basename(f["path"])
                 if not f["quiet"]:  # files of a folder: one note at the end (files_done) instead of hundreds
                     await notify(f"Received from {p.name}", name, "folder-download")
-                await self.broadcast({"t": "received", "path": f["path"], "name": name})
+                if not f["backup"]:  # the window's "received" list is for files someone sent
+                    await self.broadcast({"t": "received", "path": f["path"], "name": name})
         elif t == "files_done":
             await notify("Received from phone", f"{clip(m.get('name'), 120)} · {int(m.get('n') or 0)} files",
                          "folder-download")

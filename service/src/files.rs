@@ -8,6 +8,13 @@ pub fn downloads_dir() -> PathBuf {
     home().join("Downloads").join("Orbit")
 }
 
+/// shortcut: home\Pictures, not the Known Folder (misses a Pictures moved to OneDrive); ask Windows when someone needs it
+pub fn pictures_dir() -> PathBuf {
+    let d = home().join("Pictures");
+    let _ = fs::create_dir_all(&d);
+    d
+}
+
 /// A file name from the phone, made safe to write: no folders, no hidden files, no control characters.
 pub fn safe_name(name: &str) -> String {
     let base = name.replace('\\', "/");

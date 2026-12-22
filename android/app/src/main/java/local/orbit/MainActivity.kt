@@ -32,6 +32,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.PhoneAndroid
+import androidx.compose.material.icons.rounded.Backup
 import androidx.compose.material.icons.rounded.TabletAndroid
 import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.Folder
@@ -116,6 +117,7 @@ class MainActivity : ComponentActivity() {
             Core.sendUris(id, listOf(android.net.Uri.fromFile(java.io.File(path))))
         }
         if (i?.getBooleanExtra("core_id", false) == true) android.util.Log.i("OrbitCore", "me ${Core.node?.id()}")
+        if (i?.hasExtra("backup") == true) PhotoBackup.set(i.getBooleanExtra("backup", false))
         i?.getStringExtra("pair")?.let(PairInfo::parse)?.let { info ->
             getSharedPreferences("orbit", MODE_PRIVATE).edit().putBoolean("toured", true).apply()
             OrbitLink.pair(info) { _, msg -> OrbitLink.toast.value = msg }
@@ -502,7 +504,7 @@ private fun PhoneFeatures(colors: androidx.compose.material3.ListItemColors) {
     val ctx = LocalContext.current
     val prefs = ctx.getSharedPreferences("orbit", android.content.Context.MODE_PRIVATE)
     var tick by remember { mutableIntStateOf(0) }
-    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { tick++ }
+    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { tick++; PhotoBackup.kick() }
     fun has(vararg p: String) = tick >= 0 && p.all { PhoneSide.granted(it) }
     val restricted = "If Android says the setting is restricted: App info → ⋮ → Allow restricted settings"
 
@@ -533,6 +535,28 @@ private fun PhoneFeatures(colors: androidx.compose.material3.ListItemColors) {
     Feature(Icons.Rounded.PhotoLibrary, "Photos on the laptop", "Your newest photos and screenshots on the laptop's Home",
         has(PhoneControls.PHOTOS)) {
         ask.launch(arrayOf(PhoneControls.PHOTOS))
+    }
+    val link by OrbitLink.state.collectAsState()
+    if (link != LinkState.Unpaired) {
+        val backup by PhotoBackup.status.collectAsState()
+        val on = tick >= 0 && PhotoBackup.wanted()
+        val media = if (android.os.Build.VERSION.SDK_INT >= 33) arrayOf(PhoneControls.PHOTOS, "android.permission.READ_MEDIA_VIDEO")
+            else arrayOf(PhoneControls.PHOTOS)
+        fun turn(v: Boolean) {
+            PhotoBackup.set(v)
+            if (v && !has(*media)) ask.launch(media)
+            tick++
+        }
+        ListItem(
+            headlineContent = { Text("Back up photos to this computer") },
+            supportingContent = {
+                Text(if (on) "On · ${backup.ifEmpty { "over Wi-Fi" }}" else "Camera photos and videos go to the computer's " +
+                    "Pictures folder by themselves, over Wi-Fi. Your own copy, no cloud.", color = if (on) Orbit.Ok else Orbit.Dim)
+            },
+            leadingContent = { BadgeIcon(Icons.Rounded.Backup) }, colors = colors,
+            trailingContent = { androidx.compose.material3.Switch(on, ::turn) },
+            modifier = Modifier.clip(RoundedCornerShape(16.dp)).clickableRow { turn(!on) },
+        )
     }
     Feature(Icons.Rounded.Call, "Calls on the laptop", "Recent and missed calls, call back from the laptop",
         has(Manifest.permission.READ_CALL_LOG, Manifest.permission.CALL_PHONE)) {
