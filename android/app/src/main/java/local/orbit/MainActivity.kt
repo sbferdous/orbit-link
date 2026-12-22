@@ -118,6 +118,7 @@ class MainActivity : ComponentActivity() {
         }
         if (i?.getBooleanExtra("core_id", false) == true) android.util.Log.i("OrbitCore", "me ${Core.node?.id()}")
         if (i?.hasExtra("backup") == true) PhotoBackup.set(i.getBooleanExtra("backup", false))
+        i?.getStringExtra("notif_follow")?.let { id -> PhoneNotifs.follow(id, true) { android.util.Log.i("OrbitCore", "follow: $it") } }
         i?.getStringExtra("pair")?.let(PairInfo::parse)?.let { info ->
             getSharedPreferences("orbit", MODE_PRIVATE).edit().putBoolean("toured", true).apply()
             OrbitLink.pair(info) { _, msg -> OrbitLink.toast.value = msg }

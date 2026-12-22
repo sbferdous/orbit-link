@@ -58,7 +58,9 @@ The receiver writes to `<name>.part` and renames it at the end. Received files g
 Optional in `file_begin` from a phone: `"dir"` (a folder path kept under it; each such file arrives quietly, and
 `{"t": "files_done", "name": …, "n": …}` makes one notification for all), `"to"` (a home folder picked in the Files tab),
 and `"backup": true` (the phone's photo backup: into the computer's Pictures folder, quietly, not listed as received).
-Messages are handled in order, so a `ping` answered after `file_end` means the file is saved.
+Messages are handled in order. `{"t": "file_saved", "fid": …}` answered after `file_end` says whether that file is on
+disk (`"ok": true`) or was thrown away (too big, too many at once, disk full); the photo backup asks it before counting a
+photo as done. A backup file with the same name and size as one already in its folder replaces it (sent again, not copied twice).
 
 ## Messages
 Field details live in the handlers: `desktop/orbitd.py` (`Server.handler`, `Hub`) and `android/app/src/main/java/local/orbit/` (`OrbitLink.kt`, `PhoneSide.kt`).

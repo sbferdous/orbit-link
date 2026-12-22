@@ -360,6 +360,37 @@ def main():
             p.adb("shell", "input", "tap", *map(str, b))
         out = texts.communicate(timeout=60)[0]
         check("direct: its texts need a yes on this phone first (said no)", asked and "not allowed" in out)
+        # notifications, phone to phone: the pretend phone asks for this one's (its owner says yes here), then a new
+        # one arrives there; and the other way, this phone shows the pretend phone's once it asked
+        me_id = next((ln.split()[1] for ln in said if ln.startswith("id ")), "")
+        p.adb("shell", "cmd", "notification", "allow_listener", f"{p.PKG}/local.orbit.NotifListener")
+        sub = subprocess.Popen([NODE, home, "ask", phone, '{"t":"notif_subscribe"}'], env=env, stdout=subprocess.PIPE,
+                               stderr=subprocess.STDOUT, text=True)
+        asked = until(lambda: "Allow Test Pixel?" in p.screen_text(), 30)
+        b = asked and p.bounds(p.screen_text(), 'text="Allow"')
+        if b:
+            p.adb("shell", "input", "tap", *map(str, b))
+        out = sub.communicate(timeout=60)[0]
+        # the pretend phone runs again (one copy at a time: two with one key confuse the links): on linking it gets
+        # this phone's notifications as they are, then a new one
+        heard = []
+        again = subprocess.Popen([NODE, home], env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        threading.Thread(target=lambda: [heard.append(ln) for ln in again.stdout], daemon=True).start()
+        try:
+            until(lambda: any('"notifs"' in ln for ln in heard), 40)
+            p.adb("shell", "cmd notification post -t 'Orbit e2e' orbite2e 'hello from the phone'")
+            check("notifications: this phone's reach another phone that asked (its owner said yes here)",
+                  '"ok":true' in out and until(lambda: any("hello from the phone" in ln for ln in heard), 30))
+            p.adb("logcat", "-c")  # this phone asks the pretend one for its notifications (it says yes to all)
+            p.adb("shell", f"am start -W --activity-single-top -n {p.PKG}/local.orbit.MainActivity --es notif_follow {me_id}")
+            followed = until(lambda: "now show here" in p.adb("logcat", "-d", "-s", "OrbitCore", text=True).stdout, 30)
+        finally:
+            again.terminate()
+            again.wait()
+        node("tell", phone, json.dumps({"t": "notif", "n": 1, "key": "k1", "app": "Chat", "title": "From Test Pixel",
+                                        "text": "see you at six", "reply": True, "time": int(time.time() * 1000)}))
+        check("notifications: another phone's show here once this one asked", followed and until(
+            lambda: "see you at six" in p.adb("shell", "dumpsys", "notification", "--noredact", text=True).stdout, 20))
         # the other way round: the phone shows its code, a pretend tablet scans it, the owner says yes
         p.adb("logcat", "-c")
         p.adb("shell", f"am start -W --activity-single-top -n {p.PKG}/local.orbit.MainActivity --ez core_code true")
@@ -538,7 +569,7 @@ def main():
         finally:
             svc.terminate()
             rest = svc.communicate()[0]
-            if len(results) < 32 or not all(results):
+            if len(results) < 36 or not all(results):
                 log.seek(0)
                 print("--- service\n" + rest[-3000:] + log.read()[-3000:])
                 print("--- phone's screen\n" + " | ".join(re.findall(r'text="([^"]+)"', p.screen_text())))

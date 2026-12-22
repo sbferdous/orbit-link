@@ -73,8 +73,21 @@ async def main():
                                       "backup": True, "dir": "Orbit backup/Pixel 8/2026-12", "to": d + "/Docs"}))
             await ws.send(b"ccccccccccccxyz")
             await ws.send(json.dumps({"t": "file_end", "fid": "cccccccccccc"}))
-            await ask({"t": "ping"})
+            assert (await ask({"t": "file_saved", "fid": "cccccccccccc", "id": 11}, 11))["ok"] is True
             assert open(d + "/Pictures/Orbit backup/Pixel 8/2026-12/IMG_1.jpg").read() == "xyz"
+            # sent again (favourited on the phone): it replaces itself, no "IMG_1 (1).jpg"
+            await ws.send(json.dumps({"t": "file_begin", "fid": "dddddddddddd", "name": "IMG_1.jpg", "size": 3,
+                                      "backup": True, "dir": "Orbit backup/Pixel 8/2026-12"}))
+            await ws.send(b"ddddddddddddxyz")
+            await ws.send(json.dumps({"t": "file_end", "fid": "dddddddddddd"}))
+            assert (await ask({"t": "file_saved", "fid": "dddddddddddd", "id": 12}, 12))["ok"] is True
+            assert os.listdir(d + "/Pictures/Orbit backup/Pixel 8/2026-12") == ["IMG_1.jpg"]
+            # thrown away (bigger than it said): the phone hears "not saved" and doesn't count it as done
+            await ws.send(json.dumps({"t": "file_begin", "fid": "eeeeeeeeeeee", "name": "IMG_2.jpg", "size": 2,
+                                      "backup": True, "dir": "Orbit backup/Pixel 8/2026-12"}))
+            await ws.send(b"eeeeeeeeeeeexyz")
+            await ws.send(json.dumps({"t": "file_end", "fid": "eeeeeeeeeeee"}))
+            assert (await ask({"t": "file_saved", "fid": "eeeeeeeeeeee", "id": 13}, 13))["ok"] is False
             # browse + pull, and nothing outside home
             r = await ask({"t": "lfiles", "path": d + "/Docs", "id": 5}, 5)
             assert [i["name"] for i in r["items"]] == ["Trip"], r

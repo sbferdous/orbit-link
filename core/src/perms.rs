@@ -13,7 +13,7 @@ pub enum Level {
 pub fn request(t: &str) -> Option<(&'static str, Level)> {
     use Level::*;
     Some(match t {
-        "ping" | "subscribe" | "unsubscribe" => ("link", Open),
+        "ping" | "subscribe" | "unsubscribe" | "notif_unsubscribe" => ("link", Open),  // stopping is always fine
         "stats" | "top" | "phone_stats" => ("stats.read", Open),
         "ring" | "ring_stop" => ("find.ring", Open),
         "clip_set" => ("clipboard.sync", Open),
@@ -29,6 +29,7 @@ pub fn request(t: &str) -> Option<(&'static str, Level)> {
         "sms_send" => ("sms.send", Ask),
         "calls" => ("calls.log", Ask),
         "call" => ("calls.dial", Ask),
+        "notif_subscribe" => ("notify.mirror", Ask),
         "notif_reply" | "notif_dismiss" | "notif_action" => ("notify.act", Ask),
         "gallery" | "albums" | "photo" => ("photos.browse", Ask),
         "files" | "pull" | "lfiles" | "lpull" => ("files.browse", Ask),
@@ -63,7 +64,8 @@ mod tests {
 
     #[test]
     fn private_things_ask_and_unknown_is_refused() {
-        for t in ["sms_threads", "sms_send", "calls", "gallery", "files", "pull", "run", "kill", "move", "key", "adb_wifi"] {
+        for t in ["sms_threads", "sms_send", "calls", "gallery", "files", "pull", "run", "kill", "move", "key", "adb_wifi",
+            "notif_subscribe", "notif_reply"] {
             assert_eq!(request(t).unwrap().1, Level::Ask, "{t}");
         }
         assert_eq!(event("touch").unwrap().1, Level::Ask);

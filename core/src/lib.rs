@@ -168,6 +168,11 @@ fn strings(v: &Value) -> Vec<String> {
 }
 
 impl Inner {
+    /// Tells the app the list changed. Its error must not end the link that noticed (nor poison a lock).
+    fn changed(&self) {
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.platform.changed()));
+    }
+
     fn lock_for(&self, key: String) -> Arc<tokio::sync::Mutex<()>> {
         self.locks.lock().unwrap().entry(key).or_default().clone()
     }
@@ -209,14 +214,14 @@ impl Inner {
         }
         self.their_caps.lock().unwrap().insert(id.to_string(), strings(&m["caps"]));
         self.took_group(id, &m["group"]);
-        self.platform.changed();
+        self.changed();
     }
 
     fn took_group(self: &Arc<Self>, from: &str, g: &Value) {
         let Ok(d) = serde_json::from_value(g.clone()) else { return };
         if self.group.merge(&self.id, d) {
             self.drop_strangers();
-            self.platform.changed();
+            self.changed();
             self.spread(Some(from));
         }
     }
@@ -300,7 +305,7 @@ impl Inner {
         let me = self.me.lock().unwrap().clone();
         wire::write(&mut send, &json!({"ok": true, "info": me, "group": self.group.digest()})).await?;
         send.finish()?;
-        self.platform.changed();
+        self.changed();
         self.spread(Some(id));
         Ok(())
     }
@@ -308,7 +313,7 @@ impl Inner {
     /// Runs one link with a device in my group: answers whatever it asks, until it closes.
     async fn serve(self: Arc<Self>, conn: Connection, id: String) {
         self.conns.lock().unwrap().insert(id.clone(), conn.clone());
-        self.platform.changed();
+        self.changed();
         loop {
             tokio::select! {
                 s = conn.accept_bi() => match s {
@@ -327,7 +332,7 @@ impl Inner {
                 conns.remove(&id);
             }
         }
-        self.platform.changed();
+        self.changed();
     }
 
     /// May device `id` use this capability? Asks this device's owner the first time for "ask" ones.
@@ -793,7 +798,7 @@ impl Node {
     pub fn remove(&self, id: &str) {
         self.inner.group.remove(id);
         self.inner.drop_strangers();
-        self.inner.platform.changed();
+        self.inner.changed();
         self.inner.spread(None);
     }
 

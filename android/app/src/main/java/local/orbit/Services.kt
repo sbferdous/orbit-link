@@ -34,7 +34,7 @@ class LinkService : Service() {
         override fun onReceive(c: Context, i: Intent) = PhoneSide.pushPhone()
     }
     private val net = object : ConnectivityManager.NetworkCallback() {
-        override fun onAvailable(network: Network) { OrbitLink.connect(); Core.networkChanged() }
+        override fun onAvailable(network: Network) { OrbitLink.connect(); Core.networkChanged(); PhotoBackup.kick() }
         override fun onLost(network: Network) { Core.networkChanged() }
     }
 

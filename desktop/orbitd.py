@@ -1163,6 +1163,7 @@ class Hub:
         self.phones, self.cur = {}, None  # pid → Phone; the one the windows show
         self.relays, self.pipes = {}, {}  # rid → (asking phone, its id); fid → phone a relayed file goes to
         self.locals, self.waiters, self.rid, self.incoming = set(), {}, 0, {}
+        self.saved = {}  # the last files safely on disk, by id: the photo backup asks before it counts one as done
         self.icons = os.path.join(RUN_DIR, "icons")
         self.awake = Awake(self)
         self.bat_said = ""
@@ -1487,7 +1488,11 @@ class Hub:
             backup = m.get("backup") is True  # the phone's photo backup: into Pictures, no word about each one
             try:
                 folder = save_folder(pictures_dir() if backup else m.get("to"), m.get("dir"))
-                path = unique_path(folder, safe_name(m.get("name")))
+                name, same = safe_name(m.get("name")), None
+                # a photo the backup sends again (favourited, say): it replaces itself rather than making "name (1)"
+                if backup and os.path.isfile(os.path.join(folder, name)) and os.path.getsize(os.path.join(folder, name)) == size:
+                    same = os.path.join(folder, name)
+                path = same or unique_path(folder, name)
                 fh = open(path + ".part", "wb")
             except OSError:
                 return True
@@ -1505,6 +1510,9 @@ class Hub:
                 del self.incoming[clip(m.get("fid"), 40)]
                 f["fh"].close()
                 os.replace(f["path"] + ".part", f["path"])
+                self.saved[clip(m.get("fid"), 40)] = True
+                if len(self.saved) > 500:
+                    del self.saved[next(iter(self.saved))]
                 name = os.path.basename(f["path"])
                 if not f["quiet"]:  # files of a folder: one note at the end (files_done) instead of hundreds
                     await notify(f"Received from {p.name}", name, "folder-download")
@@ -2028,6 +2036,8 @@ class Server:
             return {"t": "ack", "ok": True}
         elif t == "ping":
             return {"t": "pong"}
+        elif t == "file_saved":  # answered in order, so a file ended just before is in by now (or was thrown away)
+            return {"t": "file_saved", "ok": clip(m.get("fid"), 40) in self.hub.saved}
         return None
 
 

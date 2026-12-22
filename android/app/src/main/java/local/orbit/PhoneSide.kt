@@ -155,26 +155,36 @@ object PhoneSide {
     fun posted(sbn: StatusBarNotification) {
         if (!worth(sbn)) return
         active[sbn.key] = sbn
+        val m = describe(sbn).put("t", "notif")
+        PhoneNotifs.tell(m)  // my other phones and tablets that asked
         if (!OrbitLink.online) return
         sendIcon(sbn.packageName)
-        OrbitLink.send(describe(sbn).put("t", "notif"))
+        OrbitLink.send(m)
     }
 
     fun removed(sbn: StatusBarNotification) {
-        if (active.remove(sbn.key) != null && OrbitLink.online) {
-            OrbitLink.send(JSONObject().put("t", "notif_gone").put("key", sbn.key))
+        if (active.remove(sbn.key) == null) return
+        val m = JSONObject().put("t", "notif_gone").put("key", sbn.key)
+        PhoneNotifs.tell(m)
+        if (OrbitLink.online) OrbitLink.send(m)
+    }
+
+    /** The notifications showing now, oldest first (and `active` refreshed to match). */
+    fun notifList(): JSONArray {
+        val items = JSONArray()
+        val l = listener ?: return items
+        active.clear()
+        runCatching { l.activeNotifications }.getOrNull().orEmpty().filter(::worth).sortedBy { it.postTime }.forEach {
+            active[it.key] = it
+            items.put(describe(it))
         }
+        return items
     }
 
     fun pushAllNotifs() {
-        val l = listener ?: return
-        active.clear()
-        val items = JSONArray()
-        runCatching { l.activeNotifications }.getOrNull().orEmpty().filter(::worth).sortedBy { it.postTime }.forEach {
-            active[it.key] = it
-            sendIcon(it.packageName)
-            items.put(describe(it))
-        }
+        if (listener == null) return
+        val items = notifList()
+        active.values.map { it.packageName }.toSet().forEach { sendIcon(it) }
         OrbitLink.send(JSONObject().put("t", "notifs").put("items", items))
     }
 
@@ -489,14 +499,13 @@ object PhoneSide {
      *  laptop; `to` is a laptop folder picked in the Files tab (else Downloads/Orbit). */
     /** One file to the laptop, or (`peer`) through it to another phone. */
     suspend fun sendFile(uri: Uri, dir: String = "", to: String = "", known: Pair<String, Long>? = null, peer: String = "",
-                         backup: Boolean = false): Boolean {
+                         backup: Boolean = false, fid: String = java.util.UUID.randomUUID().toString().replace("-", "").take(12)): Boolean {
         var name = uri.lastPathSegment?.takeIf { uri.scheme == "file" } ?: "file"
         var size = if (uri.scheme == "file") java.io.File(uri.path!!).length() else -1L
         if (known != null) { name = known.first; size = known.second }
         else if (uri.scheme != "file") app.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use {
             if (it.moveToFirst()) { name = it.getString(0) ?: name; size = if (it.isNull(1)) -1L else it.getLong(1) }
         }
-        val fid = java.util.UUID.randomUUID().toString().replace("-", "").take(12)
         if (!backup) Transfers.begin(fid, name, size, up = true, folder = dir)  // a backup shows one line of its own
         val ok = runCatching { sendBytes(uri, fid, name, size, dir, to, peer, backup) }.getOrDefault(false)
         if (!backup) Transfers.finish(fid, ok)

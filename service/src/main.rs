@@ -51,6 +51,7 @@ struct Phone {
 struct Hub {
     phone: Option<Phone>,
     incoming: HashMap<String, Incoming>,
+    saved: std::collections::VecDeque<String>, // the last files safely on disk: the photo backup asks before counting one
     sys: Option<sysinfo::System>,
 }
 
@@ -320,6 +321,8 @@ async fn dispatch(t: &str, m: &Value, hub: &Shared) -> Option<Value> {
     let n = |k: &str| m[k].as_f64().unwrap_or(0.0) as i32;
     match t {
         "ping" => Some(json!({"t": "pong"})),
+        // answered in order, so a file ended just before is in by now (or was thrown away)
+        "file_saved" => Some(json!({"t": "file_saved", "ok": hub.lock().unwrap().saved.contains(&s("fid").chars().take(40).collect())})),
         "move" => { input::move_by(n("dx"), n("dy")); None }
         "scroll" => { input::scroll(n("dy"), n("dx")); None }
         "button" => { input::button(m["b"].as_str().unwrap_or("left"), m["a"].as_str().unwrap_or("click")); None }
@@ -376,7 +379,10 @@ async fn dispatch(t: &str, m: &Value, hub: &Shared) -> Option<Value> {
             let backup = m["backup"] == true; // the phone's photo backup: into Pictures, no word about each one
             let to = if backup { files::pictures_dir().to_string_lossy().into_owned() } else { s("to").to_string() };
             let folder = files::save_folder(&to, s("dir")).ok()?;
-            let path = files::unique_path(&folder, &files::safe_name(s("name")));
+            let name = files::safe_name(s("name"));
+            let same = folder.join(&name);
+            // a photo the backup sends again (favourited, say): it replaces itself rather than making "name (1)"
+            let path = if backup && std::fs::metadata(&same).is_ok_and(|f| f.is_file() && f.len() == size) { same } else { files::unique_path(&folder, &name) };
             let file = std::fs::File::create(files::part(&path)).ok()?;
             let quiet = backup || !s("dir").is_empty();
             h.incoming.insert(s("fid").chars().take(40).collect(), Incoming { path, file, size, got: 0, quiet, backup });
@@ -389,9 +395,16 @@ async fn dispatch(t: &str, m: &Value, hub: &Shared) -> Option<Value> {
             None
         }
         "file_end" => {
-            let f = hub.lock().unwrap().incoming.remove(&s("fid").chars().take(40).collect::<String>())?;
+            let fid: String = s("fid").chars().take(40).collect();
+            let f = hub.lock().unwrap().incoming.remove(&fid)?;
             drop(f.file);
             if std::fs::rename(files::part(&f.path), &f.path).is_ok() {
+                let mut h = hub.lock().unwrap();
+                h.saved.push_back(fid);
+                if h.saved.len() > 500 {
+                    h.saved.pop_front();
+                }
+                drop(h);
                 if !f.quiet { // files of a folder: one notification at the end (files_done) instead of hundreds
                     app::notify("Received from phone", &f.path.file_name().unwrap_or_default().to_string_lossy());
                 }

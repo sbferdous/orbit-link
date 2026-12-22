@@ -53,7 +53,7 @@ object PhotoBackup {
         if (on) kick()
     }
 
-    fun kick() {
+    @Synchronized fun kick() {
         if (!wanted() || running?.isActive == true) return
         running = scope.launch {
             delay(3_000)
@@ -73,27 +73,31 @@ object PhotoBackup {
         else -> null
     }
 
-    private class Item(val id: Long, val video: Boolean, val name: String, val size: Long, val taken: Long)
+    private class Item(val id: Long, val mark: Long, val video: Boolean, val name: String, val taken: Long)
+
+    /** Done up to this mark. Android 11+: the change counter, which counts a photo when it is finished or moved into
+     *  DCIM (a long video's id comes before the photos taken while it records). Android 10: the id. */
+    private val markCol = if (Build.VERSION.SDK_INT >= 30) MediaStore.MediaColumns.GENERATION_MODIFIED else MediaStore.Files.FileColumns._ID
+    private val markKey = if (Build.VERSION.SDK_INT >= 30) "backup_gen" else "backup_last"
 
     private fun after(last: Long): List<Item> {
-        val cols = arrayOf(MediaStore.Files.FileColumns._ID, MediaStore.Files.FileColumns.MEDIA_TYPE,
-            MediaStore.Files.FileColumns.DISPLAY_NAME, MediaStore.Files.FileColumns.SIZE,
-            MediaStore.Files.FileColumns.DATE_TAKEN, MediaStore.Files.FileColumns.DATE_ADDED)
-        val camera = "${MediaStore.Files.FileColumns._ID} > ? AND ${MediaStore.Files.FileColumns.MEDIA_TYPE} IN (1, 3) " +
+        val cols = arrayOf(MediaStore.Files.FileColumns._ID, markCol, MediaStore.Files.FileColumns.MEDIA_TYPE,
+            MediaStore.Files.FileColumns.DISPLAY_NAME, MediaStore.Files.FileColumns.DATE_TAKEN, MediaStore.Files.FileColumns.DATE_ADDED)
+        val camera = "$markCol > ? AND ${MediaStore.Files.FileColumns.MEDIA_TYPE} IN (1, 3) " +
             "AND ${MediaStore.Files.FileColumns.RELATIVE_PATH} LIKE 'DCIM/%' AND ${MediaStore.Files.FileColumns.IS_PENDING} = 0"
         val out = ArrayList<Item>()
         app.contentResolver.query(MediaStore.Files.getContentUri("external"), cols, camera, arrayOf(last.toString()),
-            "${MediaStore.Files.FileColumns._ID} ASC")?.use { c ->
-            while (c.moveToNext()) out += Item(c.getLong(0), c.getInt(1) == 3, c.getString(2) ?: "photo", c.getLong(3),
+            "$markCol ASC")?.use { c ->
+            while (c.moveToNext()) out += Item(c.getLong(0), c.getLong(1), c.getInt(2) == 3, c.getString(3) ?: "photo",
                 if (c.isNull(4)) c.getLong(5) * 1000 else c.getLong(4))
         }
         return out
     }
 
-    /** The computer has handled everything sent before this: it answers in order. */
-    private suspend fun received(): Boolean = withTimeoutOrNull(60_000) {
+    /** The computer has it on disk: asked after the file ends, and it answers in order. */
+    private suspend fun saved(fid: String): Boolean = withTimeoutOrNull(60_000) {
         val done = CompletableDeferred<Boolean>()
-        OrbitLink.request(JSONObject().put("t", "ping")) { done.complete(true) }
+        OrbitLink.request(JSONObject().put("t", "file_saved").put("fid", fid)) { done.complete(it.optBoolean("ok")) }
         done.await()
     } ?: false
 
@@ -101,25 +105,36 @@ object PhotoBackup {
         val phone = "${Build.MANUFACTURER.replaceFirstChar { it.uppercase() }} ${Build.MODEL}"
         val month = java.text.SimpleDateFormat("yyyy-MM", java.util.Locale.ROOT)
         var n = 0
-        while (wanted()) {
+        var tooBig = 0
+        var stuck: String? = null
+        run@ while (wanted()) {
             blocked()?.let { status.value = it; return }
-            val todo = after(prefs().getLong("backup_last", 0))
+            val todo = after(prefs().getLong(markKey, 0))
             if (todo.isEmpty()) break
             for ((i, it) in todo.withIndex()) {
-                if (!wanted() || blocked() != null) break
+                if (!wanted() || blocked() != null) break@run
                 status.value = "Backing up ${i + 1} of ${todo.size}"
                 val uri = ContentUris.withAppendedId(if (it.video) MediaStore.Video.Media.EXTERNAL_CONTENT_URI
                     else MediaStore.Images.Media.EXTERNAL_CONTENT_URI, it.id)
                 val dir = "Orbit backup/$phone/${month.format(java.util.Date(it.taken))}"
-                // deleted since it was listed (its row lingers a while): nothing to keep, and it mustn't block the rest
-                val there = runCatching { app.contentResolver.openFileDescriptor(uri, "r")?.close() != null }.getOrDefault(false)
-                if (there && (!PhoneSide.sendFile(uri, dir, known = it.name to it.size, backup = true) || !received())) break
-                prefs().edit { putLong("backup_last", it.id) }
-                if (there) n++
+                // its real size; none: deleted since it was listed (its row lingers a while), nothing to keep
+                val size = runCatching { app.contentResolver.openFileDescriptor(uri, "r")?.use { f -> f.statSize } }.getOrNull()
+                if (size != null && size > MAX) tooBig++  // the computer takes up to 4 GB a file
+                else if (size != null) {
+                    val fid = java.util.UUID.randomUUID().toString().replace("-", "").take(12)
+                    if (!PhoneSide.sendFile(uri, dir, known = it.name to size, backup = true, fid = fid) || !saved(fid)) {
+                        stuck = it.name  // not counted as done: tried again on the next photo or link, not in a loop
+                        break@run
+                    }
+                    n++
+                }
+                prefs().edit { putLong(markKey, it.mark) }
             }
-            if (blocked() != null) break
         }
         if (n > 0) OrbitLink.send(JSONObject().put("t", "files_done").put("name", "Photo backup").put("n", n))
-        status.value = blocked() ?: "Up to date"
+        status.value = blocked() ?: stuck?.let { "Couldn't back up $it; tries again later" }
+            ?: ("Up to date" + if (tooBig > 0) " · $tooBig too big to copy (over 4 GB)" else "")
     }
+
+    private const val MAX = 4L shl 30
 }

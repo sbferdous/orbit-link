@@ -35,6 +35,7 @@ import androidx.compose.material.icons.rounded.BatteryStd
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.TabletAndroid
 import androidx.compose.material.icons.rounded.Sms
@@ -169,6 +170,13 @@ fun OtherPhones() {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Pill(Modifier.weight(1f), Icons.Rounded.Link, "Text or link") { textTo = p }
                     Pill(Modifier.weight(1f), Icons.Rounded.Sms, "Its texts") { texts = p }
+                }
+                if (p.direct) {  // its notifications here too, like on a computer (asks its owner there once)
+                    var on by remember(p.id) { mutableStateOf(PhoneNotifs.following(p.id)) }
+                    Pill(Modifier.fillMaxWidth(), Icons.Rounded.Notifications,
+                        if (on) "Its notifications show here · tap to stop" else "Show its notifications here", primary = on) {
+                        PhoneNotifs.follow(p.id, !on) { msg -> on = PhoneNotifs.following(p.id); OrbitLink.toast.value = msg }
+                    }
                 }
             }
         }

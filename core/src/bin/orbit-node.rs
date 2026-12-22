@@ -66,6 +66,7 @@ async fn main() -> anyhow::Result<()> {
         Some("join") => println!("paired with {}", node.join(&a[3]).await?),
         Some("send") => node.send_file(&a[3], &a[4], "cli").await?,
         Some("ask") => println!("{}", node.request(&a[3], &a[4]).await?),
+        Some("tell") => node.event(&a[3], &a[4]).await?,
         Some(x) => anyhow::bail!("unknown command {x}"),
     }
     for d in node.devices() {

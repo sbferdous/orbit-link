@@ -10,6 +10,8 @@ struct Fake {
     asked: AtomicUsize,
     /// The owner says no to "Add … to your devices?".
     refuse_pair: std::sync::atomic::AtomicBool,
+    /// The app fails each time it is told the list changed.
+    broken_list: std::sync::atomic::AtomicBool,
 }
 
 impl Platform for Fake {
@@ -34,7 +36,9 @@ impl Platform for Fake {
         self.log.lock().unwrap().push(format!("file {name} {path}"));
     }
     fn progress(&self, _: String, _: u64, _: u64) {}
-    fn changed(&self) {}
+    fn changed(&self) {
+        assert!(!self.broken_list.load(Ordering::SeqCst), "the app failed");
+    }
     fn tunnel(&self, from: String, tunnel: Arc<Tunnel>) {
         self.log.lock().unwrap().push(format!("tunnel {}", &from[..4]));
         tunnel.clone().listen(Arc::new(Echo(tunnel)));
@@ -164,6 +168,23 @@ impl Fake {
     fn saw(&self, what: &str) -> bool {
         self.log.lock().unwrap().iter().any(|l| l.contains(what))
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_app_failing_on_list_changes_keeps_its_links() {
+    let base = std::env::temp_dir().join(format!("orbit-core-broken-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let (a, fa) = device(&base, "a", "phone").await;
+    let (b, fb) = device(&base, "b", "tablet").await;
+    fa.broken_list.store(true, Ordering::SeqCst);
+    fb.broken_list.store(true, Ordering::SeqCst);
+    b.join(&a.pair_link()).await.unwrap();
+    for _ in 0..3 {
+        let r: Value = serde_json::from_str(&b.request(&a.id(), r#"{"t":"ring"}"#).await.unwrap()).unwrap();
+        assert_eq!(r["ok"], true, "still answers");
+    }
+    a.stop().await;
+    b.stop().await;
 }
 
 async fn device(base: &Path, name: &str, kind: &str) -> (Node, Arc<Fake>) {

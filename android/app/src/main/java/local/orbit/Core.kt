@@ -35,7 +35,7 @@ object Core {
     /** What this phone offers others (core/CAPABILITIES.md); their apps show only what's here. */
     private val CAPS = listOf("find.ring", "stats.read", "clipboard.sync", "share.text", "files.receive",
         "files.browse", "photos.browse", "sms.read", "sms.send", "calls.log", "calls.dial", "contacts.read",
-        "phone.switches", "media.control")
+        "phone.switches", "media.control", "notify.mirror", "notify.act")
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private lateinit var app: Context
@@ -58,6 +58,7 @@ object Core {
     @Synchronized fun init(ctx: Context) {
         if (::app.isInitialized) return
         app = ctx.applicationContext
+        PhoneNotifs.init(app)
         scope.launch {
             runCatching {
                 val tablet = app.resources.configuration.smallestScreenWidthDp >= 600
@@ -95,7 +96,10 @@ object Core {
     fun name(id: String) = devices.value.firstOrNull { it.id == id }?.name ?: "Another device"
 
     private fun refresh() {
+        val was = devices.value.filter { it.online }.map { it.id }.toSet()
         devices.value = node?.devices().orEmpty().sortedBy { it.name.lowercase() }
+        PhoneNotifs.members(devices.value.map { it.id }.toSet())
+        PhoneNotifs.cameOnline(devices.value.filter { it.online }.map { it.id }.toSet() - was)
     }
 
     /** A new pairing code (as the link a QR code shows), or null while the core is starting. */
@@ -120,6 +124,7 @@ object Core {
 
     /** Asks device `id` something; `cb` gets its answer, with a "msg" a person can read when it says no. */
     fun request(id: String, m: JSONObject, cb: (JSONObject) -> Unit) = scope.launch {
+        kotlinx.coroutines.withTimeoutOrNull(5_000) { started.await() }  // from a notification's button: may be starting
         val r = runCatching { JSONObject(node!!.request(id, m.toString())) }
             .getOrElse { JSONObject().put("ok", false).put("msg", "${name(id)} isn't reachable right now") }
         if (r.has("error") && !r.has("msg")) r.put("msg", when (r.optString("error")) {
@@ -197,6 +202,8 @@ object Core {
 
     /** What "may … ?" asks, in words. */
     private fun what(cap: String) = when (cap) {
+        "notify.mirror" -> "show your notifications"
+        "notify.act" -> "reply to and clear your notifications"
         "sms.read" -> "read your texts"
         "sms.send" -> "send texts from this phone"
         "calls.log" -> "see your recent calls"
@@ -216,6 +223,7 @@ object Core {
         override fun handle(from: String, request: String): String {
             val m = JSONObject(request).put("from", from).put("from_name", name(from))
             return when (m.optString("t")) {
+                "notif_subscribe", "notif_unsubscribe" -> PhoneNotifs.subscribe(from, m.optString("t") == "notif_subscribe")
                 // the file goes to whoever asked, straight
                 "photo" -> m.optLong("photo").takeIf { it > 0 }?.let { PhoneControls.photoUri(it) }?.let { uri ->
                     scope.launch { sendUri(from, uri) }
@@ -235,6 +243,7 @@ object Core {
                 "phone" -> if (m.has("battery"))
                     battery.value = battery.value + (from to (m.optInt("battery", -1) to m.optBoolean("charging")))
                 "ring_stopped" -> OrbitLink.toast.value = "${name(from)} stopped ringing"
+                "notif", "notif_gone", "notifs" -> PhoneNotifs.got(from, m)
             }
         }
 
