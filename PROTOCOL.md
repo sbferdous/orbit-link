@@ -36,6 +36,11 @@ The phone connects only to the answer whose `fp` matches the pinned one.
 
 Until `hello` succeeds, the computer accepts only `hello` and `pair`.
 
+A phone with the core (core/) adds `"core": "<its core id>"` to `hello`. A computer with the core answers with
+`"core_id": "<its core id>"` and, if the phone isn't one of its core devices yet, `"core": "orbit://join?…"`: a
+private one-time code the phone joins with (no question asked). Then this whole protocol also runs inside a core
+tunnel (core/DESIGN.md, "Tunnels"), which reaches the computer from anywhere.
+
 ## Requests and replies
 - **Phone → computer:** the phone may add an `id`; the computer copies it into its reply.
 - **Computer → phone:** the computer adds `rid`; the phone copies it into its reply.

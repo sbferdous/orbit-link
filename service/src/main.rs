@@ -13,6 +13,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")] // no console window; --info/--pair still print to a pipe
 mod app;
 mod awake;
+mod corelink;
 mod files;
 mod input;
 mod store;
@@ -53,6 +54,12 @@ struct Hub {
 }
 
 type Shared = Arc<Mutex<Hub>>;
+
+/// Each phone connection's number: a newer one replaces an older one from the same phone.
+fn next_conn() -> u64 {
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    N.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
+}
 
 pub fn port() -> u16 {
     std::env::var("ORBIT_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(47391)
@@ -126,6 +133,7 @@ async fn serve(cert: Vec<u8>, key: Vec<u8>, fp: String) {
         .with_single_cert(vec![rustls::pki_types::CertificateDer::from(cert)], key).expect("bad certificate");
     let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(tls));
     let hub: Shared = Arc::default();
+    corelink::start(hub.clone()).await;
     let listener = match tokio::net::TcpListener::bind(("0.0.0.0", port())).await {
         Ok(l) => l,
         Err(e) => {
@@ -135,17 +143,17 @@ async fn serve(cert: Vec<u8>, key: Vec<u8>, fp: String) {
     };
     tokio::spawn(discovery(fp.clone()));
     println!("orbit-link-service {} on {}:{} fp={}…", env!("CARGO_PKG_VERSION"), lan_ip(), port(), &fp[..16]);
-    let mut next = 0u64;
     loop {
         let Ok((tcp, _)) = listener.accept().await else { continue };
-        next += 1;
-        let (acceptor, hub, conn) = (acceptor.clone(), hub.clone(), next);
+        let (acceptor, hub, conn) = (acceptor.clone(), hub.clone(), next_conn());
         tokio::spawn(async move {
             let _ = tcp.set_nodelay(true);
             if let Ok(tls) = acceptor.accept(tcp).await {
                 let cfg = WebSocketConfig::default().max_message_size(Some(32 << 20)).max_frame_size(Some(32 << 20));
                 if let Ok(ws) = tokio_tungstenite::accept_async_with_config(tls, Some(cfg)).await {
-                    link(ws, hub, conn).await;
+                    let (sink, stream) = ws.split();
+                    // the phone pings every 30 s: silence for 75 s means it's gone (Wi-Fi dropped, phone asleep)
+                    link(sink, stream, hub, conn, Some(std::time::Duration::from_secs(75)), None).await;
                 }
             }
         });
@@ -166,10 +174,14 @@ async fn discovery(fp: String) {
     }
 }
 
-/// One phone connection: hello or pair first, then everything else.
-async fn link<S>(ws: tokio_tungstenite::WebSocketStream<S>, hub: Shared, conn: u64)
-where S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static {
-    let (mut sink, mut stream) = ws.split();
+/// One phone connection, a WebSocket or a core tunnel: hello or pair first, then everything else. `quiet`: how long
+/// silence means the phone is gone (a tunnel's connection notices that itself). `via`: the core device a tunnel
+/// came from (proved to be the paired phone once its hello shows the token).
+async fn link<K, S, E>(mut sink: K, mut stream: S, hub: Shared, conn: u64, quiet: Option<std::time::Duration>, via: Option<String>)
+where
+    K: futures_util::Sink<Message> + Unpin + Send + 'static,
+    S: futures_util::Stream<Item = Result<Message, E>> + Unpin,
+{
     let (tx, mut rx) = mpsc::channel::<Message>(64); // ~16 MB of file chunks at most in flight
     let writer = tokio::spawn(async move {
         while let Some(m) = rx.recv().await {
@@ -181,8 +193,12 @@ where S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static {
     });
     let mut authed = false;
     let mut stats: Option<tokio::task::JoinHandle<()>> = None;
-    // the phone pings every 30 s: silence for 75 s means it's gone (Wi-Fi dropped, phone asleep)
-    while let Ok(Some(Ok(msg))) = tokio::time::timeout(std::time::Duration::from_secs(75), stream.next()).await {
+    loop {
+        let next = match quiet {
+            Some(q) => tokio::time::timeout(q, stream.next()).await.ok().flatten(),
+            None => stream.next().await,
+        };
+        let Some(Ok(msg)) = next else { break };
         let m: Value = match msg {
             Message::Binary(b) => {
                 if authed && b.len() > 12 {
@@ -202,7 +218,14 @@ where S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static {
             match t {
                 "hello" => {
                     authed = m["token"].as_str().and_then(store::authorize).is_some();
-                    let _ = tx.send(text(&json!({"t": "hello", "ok": authed, "host": store::host(), "bin": true}))).await;
+                    let mut hello = json!({"t": "hello", "ok": authed, "host": store::host(), "bin": true});
+                    if let (true, Value::Object(c)) = (authed, corelink::hello(&m, m["token"].as_str().unwrap_or(""))) {
+                        hello.as_object_mut().unwrap().extend(c);
+                    }
+                    let _ = tx.send(text(&hello)).await;
+                    if let (true, Some(id)) = (authed, via.as_deref()) {
+                        corelink::proved(id, m["token"].as_str().unwrap_or(""));
+                    }
                     if !authed {
                         break;
                     }

@@ -3,9 +3,9 @@
 name: service
 on:
   push:
-    paths: ["service/**", "packaging/windows/**", ".github/workflows/service.yml"]
+    paths: ["service/**", "core/**", "tools/core_desktop.py", "packaging/windows/**", ".github/workflows/service.yml"]
   pull_request:
-    paths: ["service/**"]
+    paths: ["service/**", "core/**"]
   workflow_dispatch:
 
 jobs:
@@ -21,7 +21,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
-        with: { workspaces: service }
+        with: { workspaces: "service\ncore" }
       - if: runner.os == 'Linux'
         run: sudo apt-get update -q && sudo apt-get install -y -q libfontconfig1-dev libxkbcommon-dev
       - run: cargo test --release
@@ -32,6 +32,15 @@ jobs:
       - name: Fake phone against the service
         shell: bash
         run: python tests/phone.py target/release/orbit-link-service${{ runner.os == 'Windows' && '.exe' || '' }}
+      - name: A pretend phone moves onto the core and comes back through a tunnel
+        shell: bash
+        working-directory: core
+        run: |
+          cargo build --features bindgen
+          lib=target/debug/$([ "$RUNNER_OS" = Windows ] && echo orbit_core.dll || echo liborbit_core.so)
+          target/debug/uniffi-bindgen generate --library "$lib" --language python --no-format --out-dir ../desktop
+          cp "$lib" ../desktop/
+          cd .. && python tools/core_desktop.py --rust service/target/release/orbit-link-service${{ runner.os == 'Windows' && '.exe' || '' }}
       - name: Installer
         if: runner.os == 'Windows'
         working-directory: .

@@ -40,7 +40,8 @@ pub fn pairing_link() -> (String, String) {
     let (_, _, fp) = store::ensure_cert().unwrap_or_default();
     let code = store::new_pairing_code();
     let name: String = store::host().chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
-    (code.clone(), format!("orbit://pair?h={}&p={}&f={}&c={}&n={}", crate::lan_ip(), crate::port(), fp, code, name))
+    let far = crate::corelink::qr_part();
+    (code.clone(), format!("orbit://pair?h={}&p={}&f={}&c={}&n={}{far}", crate::lan_ip(), crate::port(), fp, code, name))
 }
 
 struct Ui {

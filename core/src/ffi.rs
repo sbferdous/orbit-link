@@ -51,6 +51,9 @@ pub trait Platform: Send + Sync {
     fn file(&self, from: String, name: String, path: String);
     /// A transfer moved on.
     fn progress(&self, transfer: String, done: u64, total: u64);
+    /// Device `from` opened a tunnel to this one (only if it offers "computer.use", and the owner said yes once):
+    /// call `tunnel.listen` to take it, `end` to refuse. Must return at once.
+    fn tunnel(&self, from: String, tunnel: Arc<crate::Tunnel>);
     /// My devices, or which of them are connected, changed: read `devices()` again.
     fn changed(&self);
 }
@@ -78,6 +81,11 @@ impl OrbitNode {
         self.0.pair_link()
     }
 
+    /// A one-time code for a device already trusted another way (the old computer link): no question asked.
+    pub fn trusted_link(&self) -> String {
+        self.0.trusted_link()
+    }
+
     pub async fn join(&self, link: String) -> Result<String, OrbitError> {
         Ok(self.0.join(&link).await?)
     }
@@ -88,6 +96,10 @@ impl OrbitNode {
 
     pub async fn request(&self, id: String, msg: String) -> Result<String, OrbitError> {
         Ok(self.0.request(&id, &msg).await?)
+    }
+
+    pub async fn open_tunnel(&self, id: String, listener: Arc<dyn crate::TunnelListener>) -> Result<Arc<crate::Tunnel>, OrbitError> {
+        Ok(self.0.open_tunnel(&id, listener).await?)
     }
 
     pub async fn event(&self, id: String, msg: String) -> Result<(), OrbitError> {

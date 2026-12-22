@@ -41,6 +41,8 @@ object Core {
     private lateinit var app: Context
     @Volatile var node: OrbitNode? = null
         private set
+    /** Done once the core has started (or failed to): links wait for it instead of skipping it. */
+    val started = kotlinx.coroutines.CompletableDeferred<Unit>()
     val devices = MutableStateFlow<List<Device>>(emptyList())
     /** Battery of my other phones, by id: (percent, charging). */
     val battery = MutableStateFlow<Map<String, Pair<Int, Boolean>>>(emptyMap())
@@ -66,6 +68,24 @@ object Core {
                 refresh()
                 n.connectAll()
             }.onFailure { Log.e(TAG, "the core didn't start: $it") }
+            started.complete(Unit)
+        }
+    }
+
+    private var multicast: android.net.wifi.WifiManager.MulticastLock? = null
+
+    /** Finding my devices on the same Wi-Fi without internet (mDNS) needs multicast, which keeps Wi-Fi busier:
+     *  only while the app is on screen. Elsewhere devices are found through their relay. */
+    @Synchronized fun onScreen(on: Boolean) {
+        if (!::app.isInitialized) return
+        if (on && multicast == null) {
+            multicast = runCatching {
+                app.getSystemService(android.net.wifi.WifiManager::class.java)?.createMulticastLock("orbit")
+                    ?.apply { setReferenceCounted(false); acquire() }
+            }.getOrNull()
+        } else if (!on) {
+            multicast?.let { runCatching { it.release() } }
+            multicast = null
         }
     }
 
@@ -82,6 +102,7 @@ object Core {
     fun pairLink(): String? = node?.pairLink()
 
     fun join(link: String, done: (Boolean, String) -> Unit) = scope.launch {
+        kotlinx.coroutines.withTimeoutOrNull(5_000) { started.await() }  // the app may have just opened
         val n = node ?: return@launch done(false, "Orbit Link is still starting, try again in a moment")
         runCatching { n.join(link) }
             .onSuccess { id -> refresh(); done(true, "Paired with ${name(id)}") }
@@ -233,5 +254,34 @@ object Core {
         }
 
         override fun changed() = refresh()
+        override fun tunnel(from: String, tunnel: uniffi.orbit_core.Tunnel) = tunnel.end()  // a phone isn't a computer to use
+    }
+}
+
+/**
+ * The computer link over a core tunnel, dressed as OkHttp's WebSocket: OrbitLink's code stays as it is, and the
+ * link works wherever both devices have internet, with no address, port or certificate.
+ */
+class CoreSocket(private val listener: okhttp3.WebSocketListener) : okhttp3.WebSocket, uniffi.orbit_core.TunnelListener {
+    @Volatile var tunnel: uniffi.orbit_core.Tunnel? = null
+    override fun request(): okhttp3.Request = okhttp3.Request.Builder().url("https://orbit.invalid/").build()
+    override fun queueSize(): Long = tunnel?.queued()?.toLong() ?: 0L
+    override fun send(text: String) = tunnel?.sendText(text) ?: false
+    override fun send(bytes: okio.ByteString) = tunnel?.sendBytes(bytes.toByteArray()) ?: false
+    override fun close(code: Int, reason: String?): Boolean { tunnel?.end(); return true }
+    override fun cancel() { tunnel?.end() }
+
+    override fun text(text: String) = deliver { listener.onMessage(this, text) }
+    override fun bytes(data: ByteArray) = deliver { listener.onMessage(this, okio.ByteString.of(*data)) }
+    override fun closed(failed: Boolean) = deliver {
+        if (failed) listener.onFailure(this, java.io.IOException("the link broke"), null) else listener.onClosed(this, 1000, "")
+    }
+
+    /** Like OkHttp: a message the app fails on ends the link as broken (so it reconnects). Thrown on, the core's
+     *  reader would stop without either side hearing it, and the app would believe in a dead link. */
+    private inline fun deliver(f: () -> Unit) = try { f() } catch (e: Exception) {
+        android.util.Log.w("OrbitLink", "a message from the computer failed", e)
+        tunnel?.end()
+        listener.onFailure(this, e, null)
     }
 }

@@ -18,9 +18,11 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 mod ffi;
 mod group;
 mod perms;
+mod tunnel;
 mod wire;
 
 pub use ffi::{Device, OrbitError, Platform};
+pub use tunnel::{Tunnel, TunnelListener};
 pub use group::Info;
 use perms::Level;
 
@@ -70,7 +72,14 @@ fn write_private(path: &Path, data: &[u8], replace: bool) -> Result<()> {
 struct Pairing {
     secret: [u8; 16],
     until: Instant,
+    /// Given only over a link this device already trusts (the old computer link): no question for the owner.
+    trusted: bool,
 }
+
+/// Codes alive at once: the one on screen plus a few handed out privately.
+const CODES: usize = 4;
+/// Tunnels one device may have open into this one (a phone needs one; a reconnect briefly two).
+const TUNNELS: usize = 2;
 
 struct Inner {
     /// Background work starts here, also when the app calls in from its own threads.
@@ -81,10 +90,12 @@ struct Inner {
     caps: Vec<String>,
     group: group::Group,
     platform: Arc<dyn Platform>,
-    pairing: Mutex<Option<Pairing>>,
+    pairing: Mutex<Vec<Pairing>>,
     conns: Mutex<HashMap<String, Connection>>,
     /// What each connected device says it can do (from its hello).
     their_caps: Mutex<HashMap<String, Vec<String>>>,
+    /// Open tunnels into this device, per device: a few each (a tunnel holds a thread while it lasts).
+    tunnels: Arc<Mutex<HashMap<String, usize>>>,
     inbox: PathBuf,
     strangers: AtomicUsize,
     /// Per device: one link being made at a time, one "may it …?" question at a time (a burst asks once).
@@ -139,6 +150,15 @@ fn same(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0 // constant time
 }
 
+/// An address as kept in the group and pairing codes: "ip:port", or the device's relay ("https://…"), which is
+/// how a phone behind a mobile network or home router is reached without looking it up anywhere.
+fn transport(a: &str) -> Option<TransportAddr> {
+    if a.starts_with("https://") || a.starts_with("http://") {
+        return a.parse::<iroh::RelayUrl>().ok().map(TransportAddr::Relay);
+    }
+    a.parse::<SocketAddr>().ok().map(TransportAddr::Ip)
+}
+
 fn refused(e: impl std::fmt::Display) -> Value {
     json!({"ok": false, "error": e.to_string()})
 }
@@ -170,9 +190,11 @@ impl Inner {
             std::net::IpAddr::V4(_) => 5,
             std::net::IpAddr::V6(_) => 4,
         };
-        let mut all: Vec<SocketAddr> = self.ep.addr().ip_addrs().copied().collect();
+        let addr = self.ep.addr();
+        let mut all: Vec<SocketAddr> = addr.ip_addrs().copied().collect();
         all.sort_by_key(rank);
-        all.into_iter().take(5).map(|a| a.to_string()).collect()
+        let relays = addr.relay_urls().take(2).map(|u| u.to_string());
+        relays.chain(all.into_iter().take(5).map(|a| a.to_string())).collect()
     }
 
     fn hello_msg(&self) -> Value {
@@ -227,18 +249,15 @@ impl Inner {
         }
     }
 
-    fn check_secret(&self, s: &[u8]) -> Result<()> {
+    /// Whether `s` is a live code (used up by this); Ok(true) when it was a trusted one.
+    fn check_secret(&self, s: &[u8]) -> Result<bool> {
         let mut p = self.pairing.lock().unwrap();
-        let Some(cur) = p.as_mut() else { bail!("this device isn't showing a pairing code") };
-        if cur.until < Instant::now() {
-            *p = None;
-            bail!("the pairing code expired");
-        }
-        if same(&cur.secret, s) {
-            *p = None; // one use
-            return Ok(());
-        }
-        bail!("wrong pairing code")
+        p.retain(|c| c.until >= Instant::now());
+        ensure!(!p.is_empty(), "this device isn't showing a pairing code (they work for 5 minutes)");
+        // every code is compared, so the time taken says nothing about which one nearly matched
+        let hits: Vec<bool> = p.iter().map(|c| same(&c.secret, s)).collect();
+        let Some(i) = hits.iter().position(|&h| h) else { bail!("wrong pairing code") };
+        Ok(p.remove(i).trusted) // one use
     }
 
     async fn accept_pair(self: &Arc<Self>, conn: &Connection, id: &str) -> Result<()> {
@@ -252,12 +271,14 @@ impl Inner {
         let ok = async {
             ensure!(m["t"] == "pair", "not a pairing request");
             let s = data_encoding::HEXLOWER.decode(m["s"].as_str().unwrap_or("").as_bytes()).unwrap_or_default();
-            self.check_secret(&s)?;
+            let trusted = self.check_secret(&s)?;
             let info = serde_json::from_value::<Info>(m["info"].clone())?.tidy();
-            // someone may have photographed the code: the owner says yes to this device by name
-            let (n, k) = (info.name.clone(), info.kind.clone());
-            let yes = tokio::time::timeout(OWNER_TIME, self.call(move |p| p.confirm(n, k))).await;
-            ensure!(matches!(yes, Ok(Ok(true))), "the other device said no");
+            if !trusted {
+                // someone may have photographed the code: the owner says yes to this device by name
+                let (n, k) = (info.name.clone(), info.kind.clone());
+                let yes = tokio::time::timeout(OWNER_TIME, self.call(move |p| p.confirm(n, k))).await;
+                ensure!(matches!(yes, Ok(Ok(true))), "the other device said no");
+            }
             Ok(info)
         }
         .await;
@@ -347,6 +368,31 @@ impl Inner {
                 }
                 "ping" => json!({"t": "pong"}),
                 "file" => return self.receive_file(&id, &m, send, recv).await,
+                // the computer link, only into a device offering computer.use; the app inside still checks the
+                // phone's token, the computer's own proof it was paired to control it
+                "tunnel" if !self.caps.iter().any(|c| c == "computer.use") => refused("this device has no computer to use"),
+                "tunnel" => {
+                    let slot = {
+                        let mut open = self.tunnels.lock().unwrap();
+                        let n = open.entry(id.clone()).or_default();
+                        if *n >= TUNNELS {
+                            None
+                        } else {
+                            *n += 1;
+                            Some(tunnel::Slot(self.tunnels.clone(), id.clone()))
+                        }
+                    };
+                    let Some(slot) = slot else {
+                        wire::write(&mut send, &refused("too many open links from that device")).await?;
+                        send.finish()?;
+                        return Ok(());
+                    };
+                    wire::write(&mut send, &json!({"t": "tunnel", "ok": true})).await?;
+                    let tunnel = Tunnel::new(self.rt.clone(), send, recv, Some(slot));
+                    let from = id.clone();
+                    self.call(move |p| p.tunnel(from, tunnel)).await?;
+                    return Ok(());
+                }
                 _ => match self.allowed(&id, perms::request(&t)).await {
                     Ok(()) => {
                         let from = id.clone();
@@ -445,7 +491,7 @@ impl Inner {
         }
         let m = self.group.get(id).context("that isn't one of my devices")?;
         let key: EndpointId = id.parse().context("that isn't a device id")?;
-        let addrs = m.addrs.iter().filter_map(|a| a.parse::<SocketAddr>().ok()).map(TransportAddr::Ip);
+        let addrs = m.addrs.iter().filter_map(|a| transport(a));
         let conn = self.ep.connect(EndpointAddr::from_parts(key, addrs), ALPN).await?;
         self.conns.lock().unwrap().insert(id.to_string(), conn.clone());
         self.rt.spawn(self.clone().serve(conn.clone(), id.to_string()));
@@ -550,9 +596,10 @@ impl Node {
             caps,
             group: group::Group::load(dir.join("group.json"))?,
             platform,
-            pairing: Mutex::new(None),
+            pairing: Mutex::new(Vec::new()),
             conns: Mutex::new(HashMap::new()),
             their_caps: Mutex::new(HashMap::new()),
+            tunnels: Arc::default(),
             inbox: inbox.to_path_buf(),
             strangers: AtomicUsize::new(0),
             locks: Mutex::new(HashMap::new()),
@@ -575,9 +622,30 @@ impl Node {
 
     /// A new one-time pairing code, as the link a QR code shows. It works for 5 minutes, once.
     pub fn pair_link(&self) -> String {
+        self.code(false)
+    }
+
+    /// A one-time code for a device this one already trusts by other means (the old computer link): joining
+    /// with it asks nobody. Hand it only over such a link, never show it.
+    pub fn trusted_link(&self) -> String {
+        self.code(true)
+    }
+
+    fn code(&self, trusted: bool) -> String {
         let mut secret = [0u8; 16];
         getrandom::fill(&mut secret).expect("no randomness");
-        *self.inner.pairing.lock().unwrap() = Some(Pairing { secret, until: Instant::now() + PAIR_TTL });
+        {
+            let mut p = self.inner.pairing.lock().unwrap();
+            if !trusted {
+                p.retain(|c| c.trusted); // a new code on screen replaces the last one shown
+            }
+            if p.len() >= CODES {
+                // the oldest private one goes; the code on screen stays usable
+                let i = p.iter().position(|c| c.trusted).unwrap_or(0);
+                p.remove(i);
+            }
+            p.push(Pairing { secret, until: Instant::now() + PAIR_TTL, trusted });
+        }
         let me = self.inner.me.lock().unwrap().clone();
         let mut u = url::Url::parse("orbit://join").unwrap();
         u.query_pairs_mut()
@@ -598,14 +666,14 @@ impl Node {
         let id = q.get("i").context("the code has no device id")?.clone();
         ensure!(id != inner.id, "that's this device's own code");
         let key: EndpointId = id.parse().context("the code's device id is broken")?;
-        let addrs: Vec<SocketAddr> = q.get("a").map(|a| a.split(',').filter_map(|s| s.parse().ok()).collect()).unwrap_or_default();
-        let conn = inner.ep.connect(EndpointAddr::from_parts(key, addrs.iter().copied().map(TransportAddr::Ip)), ALPN).await?;
+        let addrs: Vec<String> = q.get("a").map(|a| a.split(',').filter(|s| transport(s).is_some()).map(String::from).collect()).unwrap_or_default();
+        let conn = inner.ep.connect(EndpointAddr::from_parts(key, addrs.iter().filter_map(|a| transport(a))), ALPN).await?;
         let me = inner.me.lock().unwrap().clone();
         let a = inner.ask(&conn, &json!({"t": "pair", "s": q.get("s"), "info": me, "group": inner.group.digest()})).await?;
         ensure!(a["ok"] == true, "{}", a["error"].as_str().unwrap_or("the other device said no"));
         let info: Info = serde_json::from_value(a["info"].clone())?;
         inner.group.add(&id, info.clone());
-        inner.group.update(&id, info, addrs.iter().map(|a| a.to_string()).collect());
+        inner.group.update(&id, info, addrs);
         inner.group.merge(&inner.id, serde_json::from_value(a["group"].clone()).unwrap_or_default());
         inner.conns.lock().unwrap().insert(id.clone(), conn.clone());
         inner.rt.spawn(inner.clone().serve(conn.clone(), id.clone()));
@@ -639,6 +707,18 @@ impl Node {
         let m: Value = serde_json::from_str(msg).context("not JSON")?;
         let conn = self.inner.link(id).await?;
         Ok(self.inner.ask(&conn, &m).await?.to_string())
+    }
+
+    /// A tunnel to device `id` (a computer offering "computer.use"): what arrives goes to `listener`.
+    pub async fn open_tunnel(&self, id: &str, listener: Arc<dyn TunnelListener>) -> Result<Arc<Tunnel>> {
+        let conn = self.inner.link(id).await?;
+        let (mut send, mut recv) = conn.open_bi().await?;
+        wire::write(&mut send, &json!({"t": "tunnel"})).await?;
+        let a = wire::read(&mut recv, wire::MAX).await?;
+        ensure!(a["ok"] == true, "{}", a["error"].as_str().unwrap_or("refused"));
+        let t = Tunnel::new(self.inner.rt.clone(), send, recv, None);
+        t.listen(listener);
+        Ok(t)
     }
 
     /// Tells device `id` something; no answer.

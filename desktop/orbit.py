@@ -131,10 +131,11 @@ def when(ms):
     return d.format("%d %b" if d.get_year() == now.get_year() else "%d %b %Y")
 
 
-def pairing_uri(info, code):
+def pairing_uri(info, code, join=""):
+    """The QR's text. `join`: the service's core pairing link, for a phone that can't reach this computer directly."""
     from urllib.parse import urlencode
     return "orbit://pair?" + urlencode({"h": info["host"], "p": info["port"], "f": info["fp"], "c": code,
-                                         "n": info["name"]})
+                                         "n": info["name"], **({"j": join} if join else {})})
 
 
 def new_code():
@@ -2953,16 +2954,26 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
             return self.toast(f"Laptop service problem: {e}")
         os.makedirs(CONF_DIR, exist_ok=True)
 
+        join = {"link": ""}
+
         def fresh():
             """A new one-time code and its QR; the dialog swaps one in before the last expires."""
             code = new_code()
+            self.link.request({"t": "core_link"}, lambda r: join.update(link=r.get("link", "")) or redraw(code))
             fd = os.open(PAIRING, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
             with os.fdopen(fd, "w") as f:
                 json.dump({"code": code, "expires": time.time() + 300, "fails": 0}, f)
+            return code, qr(code), time.time() + 300
+
+        def qr(code):
             import qrcode
             buf = io.BytesIO()
-            qrcode.make(pairing_uri(info, code), border=2, box_size=8).save(buf, format="PNG")
-            return code, Gdk.Texture.new_from_bytes(GLib.Bytes.new(buf.getvalue())), time.time() + 300
+            qrcode.make(pairing_uri(info, code, join["link"]), border=2, box_size=8).save(buf, format="PNG")
+            return Gdk.Texture.new_from_bytes(GLib.Bytes.new(buf.getvalue()))
+
+        def redraw(code):
+            if join["link"] and state.get("code") == code:
+                pic.set_paintable(qr(code))
 
         code, tex, expires = fresh()
 
@@ -2980,7 +2991,7 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
         box.append(typed)
         left = Gtk.Label(css_classes=["caption", "dim-label"])
         box.append(left)
-        state = {"expires": expires}
+        state = {"expires": expires, "code": code}
 
         def tick():
             if d.get_root() is None and d.get_parent() is None:
@@ -2988,6 +2999,7 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
             remaining = state["expires"] - time.time()
             if remaining < 15:  # swap in a new code before this one dies, so the QR on screen always works
                 c, t, state["expires"] = fresh()
+                state["code"] = c
                 pic.set_paintable(t)
                 typed.set_label(f"Or type  {info['host']}  and code  {c}")
                 remaining = state["expires"] - time.time()

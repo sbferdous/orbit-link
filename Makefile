@@ -13,7 +13,7 @@ SYSLIB   ?= $(PREFIX)/lib
 
 D = packaging/data
 
-.PHONY: all install install-user uninstall-user check test e2e preview preview-laptop preview-phone
+.PHONY: all install install-user uninstall-user check test e2e preview preview-laptop preview-phone core
 
 all:
 	@echo "Nothing to build. Try: make check, make install DESTDIR=… PREFIX=/usr, or make install-user"
@@ -31,11 +31,20 @@ test: check
 	python3 -I desktop/cli.py --selftest
 	python3 -I desktop/mirror.py --selftest
 
+# the Rust core (core/) for the service: reach the phone from anywhere by its key. Optional: without it the
+# service works as before. The glue comes from the debug build (the release one is stripped of what it needs).
+core:
+	cd core && cargo build --release --lib && cargo build --features bindgen && target/debug/uniffi-bindgen generate \
+		--library target/debug/liborbit_core.so --language python --no-format --out-dir ../desktop
+	cp core/target/release/liborbit_core.so desktop/
+
 # the app itself, the launcher, the menu entry, the icon, the store listing and the user service
 install-app:
 	install -d $(DESTDIR)$(APPDIR)/desktop $(DESTDIR)$(BINDIR)
 	install -m 0644 desktop/orbit.py desktop/orbitd.py desktop/screen.py desktop/system.py desktop/guide.py desktop/orbitmenu.py desktop/tray.py desktop/cli.py desktop/mirror.py \
 		$(DESTDIR)$(APPDIR)/desktop/
+	install -m 0644 desktop/corelink.py $(DESTDIR)$(APPDIR)/desktop/
+	if [ -f desktop/orbit_core.py ]; then install -m 0644 desktop/orbit_core.py desktop/liborbit_core.so $(DESTDIR)$(APPDIR)/desktop/; fi
 	cp -r assets $(DESTDIR)$(APPDIR)/
 	rm -rf $(DESTDIR)$(APPDIR)/desktop/__pycache__ $(DESTDIR)$(APPDIR)/assets/__pycache__
 	sed -e 's|@APPDIR@|$(APPDIR)|' -e 's|@VERSION@|$(VERSION)|' $(D)/orbit-link.in > $(DESTDIR)$(BINDIR)/orbit-link

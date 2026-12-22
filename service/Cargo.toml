@@ -21,6 +21,7 @@ base64 = "0.22"
 getrandom = "0.3"
 gethostname = "1"
 sysinfo = { version = "0.37", default-features = false, features = ["system", "disk"] }
+orbit-core = { path = "../core" }  # reach the phone from anywhere by its key (core/DESIGN.md, "Tunnels")
 
 slint = { version = "1.19", optional = true, default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software", "accessibility"] }
 qrcode = { version = "0.14", optional = true, default-features = false }

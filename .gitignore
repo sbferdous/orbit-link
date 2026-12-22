@@ -18,3 +18,5 @@ service/target/
 core/target/
 android/app/src/main/jniLibs/
 android/app/src/main/java/uniffi/
+desktop/orbit_core.py
+desktop/liborbit_core.so

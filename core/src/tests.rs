@@ -35,6 +35,129 @@ impl Platform for Fake {
     }
     fn progress(&self, _: String, _: u64, _: u64) {}
     fn changed(&self) {}
+    fn tunnel(&self, from: String, tunnel: Arc<Tunnel>) {
+        self.log.lock().unwrap().push(format!("tunnel {}", &from[..4]));
+        tunnel.clone().listen(Arc::new(Echo(tunnel)));
+    }
+}
+
+/// The computer's side of a tunnel in these tests: says back what it hears, in capitals.
+struct Echo(Arc<Tunnel>);
+impl TunnelListener for Echo {
+    fn text(&self, text: String) {
+        self.0.send_text(text.to_uppercase());
+        if text == "bye" {
+            self.0.end(); // the goodbye above still arrives
+        }
+    }
+    fn bytes(&self, data: Vec<u8>) {
+        self.0.send_bytes(data);
+    }
+    fn closed(&self, _: bool) {}
+}
+
+#[derive(Default)]
+struct Heard {
+    got: M<Vec<Vec<u8>>>,
+    closed: M<Option<bool>>,
+}
+impl TunnelListener for Heard {
+    fn text(&self, text: String) {
+        self.got.lock().unwrap().push(text.into_bytes());
+    }
+    fn bytes(&self, data: Vec<u8>) {
+        self.got.lock().unwrap().push(data);
+    }
+    fn closed(&self, failed: bool) {
+        *self.closed.lock().unwrap() = Some(failed);
+    }
+}
+
+/// An app that fails on one message (an exception in Kotlin or Python reaches the core as a panic).
+#[derive(Default)]
+struct Fails(Heard);
+impl TunnelListener for Fails {
+    fn text(&self, text: String) {
+        assert!(text != "BOOM", "the app failed on it");
+        self.0.text(text)
+    }
+    fn bytes(&self, data: Vec<u8>) {
+        self.0.bytes(data)
+    }
+    fn closed(&self, failed: bool) {
+        self.0.closed(failed)
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_tunnels_to_a_computer() {
+    let base = std::env::temp_dir().join(format!("orbit-core-tunnel-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let (phone, _) = device(&base, "phone", "phone").await;
+    let fake = Arc::new(Fake::default());
+    let me = Info { name: "laptop".into(), kind: "laptop".into(), os: "linux".into() };
+    let laptop = Node::start(&base.join("laptop"), &base.join("laptop/inbox"), me, vec!["computer.use".into()], fake.clone())
+        .await
+        .unwrap();
+    phone.join(&laptop.pair_link()).await.unwrap();
+    assert!(fake.saw("confirm phone"), "a code on screen: the owner says yes");
+
+    // a private code (handed over the old computer link) joins with no question, and a code shown on screen
+    // meanwhile doesn't cancel it; each works once; a burst of private codes can't push out the one on screen
+    let (tablet, _) = device(&base, "tablet", "tablet").await;
+    let private = laptop.trusted_link();
+    let shown = laptop.pair_link();
+    tablet.join(&private).await.unwrap();
+    for _ in 0..6 {
+        laptop.trusted_link();
+    }
+    let (third, _) = device(&base, "third", "phone").await;
+    third.join(&shown).await.unwrap();
+    third.stop().await;
+    assert!(!fake.saw("confirm tablet") && has(&laptop, &tablet.id()));
+    let (other, _) = device(&base, "other", "phone").await;
+    assert!(other.join(&private).await.is_err(), "used up");
+    tablet.stop().await;
+    other.stop().await;
+
+    // a phone offers no computer to use: refused
+    assert!(laptop.open_tunnel(&phone.id(), Arc::new(Heard::default())).await.is_err());
+    // two at a time from one device (a tunnel holds a thread); one ending frees its place
+    let (x, y) = (Arc::new(Heard::default()), Arc::new(Heard::default()));
+    let t1 = phone.open_tunnel(&laptop.id(), x).await.unwrap();
+    let _t2 = phone.open_tunnel(&laptop.id(), y).await.unwrap();
+    assert!(phone.open_tunnel(&laptop.id(), Arc::new(Heard::default())).await.is_err(), "a third is refused");
+    t1.end();
+    drop(_t2);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    let heard = Arc::new(Heard::default());
+    let t = phone.open_tunnel(&laptop.id(), heard.clone()).await.unwrap();
+    assert!(fake.saw("tunnel"));
+    let big: Vec<u8> = (0..3_000_000u32).map(|i| (i % 251) as u8).collect();
+    assert!(t.send_text("hello".into()));
+    assert!(t.send_bytes(vec![1, 2, 3]));
+    assert!(t.send_bytes(big.clone()));
+    assert!(t.send_text("bye".into()));
+    until("all four back, then closed", || heard.closed.lock().unwrap().is_some()).await;
+    let got = heard.got.lock().unwrap().clone();
+    assert_eq!(got, vec![b"HELLO".to_vec(), vec![1, 2, 3], big, b"BYE".to_vec()]);
+    assert_eq!(*heard.closed.lock().unwrap(), Some(false), "closed by the computer, not broken");
+    assert!(!t.send_text("anyone?".into()), "nothing goes out on a closed tunnel");
+    assert_eq!(t.queued(), 0, "a sender waiting for room isn't held forever by a closed one");
+
+    // the app fails on a message: the tunnel ends as broken and it hears so, instead of a reader dying silently
+    let failing = Arc::new(Fails::default());
+    let t = phone.open_tunnel(&laptop.id(), failing.clone()).await.unwrap();
+    assert!(t.send_text("ok".into()) && t.send_text("boom".into()));
+    until("told it broke", || failing.0.closed.lock().unwrap().is_some()).await;
+    assert_eq!(*failing.0.closed.lock().unwrap(), Some(true));
+    assert_eq!(failing.0.got.lock().unwrap().clone(), vec![b"OK".to_vec()]);
+    assert!(!t.send_text("anyone?".into()));
+    assert!(t.send_bytes(vec![0; tunnel::MAX + 1]) == false);
+
+    phone.stop().await;
+    laptop.stop().await;
 }
 
 impl Fake {

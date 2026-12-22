@@ -26,6 +26,24 @@ impl orbit_core::Platform for Cli {
     }
     fn progress(&self, _: String, _: u64, _: u64) {}
     fn changed(&self) {}
+    fn tunnel(&self, from: String, tunnel: Arc<orbit_core::Tunnel>) {
+        println!("{} opened a tunnel: echoing it", &from[..8]);
+        tunnel.clone().listen(Arc::new(Echo(tunnel)));
+    }
+}
+
+/// A tunnel that sends back whatever comes in.
+struct Echo(Arc<orbit_core::Tunnel>);
+impl orbit_core::TunnelListener for Echo {
+    fn text(&self, text: String) {
+        self.0.send_text(text);
+    }
+    fn bytes(&self, data: Vec<u8>) {
+        self.0.send_bytes(data);
+    }
+    fn closed(&self, _failed: bool) {
+        self.0.end();
+    }
 }
 
 #[tokio::main]

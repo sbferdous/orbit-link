@@ -24,8 +24,8 @@ The plan behind it: the vault's "Every device plan".
 ## Pairing
 - Device A shows a QR code: `orbit://pair?i=<A's id>&s=<one-time secret, 16 bytes>&n=<A's name>`.
 - Device B scans it, dials A by id (ALPN `orbit/2`), and sends `{"t":"pair","s":secret,"name","kind","os"}` on a
-  stream. A checks the secret (constant time; one use; 5 minutes; 5 wrong tries burn it), adds B, and both
-  exchange their member lists.
+  stream. A checks the secret (constant time; one use; 5 minutes; wrong tries don't burn it: 128 bits can't be
+  guessed), asks its owner "Add B?" (someone may have photographed the code), adds B, and both exchange member lists.
 - Later: a 6-digit code instead of a QR (nearby only: A announces "pairing" over mDNS / Bluetooth; the code is the
   secret).
 
@@ -46,10 +46,43 @@ The plan behind it: the vault's "Every device plan".
 - "ask" shows a prompt on this device the first time (Allow once / Always / Deny); the answer is remembered per device.
 - Checked in the core, before any capability code runs, for every request, whatever app sends it.
 
+## Tunnels (the computer link)
+- A computer offers `computer.use`. A member opens a **tunnel** to it: a `{"t":"tunnel"}` request, then the stream
+  stays open and carries messages both ways: 1 byte kind (0 text, 1 bytes), a 4-byte length, the data (16 MB at most).
+- It carries protocol 1 (PROTOCOL.md) unchanged: the phone app's computer screens and the computer service's code are
+  the same as over the WebSocket, and the token is still checked inside. So every computer feature works wherever both
+  devices have internet, and removing the phone on the computer still cuts it off.
+- Any of my devices may open one (at most 2 at a time each); what it may do inside is decided by the token, as
+  before. The computer believes "this core device is that paired phone" only when a tunnel *from that device* says
+  hello with the token, never from an id a message claims. Other members (a tablet that joined through the phone)
+  get only harmless plain requests from a computer (`ping`, `stats`, `media`) until per-device choices (step 4).
+- Removing the phone in the computer's window removes it from the group too and ends its tunnels (checked every 5 s).
+- Apps: Android `CoreSocket` looks like OkHttp's WebSocket to `OrbitLink`; Linux `corelink.TunnelSocket` looks like a
+  websockets connection to `orbitd.Server.handler`; Windows feeds it to `link()` like its WebSocket.
+- Every end is heard on both sides. An app that fails on a message (a Kotlin or Python exception reaches the core as
+  a panic) ends the tunnel as broken, like OkHttp does; a reader that died silently would leave the app believing in
+  a dead link. Closing one wakes whoever reads it, and a closed one reports nothing queued, so no sender waits on it.
+
+## Pairing from anywhere
+- A computer's pairing QR (`orbit://pair?h=…&p=…&f=…&c=…`) also carries `j=`, its core pairing link. A phone first
+  tries the computer's address as before; if that doesn't answer (another network), it joins with the core link (the
+  computer's owner says yes), then pairs the usual way, with the QR's code, inside a tunnel. The phone keeps the
+  computer's core id from then on.
+
 ## Old devices
-- The core keeps speaking protocol 1 (today's WebSocket JSON on port 47391) to old apps until most have updated.
-- An old pairing upgrades itself: over the existing protocol-1 link (already authenticated by token + certificate),
-  both sides exchange their new ids and join each other's group. No new QR scan.
+- The computer keeps serving protocol 1 over its WebSocket (port 47391) to old apps.
+- An old pairing upgrades itself, no new QR scan: the phone's `hello` carries its core id (`"core"`); the computer
+  answers with its own (`"core_id"`) and, if the phone isn't in its group yet, a private one-time code (`"core"`,
+  from `trusted_link`) that joins with no question (the token already proves the phone). From then on the phone
+  opens a tunnel first and falls back to the WebSocket if that fails (an older computer, or no route).
+- A device may have several codes alive at once: the one on screen (each new one replaces the last) and up to 3
+  private ones; a new private one pushes out the oldest private one, never the one on screen. A computer gives each
+  phone at most one private code per 5 minutes. Each works once, for 5 minutes.
+
+## Addresses
+- A device's addresses (in its pairing code and its hello) are its relay (`https://…`) and up to 5 IP:port, home
+  network first. The relay is how a phone behind a mobile network or a home router is reached: with it, nobody has to
+  look the device up anywhere.
 
 ## What lives where
 - In the core: identity, group, pairing, links, requests/events, permissions, files, clipboard history, notes,

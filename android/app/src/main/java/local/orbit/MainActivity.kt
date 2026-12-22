@@ -104,9 +104,17 @@ class MainActivity : ComponentActivity() {
     private fun testPair(i: Intent?) {
         if (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE == 0) return
         // the Rust core, for tools/e2e.py: log this phone's pairing code, pair with a code, say yes to everything
-        if (i?.getBooleanExtra("core_yes", false) == true) Core.sayYes = true
+        if (i?.hasExtra("core_yes") == true) Core.sayYes = i.getBooleanExtra("core_yes", false)
         if (i?.getBooleanExtra("core_code", false) == true) android.util.Log.i("OrbitCore", "code ${Core.pairLink()}")
         i?.getStringExtra("core_join")?.let { Core.join(it) { _, msg -> android.util.Log.i("OrbitCore", "join: $msg") } }
+        // "<device id> <json>": ask that device; "<device id> <path>": send it a file (tools/two_phones.py)
+        i?.getStringExtra("core_ask")?.split(" ", limit = 2)?.takeIf { it.size == 2 }?.let { (id, m) ->
+            Core.request(id, org.json.JSONObject(m)) { r -> android.util.Log.i("OrbitCore", "answer: $r") }
+        }
+        i?.getStringExtra("core_send")?.split(" ", limit = 2)?.takeIf { it.size == 2 }?.let { (id, path) ->
+            Core.sendUris(id, listOf(android.net.Uri.fromFile(java.io.File(path))))
+        }
+        if (i?.getBooleanExtra("core_id", false) == true) android.util.Log.i("OrbitCore", "me ${Core.node?.id()}")
         i?.getStringExtra("pair")?.let(PairInfo::parse)?.let { info ->
             getSharedPreferences("orbit", MODE_PRIVATE).edit().putBoolean("toured", true).apply()
             OrbitLink.pair(info) { _, msg -> OrbitLink.toast.value = msg }
@@ -373,8 +381,8 @@ private fun SettingsSheet(openTour: () -> Unit, onDismiss: () -> Unit) {
                 leadingContent = { BadgeIcon(Icons.Rounded.Explore) }, colors = colors,
                 modifier = Modifier.clip(RoundedCornerShape(16.dp)).clickableRow(openTour),
             )
-            MyDevices(colors)
             Computers(colors)
+            MyDevices(colors)
             Section("Look")
             ThemePicker()
             Section("Touchpad")
@@ -406,14 +414,15 @@ fun Modifier.clickableRow(onClick: () -> Unit) = this.clickable(onClick = onClic
 /** Phones, tablets and computers paired with this phone directly (the core): pair more, or remove a lost one. */
 @Composable
 private fun MyDevices(colors: androidx.compose.material3.ListItemColors) {
-    val mine by Core.devices.collectAsState()
+    val all by Core.devices.collectAsState()
+    val mine = all.filter { it.kind == "phone" || it.kind == "tablet" }  // computers are listed above, under Computers
     var pairing by remember { mutableStateOf(false) }
     var removing by remember { mutableStateOf<uniffi.orbit_core.Device?>(null) }
-    Section("My devices")
+    Section("Phones and tablets")
     for (d in mine) ListItem(
         headlineContent = { Text(d.name) },
         supportingContent = { Text((if (d.online) "Connected" else "Not connected") + " · tap to remove") },
-        leadingContent = { BadgeIcon(if (d.kind == "phone" || d.kind == "tablet") Icons.Rounded.PhoneAndroid else Icons.Rounded.Laptop) },
+        leadingContent = { BadgeIcon(Icons.Rounded.PhoneAndroid) },
         colors = colors, modifier = Modifier.clip(RoundedCornerShape(16.dp)).clickableRow { removing = d },
     )
     ListItem(

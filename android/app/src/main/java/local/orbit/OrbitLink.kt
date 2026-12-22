@@ -37,7 +37,8 @@ import javax.net.ssl.SSLContext
 import javax.net.ssl.X509TrustManager
 
 /** What the QR code on the laptop carries: orbit://pair?h=IP&p=PORT&f=SHA256&c=CODE&n=NAME */
-data class PairInfo(val host: String, val port: Int, val fp: String, val code: String, val name: String) {
+/** A computer's pairing QR. `join`: its core pairing link (newer computers), used when the phone can't reach it directly. */
+data class PairInfo(val host: String, val port: Int, val fp: String, val code: String, val name: String, val join: String = "") {
     companion object {
         fun parse(text: String): PairInfo? {
             val u = runCatching { Uri.parse(text.trim()) }.getOrNull() ?: return null
@@ -50,6 +51,7 @@ data class PairInfo(val host: String, val port: Int, val fp: String, val code: S
                 fp = fp,
                 code = u.getQueryParameter("c") ?: return null,
                 name = u.getQueryParameter("n") ?: "Laptop",
+                join = u.getQueryParameter("j")?.takeIf { it.startsWith("orbit://join") } ?: "",
             )
         }
     }
@@ -131,6 +133,7 @@ object OrbitLink {
 
     fun onForeground(fg: Boolean) {
         foreground = fg
+        Core.onScreen(fg)
         // the laptop's stats are only shown on screen: streaming them every 2 s in the background costs both batteries
         if (state.value == LinkState.Online) send(JSONObject().put("t", if (fg) "subscribe" else "unsubscribe"))
         if (fg) connect() else if (!keepAlive && !Mirror.wanted) disconnect() // without the service: no connection while closed
@@ -174,11 +177,13 @@ object OrbitLink {
     fun pair(info: PairInfo, done: (Boolean, String) -> Unit) {
         state.value = LinkState.Connecting
         val req = Request.Builder().url("wss://${info.host}:${info.port}/").build()
-        client(info.fp).newWebSocket(req, object : WebSocketListener() {
-            override fun onOpen(webSocket: WebSocket, response: Response) {
-                webSocket.send(JSONObject().put("t", "pair").put("code", info.code)
-                    .put("name", "${Build.MANUFACTURER.replaceFirstChar { it.uppercase() }} ${Build.MODEL}").toString())
-            }
+        var viaCore: String? = null  // the computer's core id, when pairing went through a tunnel
+        fun ask(socket: WebSocket) {
+            socket.send(JSONObject().put("t", "pair").put("code", info.code)
+                .put("name", "${Build.MANUFACTURER.replaceFirstChar { it.uppercase() }} ${Build.MODEL}").toString())
+        }
+        val listener = object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) = ask(webSocket)
 
             override fun onMessage(webSocket: WebSocket, text: String) {
                 val m = JSONObject(text)
@@ -189,7 +194,8 @@ object OrbitLink {
                     prefs().edit {
                         putString("host", info.host); putInt("port", info.port); putString("fp", info.fp)
                         putString("token", m.getString("token")); putString("name", m.optString("host", info.name))
-                        remove("far")  // the new computer says its own at hello
+                        remove("far")
+                        viaCore?.let { putString("core_id", it) } ?: remove("core_id")  // else it says its own at hello
                     }
                     laptopName.value = m.optString("host", info.name)
                     done(true, "Paired with ${laptopName.value}")
@@ -202,10 +208,38 @@ object OrbitLink {
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                if (viaCore == null && info.join.isNotEmpty()) return pairOverCore(info, this, { viaCore = it }, ::ask, done)
                 state.value = LinkState.Unpaired
-                done(false, "Couldn't reach the laptop: ${t.message ?: "network error"}")
+                done(false, "Couldn't reach the computer: ${t.message ?: "network error"}")
             }
-        })
+        }
+        client(info.fp).newWebSocket(req, listener)
+    }
+
+    /**
+     * The computer isn't on this network: join it through the core with the QR's link (its owner says yes there),
+     * then pair the usual way, with the QR's code, inside a tunnel. Works wherever both have internet.
+     */
+    private fun pairOverCore(info: PairInfo, listener: WebSocketListener, via: (String) -> Unit, ask: (WebSocket) -> Unit,
+                             done: (Boolean, String) -> Unit) {
+        val id = Uri.parse(info.join).getQueryParameter("i") ?: ""
+        Core.join(info.join) { ok, msg ->
+            if (!ok) {
+                state.value = LinkState.Unpaired
+                return@join done(false, msg)
+            }
+            scope.launch {
+                val s = CoreSocket(listener)
+                val t = runCatching { Core.node!!.openTunnel(id, s) }.getOrNull()
+                if (t == null) {
+                    state.value = LinkState.Unpaired
+                    return@launch done(false, "Couldn't reach the computer")
+                }
+                via(id)
+                s.tunnel = t
+                ask(s)
+            }
+        }
     }
 
     fun host(): String = prefs().getString("host", "") ?: ""
@@ -222,7 +256,7 @@ object OrbitLink {
 
     fun forget() {
         disconnect()
-        prefs().edit { listOf("host", "port", "fp", "token", "name", "far", "wall_hash").forEach(::remove) } // keep theme and pointer speed
+        prefs().edit { listOf("host", "port", "fp", "token", "name", "far", "wall_hash", "core_id").forEach(::remove) } // keep theme and pointer speed
         laptopName.value = ""
         stats.value = null
         state.value = LinkState.Unpaired
@@ -237,6 +271,7 @@ object OrbitLink {
         if (fp != null && fp != except && p.getString("token", null) != null) list.add(0, JSONObject().apply {
             put("host", p.getString("host", "")); put("port", p.getInt("port", 47391)); put("fp", fp)
             put("token", p.getString("token", "")); put("name", p.getString("name", "")); put("far", p.getString("far", ""))
+            put("core_id", p.getString("core_id", ""))
         })
         saveComputers(list)
     }
@@ -256,6 +291,7 @@ object OrbitLink {
             putString("host", c.optString("host")); putInt("port", c.optInt("port", 47391)); putString("fp", fp)
             putString("token", c.optString("token")); putString("name", c.optString("name")); remove("wall_hash")
             c.optString("far").takeIf { it.isNotEmpty() }?.let { putString("far", it) } ?: remove("far")
+            c.optString("core_id").takeIf { it.isNotEmpty() }?.let { putString("core_id", it) } ?: remove("core_id")
         }
         laptopName.value = c.optString("name")
         stats.value = null
@@ -269,12 +305,45 @@ object OrbitLink {
         val token = p.getString("token", null) ?: return
         if (ws != null) return
         state.value = LinkState.Connecting
+        val listener = listener(token)
+        val cid = p.getString("core_id", null)
+        if (cid != null) {  // the computer is in my devices: reach it by its key, from anywhere
+            val s = CoreSocket(listener)
+            ws = s
+            scope.launch {
+                kotlinx.coroutines.withTimeoutOrNull(5_000) { Core.started.await() }  // just opened: it starts in ~0.2 s
+                val core = Core.node
+                val t = if (core == null) null
+                    else kotlinx.coroutines.withTimeoutOrNull(10_000) { runCatching { core.openTunnel(cid, s) }.getOrNull() }
+                synchronized(this@OrbitLink) {
+                    if (ws !== s) return@launch t?.end() ?: Unit  // disconnected meanwhile
+                    if (t == null) { ws = null; return@launch websocket(token, listener) }  // an older computer, or not reachable that way
+                    s.tunnel = t
+                }
+                hello(s, token)
+            }
+            return
+        }
+        websocket(token, listener)
+    }
+
+    @Synchronized private fun websocket(token: String, listener: WebSocketListener) {
+        if (ws != null) return
+        val p = prefs()
         val fp = p.getString("fp", "")!!
         val req = Request.Builder().url("wss://${p.getString("host", "")}:${p.getInt("port", 47391)}/").build()
-        ws = client(fp, p.getString("host", "")).newWebSocket(req, object : WebSocketListener() {
-            override fun onOpen(webSocket: WebSocket, response: Response) {
-                webSocket.send(JSONObject().put("t", "hello").put("token", token).put("bin", true).toString())
-            }
+        ws = client(fp, p.getString("host", "")).newWebSocket(req, listener)
+    }
+
+    private fun hello(socket: WebSocket, token: String) {
+        scope.launch {  // the app may have just opened: its core id is how the computer offers to move it over
+            kotlinx.coroutines.withTimeoutOrNull(5_000) { Core.started.await() }
+            socket.send(JSONObject().put("t", "hello").put("token", token).put("bin", true).put("core", Core.node?.id() ?: "").toString())
+        }
+    }
+
+    private fun listener(token: String) = object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) = hello(webSocket, token)
 
             override fun onMessage(webSocket: WebSocket, text: String) = handle(webSocket, JSONObject(text))
 
@@ -285,8 +354,7 @@ object OrbitLink {
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) = dropped(webSocket, true)
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = dropped(webSocket, false)
-        })
-    }
+        }
 
     private fun handle(socket: WebSocket, m: JSONObject) {
         if (m.has("from")) {  // another phone's, passed on by the laptop: only what Peers allows, never the laptop's own kinds
@@ -301,6 +369,7 @@ object OrbitLink {
         when (m.optString("t")) {
             "hello" -> if (m.optBoolean("ok")) {
                 laptopBin = m.optBoolean("bin")
+                movedToCore(m.optString("core_id"), m.optString("core"))
                 prefs().edit { m.optString("far").takeIf { it.isNotEmpty() }?.let { putString("far", it) } ?: remove("far") }
                 state.value = LinkState.Online
                 sleeping.value = false
@@ -339,6 +408,18 @@ object OrbitLink {
                     toast.value = m.optString("msg").ifEmpty { "The laptop couldn't do that" }
                 }
             }
+        }
+    }
+
+    /** The computer runs the core: join its group with the private code it gave (once), then use the tunnel. */
+    private fun movedToCore(id: String, code: String) {
+        if (id.isEmpty() || prefs().getString("core_id", null) == id) return
+        if (code.isEmpty()) {  // no code: it says I'm already one of its devices; believe it only if it's one of mine
+            if (Core.node?.devices()?.any { it.id == id } == true) prefs().edit { putString("core_id", id) }
+            return
+        }
+        Core.join(code) { ok, msg ->
+            if (ok) prefs().edit { putString("core_id", id) } else android.util.Log.w("OrbitLink", "core: $msg")
         }
     }
 

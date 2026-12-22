@@ -1623,6 +1623,9 @@ class Hub:
             return await self.use(str(m.get("phone", "")))
         if t == "snapshot":
             return self.snapshot()
+        if t == "core_link":  # the pairing QR's second half: works from anywhere (core/DESIGN.md)
+            core = getattr(self.server, "core", None)
+            return {"ok": bool(core), "link": core[0].pair_link() if core else ""}
         if t == "awake":
             if "on" in m:
                 ok = await self.awake.set(bool(m["on"]))
@@ -1689,6 +1692,40 @@ class Server:
         self.laptop.hub = self.hub
         self.hub.server = self
         self.monitor = Monitor()
+
+    core = None  # (node, bridge) when the Rust core is built (corelink.py)
+
+    def paired_hashes(self):
+        return set(read_json(DEVICES, {}))
+
+    async def received(self, sender, name, path):
+        """A file another device sent over the core: into Downloads/Orbit, like a phone's."""
+        to = unique_path(save_folder("", ""), safe_name(name))
+        await asyncio.to_thread(shutil.move, path, to)
+        await notify(f"Received from {sender}", os.path.basename(to), "folder-download")
+        await self.hub.broadcast({"t": "received", "path": to, "name": os.path.basename(to)})
+        return to
+
+    def core_hello(self, msg, token, ws):
+        """A paired phone with the core gets this computer's core id and, if it isn't one of its core devices yet, a
+        private one-time code to join with (no question: the token proves it). The id it claims is believed only
+        when a tunnel from that very id says hello with the token (bridge.proved)."""
+        if not self.core:
+            return {}
+        node, bridge = self.core
+        h = token_hash(token)
+        if getattr(ws, "frm", None):  # a tunnel: the core vouches for which device this is
+            bridge.proved(ws.frm, h)
+        cid = str(msg.get("core") or "")
+        if not re.fullmatch(r"[0-9a-f]{64}", cid):
+            return {}
+        out = {"core_id": node.id()}
+        now = time.time()
+        bridge.given = {k: t for k, t in bridge.given.items() if now - t < 300}
+        if not any(d.id == cid for d in node.devices()) and h not in bridge.given:
+            bridge.given[h] = now  # one code per phone per 5 minutes: they'd crowd out the one on screen
+            out["core"] = node.trusted_link()
+        return out
 
     def get_input(self):
         if self.input is None:
@@ -1757,7 +1794,8 @@ class Server:
                     if t == "hello":
                         device = self.authorize(msg.get("token"))
                         await ws.send(json.dumps({"t": "hello", "ok": bool(device), "host": socket.gethostname(),
-                                                  "bin": True, **({"far": far_ip()} if device and far_ip() else {})}))
+                                                  "bin": True, **({"far": far_ip()} if device and far_ip() else {}),
+                                                  **(self.core_hello(msg, msg.get("token"), ws) if device else {})}))
                         if not device:
                             return
                         await self.hub.attach(ws, device.get("name", "Phone"), bool(msg.get("bin")), device["pid"])
@@ -2041,6 +2079,16 @@ async def main():
     server = Server(fp)
     server.commands()
     loop = asyncio.get_running_loop()
+    try:
+        sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))  # python -I leaves this folder out
+        import corelink
+        kind = "laptop" if glob.glob("/sys/class/power_supply/BAT*") else "computer"
+        server.core = await corelink.start(server, CONF_DIR, {"name": socket.gethostname(), "kind": kind, "os": "linux"},
+                                           websockets.ConnectionClosed)
+        if server.core:
+            print(f"orbitd: core {server.core[0].id()[:16]}…", flush=True)
+    except Exception as e:  # noqa: BLE001 -- without the core, phones still connect the old way
+        print(f"orbitd: no core: {e!r}", file=sys.stderr, flush=True)
     await when_free(lambda: loop.create_datagram_endpoint(lambda: Discovery(fp), local_addr=("0.0.0.0", DISCOVERY_PORT)))
     await server.hub.serve_local()
     server.hub.upgrader = asyncio.create_task(restart_on_upgrade(server.hub))  # kept: tasks need a reference

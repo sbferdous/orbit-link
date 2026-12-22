@@ -18,6 +18,7 @@ import time
 ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 APK = os.path.join(ROOT, "android/app/build/outputs/apk/debug/app-debug.apk")
 PORT = int(os.environ.get("E2E_PORT", 57391))  # a second computer uses another
+NODE = os.path.join(ROOT, "core/target/release/orbit-node")  # another phone, straight to this one (the Rust core)
 CODE = os.environ.get("E2E_CODE", "DEMQ42")
 
 
@@ -34,6 +35,8 @@ def service():
         def __getattr__(self, _n):
             return lambda *a, **k: None
     o.PORT, o.DISCOVERY_PORT, o.notify, o.Awake.tray, o.Server.get_input = PORT, PORT + 1, no, no, lambda _s: NoInput()
+    import corelink  # the core's questions ("Add …?") would pop up on this desktop: the test's owner says yes
+    corelink.ask_owner = lambda *_a, **_k: True
     _, _, fp = o.ensure_cert()
     o.write_json(o.PAIRING, {"code": CODE, "expires": time.time() + 600, "fails": 0})
     print(f"orbit://pair?h=10.0.2.2&p={PORT}&f={fp}&c={CODE}&n=e2e", flush=True)
@@ -276,6 +279,104 @@ def main():
             two.terminate()
             two.communicate()
 
+    def far_computer(d):
+        """A computer on another network: its QR's LAN address doesn't answer, so the phone joins through the
+        core with the QR's core link (the computer's owner says yes) and pairs inside a tunnel."""
+        d3 = d + "/far"
+        os.makedirs(d3 + "/run", 0o700)
+        env3 = {**os.environ, "HOME": d3, "XDG_RUNTIME_DIR": d3 + "/run", "XDG_CONFIG_HOME": d3 + "/cfg",
+                "E2E_PORT": str(PORT + 20), "E2E_CODE": "FARCO3"}
+        far = subprocess.Popen([sys.executable, __file__, "_service"], env=env3, stdout=subprocess.PIPE,
+                               stderr=subprocess.DEVNULL, text=True)
+        try:
+            qr = far.stdout.readline().strip().replace("h=10.0.2.2", "h=127.0.0.1")  # the phone itself: nobody there
+            sock3 = d3 + "/run/orbit/orbitd.sock"
+            until(lambda: os.path.exists(sock3), 30)
+            w = Window(sock3)
+            join = until(lambda: w.ask(t="core_link").get("link"), 30)
+            w.close()
+            if not join:
+                print("    the far computer has no core link")
+                return False
+            from urllib.parse import quote
+            qr += "&j=" + quote(join, safe="")
+            p.adb("shell", f"am start -W --activity-single-top -n {p.PKG}/local.orbit.MainActivity --es pair '{qr}'")
+
+            def phones():
+                v = Window(sock3)
+                v.close()
+                return len(v.first.get("phones", []))
+            return until(lambda: phones() == 1, 90)
+        finally:
+            far.terminate()
+            far.communicate()
+
+    def direct(d):
+        """Phones paired straight to each other, no computer in between: a pretend phone (core/orbit-node) shows
+        its code, the phone scans it; then each asks the other things, and a pretend tablet scans the phone's."""
+        if not os.path.exists(NODE):
+            print("    build it first: cd core && cargo build --release --bin orbit-node")
+            return check("direct: the pretend phone exists", False)
+        env = {**os.environ, "ORBIT_NAME": "Test Pixel", "ORBIT_KIND": "phone"}
+        home = d + "/pixel"
+
+        def node(*a, who=home, e=env, wait=60):
+            return subprocess.run([NODE, who, *a], env=e, capture_output=True, text=True, timeout=wait).stdout
+
+        said = []
+        show = subprocess.Popen([NODE, home], env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        threading.Thread(target=lambda: [said.append(ln) for ln in show.stdout], daemon=True).start()
+        try:
+            until(lambda: any(ln.startswith("orbit://join") for ln in said), 30)
+            code = next((ln.strip() for ln in said if ln.startswith("orbit://join")), "")
+            p.adb("shell", f"am start -W --activity-single-top -n {p.PKG}/local.orbit.MainActivity --es core_join '{code}'")
+            check("direct: the phone pairs with another phone's code, no computer",
+                  until(lambda: any("joins: yes" in ln for ln in said), 30)
+                  and until(lambda: "Test Pixel" in p.screen_text(), 20))
+            ui = p.screen_text()  # directly paired phones are listed first
+            b = p.bounds(ui, 'text="Ring"')
+            if b:
+                p.adb("shell", "input", "tap", *map(str, b))
+            check("direct: tapping Ring rings the other phone, straight",
+                  until(lambda: any('asks {"t":"ring"}' in ln for ln in said), 20))
+        finally:
+            show.terminate()
+            show.wait()
+        me = json.load(open(home + "/group.json"))["members"]
+        phone = next(k for k, m in me.items() if m.get("kind") == "phone")  # the group holds computers too now
+        check("direct: the other phone reads this one's battery", '"battery":' in node("ask", phone, '{"t":"phone_stats"}'))
+        p.adb("shell", "rm", "-f", "/sdcard/Download/Orbit/from-pixel.txt")  # shared storage outlives a reinstall
+        with open(d + "/from-pixel.txt", "w") as f:
+            f.write("straight from the pixel")
+        node("send", phone, d + "/from-pixel.txt")
+        check("direct: a file arrives", until(lambda: b"straight from the pixel" in p.adb(
+            "shell", "cat", "/sdcard/Download/Orbit/from-pixel.txt", check=False).stdout))
+        texts = subprocess.Popen([NODE, home, "ask", phone, '{"t":"sms_threads"}'], env=env, stdout=subprocess.PIPE,
+                                 stderr=subprocess.STDOUT, text=True)
+        asked = until(lambda: "Allow Test Pixel?" in p.screen_text(), 30)
+        ui = p.screen_text()
+        b = asked and (p.bounds(ui, "Don&apos;t allow") or p.bounds(ui, "Don't allow"))  # the dump escapes the apostrophe
+        if b:
+            p.adb("shell", "input", "tap", *map(str, b))
+        out = texts.communicate(timeout=60)[0]
+        check("direct: its texts need a yes on this phone first (said no)", asked and "not allowed" in out)
+        # the other way round: the phone shows its code, a pretend tablet scans it, the owner says yes
+        p.adb("logcat", "-c")
+        p.adb("shell", f"am start -W --activity-single-top -n {p.PKG}/local.orbit.MainActivity --ez core_code true")
+        time.sleep(2)
+        code = (re.findall(r"orbit://join\S+", p.adb("logcat", "-d", "-s", "OrbitCore", text=True).stdout) or [""])[-1]
+        tab = d + "/tablet"
+        joining = subprocess.Popen([NODE, tab, "join", code], env={**env, "ORBIT_NAME": "Galaxy Tab", "ORBIT_KIND": "tablet"},
+                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        asked = until(lambda: "Add Galaxy Tab?" in p.screen_text(), 30)
+        b = asked and p.bounds(p.screen_text(), 'text="Add"')
+        if b:
+            p.adb("shell", "input", "tap", *map(str, b))
+        out = joining.communicate(timeout=60)[0]
+        knows = os.path.exists(tab + "/group.json") and {m["name"] for m in json.load(open(tab + "/group.json"))["members"].values()}
+        check("direct: a tablet scans this phone's code, the owner says yes, it joins the whole group",
+              asked and "paired with" in out and knows and "Test Pixel" in knows)
+
     with tempfile.TemporaryDirectory(prefix="orbit-e2e-") as d:
         env = {**os.environ, "HOME": d, "XDG_RUNTIME_DIR": d + "/run", "XDG_CONFIG_HOME": d + "/cfg"}
         os.makedirs(d + "/run", 0o700)
@@ -298,10 +399,19 @@ def main():
                     w.close()
             if not check("pairs and connects", until(online, 90)):
                 return 1
+            prefs = lambda: p.adb("shell", f"run-as {p.PKG} cat shared_prefs/orbit.xml", text=True, check=False).stdout
+            if os.path.exists(os.path.join(ROOT, "desktop/orbit_core.py")):  # built by make core
+                check("the phone moves onto the core by itself", until(lambda: "core_id" in prefs(), 30))
+                p.adb("shell", "am", "force-stop", p.PKG)  # from now on every check runs through the core's tunnel
+                p.adb("shell", f"am start -W -n {p.PKG}/local.orbit.MainActivity")
+                log.seek(0)
+                check("it comes back through the core's tunnel", until(lambda: "came over the core" in open(log.name).read(), 60)
+                      and until(online, 30))
             w = Window(sock)
             check("phone answers (its stats)", until(lambda: w.ask(t="phone_stats").get("ok", True) is not False))
             w.ask(t="note_save", note={"text": "e2e note"})
             check("notes are kept", any(n["text"] == "e2e note" for n in w.ask(t="notes")["notes"]))
+            p.adb("shell", "rm", "-f", "/sdcard/Download/Orbit/hello.txt")  # shared storage outlives a reinstall
             with open(d + "/hello.txt", "w") as f:
                 f.write("from the laptop")
             w.ask(t="send_file", path=d + "/hello.txt")
@@ -379,6 +489,7 @@ def main():
             pp.ask(t="share_text", peer=real["id"], text="https://example.org/orbit")
             check("phone to phone: a link arrives as a notification", until(lambda: "Link from Pretend phone" in p.adb(
                 "shell", "dumpsys", "notification", "--noredact", text=True).stdout, 15))
+            p.adb("shell", "rm", "-f", "/sdcard/Download/Orbit/from-pretend.txt", "/sdcard/Download/Orbit/too-big.txt")
             pp.send(t="file_begin", fid="pretend00001", name="from-pretend.txt", size=11, peer=real["id"])
             pp.send(t="file_chunk", fid="pretend00001", data="aGVsbG8gcGhvbmU=", peer=real["id"])
             pp.send(t="file_end", fid="pretend00001", peer=real["id"])
@@ -396,18 +507,21 @@ def main():
                 p.adb("shell", "input", "tap", *map(str, b))
             check("phone to phone: tapping Ring in the app rings the other", until(
                 lambda: any(a["t"] == "ring" and a.get("from") == real["id"] for a in pp.asked), 15))
+            direct(d)
             check("strangers: only a few at once, and dropped when they don't log in", strangers())
             check("computers: the phone pairs with a second one and can switch back", second_computer(d))
+            check("computers: one on another network pairs with its QR, through the core", far_computer(d))
             crash = p.adb("logcat", "-d", "-b", "crash", text=True).stdout
             check("the app never crashed", p.PKG not in crash)
         finally:
             svc.terminate()
             rest = svc.communicate()[0]
-            if len(results) < 23 or not all(results):
+            if len(results) < 30 or not all(results):
                 log.seek(0)
                 print("--- service\n" + rest[-3000:] + log.read()[-3000:])
                 print("--- phone's screen\n" + " | ".join(re.findall(r'text="([^"]+)"', p.screen_text())))
                 print("--- phone's log\n" + p.adb("logcat", "-d", "-t", "60", "*:E", text=True, check=False).stdout[-5000:])
+                print("--- the app's own log\n" + p.adb("logcat", "-d", "-s", "OrbitLink:I", "OrbitCore:I", text=True, check=False).stdout[-6000:])
             control(False)
     return 0 if all(results) else 1
 
