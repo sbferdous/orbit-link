@@ -32,6 +32,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.PhoneAndroid
+import androidx.compose.material.icons.rounded.TabletAndroid
 import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Dashboard
@@ -422,7 +423,7 @@ private fun MyDevices(colors: androidx.compose.material3.ListItemColors) {
     for (d in mine) ListItem(
         headlineContent = { Text(d.name) },
         supportingContent = { Text((if (d.online) "Connected" else "Not connected") + " · tap to remove") },
-        leadingContent = { BadgeIcon(Icons.Rounded.PhoneAndroid) },
+        leadingContent = { BadgeIcon(if (d.kind == "tablet") Icons.Rounded.TabletAndroid else Icons.Rounded.PhoneAndroid) },
         colors = colors, modifier = Modifier.clip(RoundedCornerShape(16.dp)).clickableRow { removing = d },
     )
     ListItem(

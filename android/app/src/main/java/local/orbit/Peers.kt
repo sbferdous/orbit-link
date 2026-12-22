@@ -36,6 +36,7 @@ import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.PhoneAndroid
+import androidx.compose.material.icons.rounded.TabletAndroid
 import androidx.compose.material.icons.rounded.Sms
 import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material3.AlertDialog
@@ -62,7 +63,8 @@ import androidx.compose.ui.unit.dp
 import org.json.JSONObject
 
 /** Another phone: through the laptop both are linked to, or paired with this one directly (`direct`, the core). */
-data class Peer(val id: String, val name: String, val battery: Int, val charging: Boolean, val direct: Boolean = false)
+data class Peer(val id: String, val name: String, val battery: Int, val charging: Boolean, val direct: Boolean = false,
+                val tablet: Boolean = false)
 
 /**
  * Phone to phone, through a laptop both are linked to: the laptop passes a request on (`peer`), the other phone
@@ -130,7 +132,7 @@ fun OtherPhones() {
     // paired directly first; the same phone through the laptop too is shown once
     val direct = mine.filter { it.kind == "phone" || it.kind == "tablet" }.map { d ->
         val b = battery[d.id]
-        Peer(d.id, d.name, if (d.online) b?.first ?: -1 else -1, b?.second ?: false, direct = true)
+        Peer(d.id, d.name, if (d.online) b?.first ?: -1 else -1, b?.second ?: false, direct = true, tablet = d.kind == "tablet")
     }
     val peers = direct + relayed.filter { r -> direct.none { it.name == r.name } }
     if (peers.isEmpty()) return
@@ -143,10 +145,12 @@ fun OtherPhones() {
     }
     Card(Modifier.fillMaxWidth()) {
         Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            Text("Your other phones", style = MaterialTheme.typography.titleSmall)
+            Text(if (peers.any { it.tablet }) "Your other phones and tablets" else "Your other phones",
+                style = MaterialTheme.typography.titleSmall)
             for (p in peers) Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Rounded.PhoneAndroid, null, tint = Orbit.Violet, modifier = Modifier.size(20.dp))
+                    Icon(if (p.tablet) Icons.Rounded.TabletAndroid else Icons.Rounded.PhoneAndroid, null, tint = Orbit.Violet,
+                        modifier = Modifier.size(20.dp))
                     Spacer(Modifier.width(12.dp))
                     Text(p.name, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, maxLines = 1,
                         overflow = TextOverflow.Ellipsis)
