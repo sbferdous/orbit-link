@@ -24,6 +24,7 @@ import uniffi.orbit_core.Info
 import uniffi.orbit_core.OrbitNode
 import uniffi.orbit_core.Platform
 import uniffi.orbit_core.startNode
+import kotlinx.coroutines.sync.withLock
 
 /**
  * This phone as an equal Orbit device (the Rust core, core/): it pairs with any phone, tablet or computer and
@@ -41,6 +42,8 @@ object Core {
     private lateinit var app: Context
     @Volatile var node: OrbitNode? = null
         private set
+    /** How [node] was started: reachable from other networks too, or not. */
+    private var running = false
     /** Done once the core has started (or failed to): links wait for it instead of skipping it. */
     val started = kotlinx.coroutines.CompletableDeferred<Unit>()
     val devices = MutableStateFlow<List<Device>>(emptyList())
@@ -59,24 +62,47 @@ object Core {
         if (::app.isInitialized) return
         app = ctx.applicationContext
         PhoneNotifs.init(app)
-        scope.launch {
-            runCatching {
-                val tablet = app.resources.configuration.smallestScreenWidthDp >= 600
-                val me = Info(name = deviceName(), kind = if (tablet) "tablet" else "phone", os = "android")
-                val n = startNode(File(app.filesDir, "core").path, File(app.cacheDir, "inbox").path, me, CAPS, Bridge)
-                node = n
-                Log.i(TAG, "id ${n.id()}")
-                refresh()
-                n.connectAll()
-            }.onFailure { Log.e(TAG, "the core didn't start: $it") }
-            started.complete(Unit)
-        }
+        away.value = prefs().getBoolean("away", false)
+        scope.launch { open() }
+    }
+
+    private fun prefs() = app.getSharedPreferences("orbit", Context.MODE_PRIVATE)
+
+    /** Reach my devices from other networks too: through iroh's public servers, which pass on data they can't read but see
+     *  this phone's internet address. Off unless the user turns it on (Settings): then only the home network is used. */
+    val away = MutableStateFlow(false)
+    private val opening = kotlinx.coroutines.sync.Mutex()
+
+    /** Switches [away]: the core starts again (links to my devices break off and come back by themselves). */
+    fun setAway(on: Boolean) {
+        if (away.value == on) return
+        away.value = on
+        prefs().edit().putBoolean("away", on).apply()
+        scope.launch { open() }
+    }
+
+    /** Starts the core, or starts it again the way [away] says now. */
+    private suspend fun open() = opening.withLock {
+        val on = away.value
+        if (node != null && running == on) return@withLock  // switched back meanwhile
+        node?.let { old -> node = null; runCatching { old.stop() } }
+        runCatching {
+            val tablet = app.resources.configuration.smallestScreenWidthDp >= 600
+            val me = Info(name = deviceName(), kind = if (tablet) "tablet" else "phone", os = "android")
+            val n = startNode(File(app.filesDir, "core").path, File(app.cacheDir, "inbox").path, me, CAPS, on, Bridge)
+            node = n
+            running = on
+            Log.i(TAG, "id ${n.id()}")
+            refresh()
+            n.connectAll()
+        }.onFailure { Log.e(TAG, "the core didn't start: $it") }
+        started.complete(Unit)
     }
 
     private var multicast: android.net.wifi.WifiManager.MulticastLock? = null
 
     /** Finding my devices on the same Wi-Fi without internet (mDNS) needs multicast, which keeps Wi-Fi busier:
-     *  only while the app is on screen. Elsewhere devices are found through their relay. */
+     *  only while the app is on screen. */
     @Synchronized fun onScreen(on: Boolean) {
         if (!::app.isInitialized) return
         if (on && multicast == null) {

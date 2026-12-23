@@ -53,6 +53,7 @@
         <p>The phone's screen and camera no longer need wireless debugging.</p>
         <p>Fixed: play, pause and next on the phone reach the computer's music; the album cover shows; your own commands can be deleted.</p>
         <p>An away computer no longer keeps the phone busy.</p>
+        <p>Away from home: reaching your devices from other networks is a switch, off by default. Nothing outside your own network is contacted until you turn it on.</p>
       </description>
     </release>
     <release version="0.1.6" date="2026-12-09">

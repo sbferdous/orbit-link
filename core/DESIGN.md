@@ -84,6 +84,10 @@ The plan behind it: the vault's "Every device plan".
   network first. The relay is how a phone behind a mobile network or a home router is reached: with it, nobody has to
   look the device up anywhere.
 
+## Away from home (off by default)
+- `start_node(…, away)`: false uses only the home network: no relay, no public address directory (pkarr/DNS), no port
+  opened on the router. True adds iroh's public servers. Changing it starts the node again. Both devices need it on.
+
 ## What lives where
 - In the core: identity, group, pairing, links, requests/events, permissions, files, clipboard history, notes,
   the capability list, protocol 1 for old apps.

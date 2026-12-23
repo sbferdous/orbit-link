@@ -61,10 +61,11 @@ pub trait Platform: Send + Sync {
 #[derive(uniffi::Object)]
 pub struct OrbitNode(crate::Node);
 
-/// Starts this device's node: key and device list in `dir`, received files in `inbox`.
+/// Starts this device's node: key and device list in `dir`, received files in `inbox`. `away`: reachable from other
+/// networks too, through iroh's public servers; without it only the home network is used.
 #[uniffi::export(async_runtime = "tokio")]
-pub async fn start_node(dir: String, inbox: String, me: Info, caps: Vec<String>, platform: Arc<dyn Platform>) -> Result<Arc<OrbitNode>, OrbitError> {
-    Ok(Arc::new(OrbitNode(crate::Node::start(Path::new(&dir), Path::new(&inbox), me, caps, platform).await?)))
+pub async fn start_node(dir: String, inbox: String, me: Info, caps: Vec<String>, away: bool, platform: Arc<dyn Platform>) -> Result<Arc<OrbitNode>, OrbitError> {
+    Ok(Arc::new(OrbitNode(crate::Node::start(Path::new(&dir), Path::new(&inbox), me, caps, away, platform).await?)))
 }
 
 #[uniffi::export(async_runtime = "tokio")]

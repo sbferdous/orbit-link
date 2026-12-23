@@ -316,6 +316,9 @@ def main():
         core with the QR's core link (the computer's owner says yes) and pairs inside a tunnel."""
         d3 = d + "/far"
         os.makedirs(d3 + "/run", 0o700)
+        os.makedirs(d3 + "/cfg/orbit")
+        with open(d3 + "/cfg/orbit/settings.json", "w") as f:
+            json.dump({"away": True}, f)
         env3 = {**os.environ, "HOME": d3, "XDG_RUNTIME_DIR": d3 + "/run", "XDG_CONFIG_HOME": d3 + "/cfg",
                 "E2E_PORT": str(PORT + 20), "E2E_CODE": "FARCO3"}
         far = subprocess.Popen([sys.executable, __file__, "_service"], env=env3, stdout=subprocess.PIPE,
@@ -349,7 +352,18 @@ def main():
         if not os.path.exists(NODE):
             print("    build it first: cd core && cargo build --release --bin orbit-node")
             return check("direct: the pretend phone exists", False)
-        env = {**os.environ, "ORBIT_NAME": "Test Pixel", "ORBIT_KIND": "phone"}
+        # off by default: the phone's code names no server, and it only knows its own network
+        def code_now():
+            p.adb("logcat", "-c")
+            p.adb("shell", f"am start -W --activity-single-top -n {p.PKG}/local.orbit.MainActivity --ez core_code true")
+            time.sleep(2)
+            return (re.findall(r"orbit://join\S+", p.adb("logcat", "-d", "-s", "OrbitCore", text=True).stdout) or [""])[-1]
+        home_code = code_now()
+        check("away from home: off by default, no outside server in the phone's code", home_code and "https" not in home_code)
+        # the emulator sits behind its own router, like a phone on another network: these need it on
+        p.adb("shell", f"am start -W --activity-single-top -n {p.PKG}/local.orbit.MainActivity --ez core_away true")
+        check("away from home: switched on, the phone gets a relay", until(lambda: "https" in code_now(), 40))
+        env = {**os.environ, "ORBIT_NAME": "Test Pixel", "ORBIT_KIND": "phone", "ORBIT_AWAY": "1"}
         home = d + "/pixel"
 
         def node(*a, who=home, e=env, wait=60):
@@ -574,7 +588,8 @@ def main():
             seen, said = [], []
             cam = camera.Camera(lambda yuv: seen.append(yuv[0].size), said.append)
             cam.start(facing=0, max=1280, zoom=1)
-            check("webcam: the phone's camera arrives upright", until(lambda: len(seen) > 5, 40) and seen[-1][1] > seen[-1][0])
+            if not check("webcam: the phone's camera arrives upright", until(lambda: len(seen) > 5, 40) and seen[-1][1] > seen[-1][0]):
+                print("    pictures:", len(seen), seen[-1:], "it said:", said[-3:])
             cam.stop()
             check("webcam: stopping it here closes it on the phone", until(lambda: "webcam while this page" not in p.screen_text(), 15))
             p.adb("shell", "am", "start", "-W", "-n", f"{p.PKG}/local.orbit.MainActivity")
@@ -595,9 +610,9 @@ def main():
             check("home: the System panel shows its processor", panel("System") and until(lambda: "CPU" in (ui := p.screen_text()) and "RAM" in ui, 15))
             check("home: the Controls panel shows the microphone", "Microphone" in panel("Controls"))
             for word in ("Touchpad", "Pen"):  # the Touchpad tab, then its Pen mode
-                p.adb("shell", "input", "tap", *map(str, p.bounds(p.screen_text(), f'text="{word}"') or (0, 0)))
+                p.adb("shell", "input", "tap", *map(str, until(lambda: p.bounds(p.screen_text(), f'text="{word}"'), 15) or (0, 0)))
                 time.sleep(2.5)
-            box = p.bounds(p.screen_text(), 'content-desc="Drawing area') or (0, 0)
+            box = until(lambda: p.bounds(p.screen_text(), 'content-desc="Drawing area'), 20) or (0, 0)
             p.adb("shell", "input", "stylus", "swipe", str(box[0] - 150), str(box[1]), str(box[0] + 150), str(box[1] + 40), "600")
 
             def strokes():

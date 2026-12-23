@@ -80,11 +80,15 @@ struct Pairing {
 const CODES: usize = 4;
 /// Tunnels one device may have open into this one (a phone needs one; a reconnect briefly two).
 const TUNNELS: usize = 2;
+/// How long joining tries to reach the device that showed the code.
+const JOIN_WAIT: Duration = Duration::from_secs(20);
 
 struct Inner {
     /// Background work starts here, also when the app calls in from its own threads.
     rt: tokio::runtime::Handle,
     ep: Endpoint,
+    /// Reachable from other networks too (see Node::start).
+    away: bool,
     id: String,
     me: Mutex<Info>,
     caps: Vec<String>,
@@ -581,7 +585,9 @@ fn claim(dir: &Path, name: &str) -> Result<(PathBuf, PathBuf, std::fs::File)> {
 impl Node {
     /// Starts this device: its key and group live in `dir`, received files land in `inbox`.
     /// `caps` are the capability names this device offers (core/CAPABILITIES.md).
-    pub async fn start(dir: &Path, inbox: &Path, me: Info, caps: Vec<String>, platform: Arc<dyn Platform>) -> Result<Node> {
+    /// `away`: also reachable from other networks, which needs iroh's public servers. Without it nothing outside the
+    /// home network is ever contacted: no relay, no public directory of addresses, no port opened on the router.
+    pub async fn start(dir: &Path, inbox: &Path, me: Info, caps: Vec<String>, away: bool, platform: Arc<dyn Platform>) -> Result<Node> {
         let key = load_key(dir)?;
         let id = key.public().to_string();
         let mdns = iroh_mdns_address_lookup::MdnsAddressLookup::builder()
@@ -592,10 +598,18 @@ impl Node {
             .max_concurrent_bidi_streams(32u32.into())
             .max_concurrent_uni_streams(32u32.into())
             .build();
-        let ep = Endpoint::builder(presets::N0).secret_key(key).address_lookup(mdns).transport_config(quic).bind().await?;
+        let ep = if away {
+            Endpoint::builder(presets::N0)
+        } else {
+            Endpoint::builder(presets::Minimal)
+                .relay_mode(iroh::RelayMode::Disabled)
+                .portmapper_config(iroh::endpoint::PortmapperConfig::Disabled)
+        };
+        let ep = ep.secret_key(key).address_lookup(mdns).transport_config(quic).bind().await?;
         let inner = Arc::new(Inner {
             rt: tokio::runtime::Handle::current(),
             ep: ep.clone(),
+            away,
             id,
             me: Mutex::new(me),
             caps,
@@ -672,7 +686,12 @@ impl Node {
         ensure!(id != inner.id, "that's this device's own code");
         let key: EndpointId = id.parse().context("the code's device id is broken")?;
         let addrs: Vec<String> = q.get("a").map(|a| a.split(',').filter(|s| transport(s).is_some()).map(String::from).collect()).unwrap_or_default();
-        let conn = inner.ep.connect(EndpointAddr::from_parts(key, addrs.iter().filter_map(|a| transport(a))), ALPN).await?;
+        let to = EndpointAddr::from_parts(key, addrs.iter().filter_map(|a| transport(a)));
+        let conn = match tokio::time::timeout(JOIN_WAIT, inner.ep.connect(to, ALPN)).await {
+            Ok(Ok(c)) => c,
+            _ if inner.away => bail!("Couldn't reach that device. Is Orbit Link open on it, and “Away from home” on there too?"),
+            _ => bail!("That device isn't on this Wi-Fi. For another network, turn on “Away from home” in Settings on both."),
+        };
         let me = inner.me.lock().unwrap().clone();
         let a = inner.ask(&conn, &json!({"t": "pair", "s": q.get("s"), "info": me, "group": inner.group.digest()})).await?;
         ensure!(a["ok"] == true, "{}", a["error"].as_str().unwrap_or("the other device said no"));

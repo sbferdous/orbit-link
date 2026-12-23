@@ -545,23 +545,33 @@ def selftest():
     with tempfile.TemporaryDirectory() as d:
         open(os.path.join(d, "x.txt"), "w").close()
         assert unique_path(d, "x.txt").endswith("x (1).txt") and unique_path(d, "y.txt").endswith("y.txt")
-        home_was = os.environ.get("HOME")
-        os.environ["HOME"] = d
+        d = os.path.realpath(d)
+        var, away = ("USERPROFILE", "C:\\Windows") if WIN else ("HOME", "/etc")
+        home_was = os.environ.get(var)
+        os.environ[var] = d
         try:
-            os.makedirs(os.path.join(d, "Docs", "deep"))
-            open(os.path.join(d, "Docs", "deep", "a.txt"), "w").close()
-            os.symlink("/etc", os.path.join(d, "Docs", "out"))
-            assert save_folder(os.path.join(d, "Docs"), "Trip/../day 1") == os.path.join(d, "Docs", "Trip", "day 1")
-            assert save_folder("/etc", "").startswith(d)  # outside home: Downloads/Orbit instead
+            docs = os.path.join(d, "Docs")
+            os.makedirs(os.path.join(docs, "deep"))
+            open(os.path.join(docs, "deep", "a.txt"), "w").close()
+            if WIN:  # a link there needs no administrator when it's a junction
+                import _winapi
+                _winapi.CreateJunction(away, os.path.join(docs, "out"))
+            else:
+                os.symlink(away, os.path.join(docs, "out"))
+            safe = os.path.realpath(downloads_dir())
+            assert save_folder(docs, "Trip/../day 1") == os.path.join(docs, "Trip", "day 1")
+            assert os.path.realpath(save_folder(away, "")) == safe  # outside home: Downloads/Orbit instead
             os.makedirs(os.path.join(d, ".config", "autostart"))
-            assert ".config" not in save_folder(os.path.join(d, ".config", "autostart"), "")  # hidden: never
-            assert save_folder(os.path.join(d, "Docs"), "out").startswith(d)  # a symlink out of home is refused
-            assert list_dir("/etc")["path"] == os.path.realpath(d)
-            assert [i["name"] for i in list_dir(os.path.join(d, "Docs"))["items"]][0] in ("deep", "out", "Trip")
-            assert walk_files(os.path.join(d, "Docs", "deep")) == [(os.path.join(d, "Docs", "deep", "a.txt"), "deep")]
-            assert all(not f.startswith("/etc") for f, _ in walk_files(os.path.join(d, "Docs")))
+            assert os.path.realpath(save_folder(os.path.join(d, ".config", "autostart"), "")) == safe  # hidden: never
+            assert os.path.realpath(save_folder(docs, "out")) == safe  # a link out of home is refused
+            assert list_dir(away)["path"] == d
+            assert [i["name"] for i in list_dir(docs)["items"]][0] in ("deep", "out", "Trip")
+            assert walk_files(os.path.join(docs, "deep")) == [(os.path.join(docs, "deep", "a.txt"), "deep")]
+            assert all(f.startswith(docs) for f, _ in walk_files(docs))
+            if WIN:
+                os.rmdir(os.path.join(docs, "out"))  # the link itself, so cleaning up can't follow it
         finally:
-            os.environ["HOME"] = home_was or ""
+            os.environ[var] = home_was or ""
     n = clean_notif({"key": "k", "title": "t" * 500, "actions": ["a", "b", "c", "d"]})
     assert len(n["title"]) == 200 and len(n["actions"]) == 3 and n["clearable"]
     assert parse_pid_stat("42 (Web Content (x)) S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 99") == \
@@ -1725,7 +1735,8 @@ class Hub:
         return {"t": "snapshot", "online": self.ws is not None, "name": self.name, "ip": self.ip, "info": self.info,
                 "notifs": list(self.notifs.values()), "media": self.media, "awake": self.awake.on,
                 "clips": self.clips, "notes": read_json(NOTES, []),
-                "phones": [p.card() for p in self.phones.values()], "cur": self.cur}
+                "phones": [p.card() for p in self.phones.values()], "cur": self.cur,
+                "core": bool(getattr(getattr(self, "server", None), "core", None))}  # with it: Settings → Away from home
 
     async def peers(self):
         """Every phone learns which other phones are here (and their battery); every window, which phones it can show."""
@@ -2299,8 +2310,14 @@ class Hub:
         if t == "snapshot":
             return self.snapshot()
         if t == "core_link":  # the pairing QR's second half: works from anywhere (core/DESIGN.md)
-            core = getattr(self.server, "core", None)
-            return {"ok": bool(core), "link": core[0].pair_link() if core else ""}
+            core = getattr(self.server, "core", None)  # at home the QR's own address is enough: no second half
+            return {"ok": bool(core), "link": core[0].pair_link() if core and self.server.away else ""}
+        if t == "away":  # the window's switch: reachable from other networks (it keeps the setting itself)
+            if not getattr(self.server, "core", None):
+                return {"ok": False, "has": False}
+            if "on" in m and bool(m["on"]) != self.server.away:
+                await self.server.start_core(bool(m["on"]))
+            return {"ok": True, "has": True, "on": self.server.away}
         if t == "awake":
             if "on" in m:
                 ok = await self.awake.set(bool(m["on"]))
@@ -2367,6 +2384,8 @@ class Server:
         self.monitor = Monitor()
 
     core = None  # (node, bridge) when the Rust core is built (corelink.py)
+    away = False  # it's reachable from other networks too
+    start_core = None
 
     def paired_hashes(self):
         return set(read_json(DEVICES, {}))
@@ -2785,8 +2804,17 @@ async def main():
         sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))  # python -I leaves this folder out
         import corelink
         kind = "laptop" if Laptop.battery() else "computer"
-        server.core = await corelink.start(server, CONF_DIR, {"name": socket.gethostname(), "kind": kind, "os": "windows" if WIN else "linux"},
-                                           websockets.ConnectionClosed)
+        info = {"name": socket.gethostname(), "kind": kind, "os": "windows" if WIN else "linux"}
+
+        async def core(away):
+            """Starts the core, or starts it again after "Away from home" was switched (its phones reconnect)."""
+            if server.core:
+                old, server.core = server.core, None
+                await corelink.stop(old)
+            server.core = await corelink.start(server, CONF_DIR, info, websockets.ConnectionClosed, away)
+            server.away = away
+        server.start_core = core
+        await core(read_json(SETTINGS, {}).get("away") is True)
         if server.core:
             print(f"orbitd: core {server.core[0].id()[:16]}…", flush=True)
     except Exception as e:  # noqa: BLE001 -- without the core, phones still connect the old way

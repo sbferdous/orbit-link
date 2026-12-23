@@ -18,6 +18,7 @@ orbit-link (0.2.0-1) noble; urgency=medium
   * Fixed: play, pause and next on the phone reach the computer's music;
     the album cover shows; your own commands can be deleted.
   * An away computer no longer keeps the phone busy.
+  * Away from home (other networks) is a switch, off by default.
 
  -- sbferdous <sbferdous@users.noreply.github.com>  Wed, 23 Dec 2026 15:00:00 +0000
 

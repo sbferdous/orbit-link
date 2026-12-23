@@ -31,6 +31,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.PhoneAndroid
+import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Backup
 import androidx.compose.material.icons.rounded.TabletAndroid
 import androidx.compose.material.icons.rounded.Apps
@@ -101,6 +102,7 @@ class MainActivity : ComponentActivity() {
         // the Rust core, for tools/e2e.py: log this phone's pairing code, pair with a code, say yes to everything
         if (i?.hasExtra("core_yes") == true) Core.sayYes = i.getBooleanExtra("core_yes", false)
         if (i?.getBooleanExtra("core_code", false) == true) android.util.Log.i("OrbitCore", "code ${Core.pairLink()}")
+        if (i?.hasExtra("core_away") == true) Core.setAway(i.getBooleanExtra("core_away", false))
         i?.getStringExtra("core_join")?.let { Core.join(it) { _, msg -> android.util.Log.i("OrbitCore", "join: $msg") } }
         // "<device id> <json>": ask that device; "<device id> <path>": send it a file (tools/two_phones.py)
         i?.getStringExtra("core_ask")?.split(" ", limit = 2)?.takeIf { it.size == 2 }?.let { (id, m) ->
@@ -425,6 +427,14 @@ private fun MyDevices(colors: androidx.compose.material3.ListItemColors) {
         supportingContent = { Text("Another phone, tablet or computer: show this phone's code, or scan theirs") },
         leadingContent = { BadgeIcon(Icons.Rounded.QrCodeScanner) }, colors = colors,
         modifier = Modifier.clip(RoundedCornerShape(16.dp)).clickableRow { pairing = true },
+    )
+    val away by Core.away.collectAsState()
+    ListItem(
+        headlineContent = { Text("Away from home") },
+        supportingContent = { Text("Reach your devices from other networks. Needs to be on there too. Uses the iroh project's public servers: " +
+            "they pass on encrypted data they can't read, but see this phone's internet address. Off: only your own Wi‑Fi is used") },
+        leadingContent = { BadgeIcon(Icons.Rounded.Public) }, colors = colors,
+        trailingContent = { androidx.compose.material3.Switch(away, { Core.setAway(it) }) },
     )
     if (pairing) PairDeviceSheet { pairing = false }
     removing?.let { d ->

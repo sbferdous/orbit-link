@@ -227,10 +227,9 @@ windows use `adb` and `scrcpy` over Wi‑Fi; the second screen is a virtual outp
 ## Privacy and security
 
 - **No account, no cloud storage, no telemetry.** Phone and computer talk directly on your own network.
-- **A relay for your other phones and tablets.** So that your own devices can find each other when they aren't on the same
-  Wi‑Fi, the phone app stays in touch with a public relay run by the [iroh](https://iroh.computer) project. Links are
-  encrypted from device to device: the relay can pass data on but not read it. It does see your internet address and your
-  device's public key.
+- **Away from home, only if you ask.** Out of the box nothing leaves your own network. Settings → *Away from home* lets
+  your phones and tablets find each other on other networks, through public servers of the [iroh](https://iroh.computer)
+  project. They pass on encrypted data they can't read, but they do see your internet address.
 - **Encrypted and pinned.** All traffic is TLS. The phone pins the computer's certificate when you pair, so
   another machine on the Wi‑Fi can't pretend to be your computer.
 - **One-time pairing codes.** A code expires after five minutes and stops working after five wrong tries.

@@ -209,18 +209,27 @@ class Bridge(oc.Platform if oc else object):
         self.loop.call_soon_threadsafe(lambda: asyncio.ensure_future(serve()))
 
 
-async def start(server, conf_dir, info, closed_error):
+async def start(server, conf_dir, info, closed_error, away=False):
     """The core for this computer, or None when it isn't built. Its key and group live in conf_dir/core."""
     if oc is None:
         return None
     bridge = Bridge(server, asyncio.get_running_loop(), conf_dir, closed_error)
     home = os.path.join(conf_dir, "core")
     os.makedirs(home, mode=0o700, exist_ok=True)
-    node = await oc.start_node(home, os.path.join(home, "inbox"), oc.Info(**info), CAPS, bridge)
+    # away: reachable from other networks, through iroh's public servers. Off unless the user turns it on (Settings)
+    node = await oc.start_node(home, os.path.join(home, "inbox"), oc.Info(**info), CAPS, away, bridge)
     bridge.node = node
     node.connect_all()
     bridge.sweeper = asyncio.create_task(sweep(bridge, os.path.join(conf_dir, "devices.json")))
     return node, bridge
+
+
+async def stop(core):
+    node, bridge = core
+    bridge.sweeper.cancel()
+    for s in list(bridge.socks):
+        await s.close()
+    await node.stop()
 
 
 async def sweep(bridge, devices):

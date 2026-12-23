@@ -54,11 +54,14 @@ async fn main() -> anyhow::Result<()> {
     let env = |k: &str, d: &str| std::env::var(k).unwrap_or_else(|_| d.to_string());
     // ORBIT_NAME / ORBIT_KIND let it pretend to be another phone in tests
     let me = orbit_core::Info { name: env("ORBIT_NAME", host.trim()), kind: env("ORBIT_KIND", "laptop"), os: std::env::consts::OS.into() };
-    let node = orbit_core::Node::start(&dir, &dir.join("inbox"), me, vec!["files.receive".into()], Arc::new(Cli)).await?;
+    let away = env("ORBIT_AWAY", "") == "1";
+    let node = orbit_core::Node::start(&dir, &dir.join("inbox"), me, vec!["files.receive".into()], away, Arc::new(Cli)).await?;
     println!("id {}", node.id());
     match a.get(2).map(String::as_str) {
         None => {
-            node.online(10).await;
+            if away {
+                node.online(10).await;
+            }
             println!("{}", node.pair_link());
             node.connect_all();
             tokio::signal::ctrl_c().await?;

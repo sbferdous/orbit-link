@@ -79,7 +79,7 @@ def main():
 
             async def run():
                 phone = await oc.start_node(d + "/phone", d + "/phone/inbox", oc.Info(name="Pretend phone", kind="phone",
-                                                                                    os="android"), [], Phone())
+                                                                                    os="android"), [], False, Phone())
                 url = f"wss://127.0.0.1:{PORT}/"
                 async with websockets.connect(url, ssl=ctx) as w:
                     await w.send(json.dumps({"t": "pair", "code": code, "name": "Pretend phone"}))
@@ -91,7 +91,7 @@ def main():
                 laptop = await phone.join(hello["core"])
                 check("the phone joins the computer's devices with it, no question asked", laptop == hello.get("core_id"))
                 # a stranger who somehow got the code can't reuse it
-                other = await oc.start_node(d + "/other", d + "/other/inbox", oc.Info(name="x", kind="phone", os="android"), [], Phone())
+                other = await oc.start_node(d + "/other", d + "/other/inbox", oc.Info(name="x", kind="phone", os="android"), [], False, Phone())
                 try:
                     await other.join(hello["core"])
                     check("the private code works once", False)
@@ -118,7 +118,7 @@ def main():
 
                 # a tablet that joined through the phone is one of my devices, but not the computer's paired phone
                 tablet = await oc.start_node(d + "/tablet", d + "/tablet/inbox", oc.Info(name="Tablet", kind="tablet",
-                                                                                       os="android"), [], Phone())
+                                                                                       os="android"), [], False, Phone())
                 await tablet.join(phone.pair_link())
                 end = time.time() + 20
                 while time.time() < end and not any(x.id == laptop for x in tablet.devices()):
@@ -140,13 +140,20 @@ def main():
                     s.connect(d + "/run/orbit/orbitd.sock")
                     f = s.makefile()
                     f.readline()  # the window's first snapshot
-                    s.sendall(b'{"t": "core_link", "id": 1}\n')
-                    link = json.loads(f.readline()).get("link", "")
+
+                    def ask(i, **m):
+                        s.sendall((json.dumps({**m, "id": i}) + "\n").encode())
+                        while (r := json.loads(f.readline())).get("id") != i:
+                            pass
+                        return r
+                    check("at home the computer's code names no server", ask(1, t="core_link").get("link") == "")
+                    check("Away from home can be switched on while it runs", ask(2, t="away", on=True).get("on") is True)
+                    link = ask(3, t="core_link").get("link", "")
                     s.close()
                     with open(d + "/cfg/orbit/pairing.json", "w") as pf:
                         json.dump({"code": "FARPH2", "expires": time.time() + 300, "fails": 0}, pf)
                     far = await oc.start_node(d + "/far", d + "/far/inbox", oc.Info(name="Far phone", kind="phone",
-                                                                                 os="android"), [], Phone())
+                                                                                 os="android"), [], True, Phone())
                     lap = await far.join(link)  # the computer's owner says yes (the test answers for them)
                     got = Heard()
                     t3 = await far.open_tunnel(lap, got)

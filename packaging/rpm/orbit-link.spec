@@ -105,6 +105,7 @@ if [ "$1" -eq 0 ]; then systemctl --global disable orbit-link.service >/dev/null
 - The phone's screen and camera no longer need wireless debugging.
 - Fixed: play, pause and next on the phone reach the computer's music; the album cover shows; your own commands can be deleted.
 - An away computer no longer keeps the phone busy.
+- Away from home: reaching your devices from other networks is a switch, off by default. Nothing outside your own network is contacted until you turn it on.
 
 * Wed Dec 09 2026 sbferdous - 0.1.6-1
 - Files tab on the phone: send files, photos or folders to any laptop folder; get laptop files and folders

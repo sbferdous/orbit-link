@@ -100,7 +100,7 @@ async fn a_phone_tunnels_to_a_computer() {
     let (phone, _) = device(&base, "phone", "phone").await;
     let fake = Arc::new(Fake::default());
     let me = Info { name: "laptop".into(), kind: "laptop".into(), os: "linux".into() };
-    let laptop = Node::start(&base.join("laptop"), &base.join("laptop/inbox"), me, vec!["computer.use".into()], fake.clone())
+    let laptop = Node::start(&base.join("laptop"), &base.join("laptop/inbox"), me, vec!["computer.use".into()], false, fake.clone())
         .await
         .unwrap();
     phone.join(&laptop.pair_link()).await.unwrap();
@@ -190,8 +190,21 @@ async fn an_app_failing_on_list_changes_keeps_its_links() {
 async fn device(base: &Path, name: &str, kind: &str) -> (Node, Arc<Fake>) {
     let fake = Arc::new(Fake::default());
     let me = Info { name: name.into(), kind: kind.into(), os: "linux".into() };
-    let n = Node::start(&base.join(name), &base.join(name).join("inbox"), me, vec![format!("{kind}.things")], fake.clone()).await.unwrap();
+    let n = Node::start(&base.join(name), &base.join(name).join("inbox"), me, vec![format!("{kind}.things")], false, fake.clone()).await.unwrap();
     (n, fake)
+}
+
+/// Off by default: at home nothing outside is contacted, and the code names no server.
+#[tokio::test(flavor = "multi_thread")]
+async fn at_home_no_server_is_used() {
+    let base = std::env::temp_dir().join(format!("orbit-core-home-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let (a, _) = device(&base, "phone", "phone").await;
+    assert!(!a.online(3).await, "no relay is picked");
+    let link = a.pair_link();
+    assert!(!link.contains("https"), "{link}");
+    assert!(a.inner.ep.addr().relay_urls().next().is_none());
+    a.stop().await;
 }
 
 async fn until(what: &str, f: impl Fn() -> bool) {

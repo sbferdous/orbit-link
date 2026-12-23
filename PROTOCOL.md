@@ -295,4 +295,4 @@ While the pointer is on another computer, v1's `move`/`scroll`/`button`/`key`/`t
 ## 12. Open questions
 - Exact retry and backoff timings for links on flaky Wi‑Fi.
 - Whether phone ↔ phone should ever link directly (Wi‑Fi Direct) instead of via a computer.
-- The relay for reaching devices outside the local network is iroh's public one today (core/DESIGN.md); a switch to turn it off, and a self-hosted one, are planned.
+- The relay for reaching devices outside the local network is iroh's public one, off by default (Settings → Away from home); a self-hosted one is planned.

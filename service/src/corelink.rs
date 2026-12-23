@@ -32,7 +32,7 @@ pub async fn start(hub: Shared) {
     let kind = if crate::battery()["battery"].as_i64().unwrap_or(-1) >= 0 { "laptop" } else { "computer" };
     let me = Info { name: store::host(), kind: kind.into(), os: std::env::consts::OS.into() };
     let bridge = Arc::new(Bridge { rt: Handle::current(), hub });
-    match Node::start(&dir, &dir.join("inbox"), me, CAPS.map(String::from).to_vec(), bridge).await {
+    match Node::start(&dir, &dir.join("inbox"), me, CAPS.map(String::from).to_vec(), false, bridge).await {
         Ok(n) => {
             println!("orbit-link-service: core {}…", &n.id()[..16]);
             n.connect_all();

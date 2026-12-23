@@ -139,7 +139,7 @@ class ShareActivity : Activity() {
             Intent.ACTION_SEND -> listOfNotNull(androidx.core.content.IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java))  // works before Android 13 too
             Intent.ACTION_SEND_MULTIPLE -> androidx.core.content.IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java).orEmpty()
             else -> emptyList()
-        }
+        }.filter { it.scheme == "content" }  // a file:// path could name Orbit Link's own private files: another app must not have those sent
         val text = intent.getStringExtra(Intent.EXTRA_TEXT)
         if (!OrbitLink.online) {
             OrbitLink.connect()

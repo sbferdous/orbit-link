@@ -1103,6 +1103,7 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
                 ph.update(online=False)
             self.later("status", self.refresh_status)
         elif t == "snapshot":
+            self.away_group.set_visible(bool(m.get("core")))
             self.render_phones(m.get("phones") or [], m.get("cur"))
             if m.get("cur") != getattr(self, "cur_phone", m.get("cur")):
                 GLib.idle_add(lambda: self.switched_phone() and False)
@@ -3592,6 +3593,18 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
         self.phone_group.set_header_suffix(pair_btn)
         self.device_rows = []
         page.add(self.phone_group)
+        away = Adw.PreferencesGroup(title="Away from home", visible=False)
+        sw = Adw.SwitchRow(title="Reach this computer from other networks", active=self.settings.get("away", False),
+                           subtitle="Your phone needs it on too. Uses the iroh project's public servers: they pass on encrypted data they "
+                                    "can't read, but see this computer's internet address. Off: only your own network is used")
+
+        def switch(r, _p):
+            self.save("away", r.get_active())
+            self.link.request({"t": "away", "on": r.get_active()}, lambda a: a.get("ok") or self.toast("Couldn't switch that"))
+        sw.connect("notify::active", switch)
+        away.add(sw)
+        page.add(away)
+        self.away_group = away  # shown by the service's snapshot: only when the core is built in
         self.refresh_devices()
 
         data = Adw.PreferencesGroup(title="Your data", description=f"Notes, commands and settings live in {CONF_DIR.replace(os.path.expanduser('~'), '~')}")
