@@ -15,6 +15,10 @@
     <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
     <!-- finding my devices on the same Wi-Fi with no internet (mDNS), only while the app is on screen -->
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
+    <!-- the Wi-Fi networks the phone sees and its network's name, for the computer: Android shows both only with Location -->
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- What KDE Connect used to provide: SMS on the laptop, contact names, network type -->
@@ -58,6 +62,16 @@
             android:exported="false"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|keyboard"
             android:windowSoftInputMode="adjustResize" />
+        <activity
+            android:name=".DeskActivity"
+            android:exported="false"
+            android:screenOrientation="sensorLandscape"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden" />
+        <activity
+            android:name=".PenActivity"
+            android:exported="false"
+            android:screenOrientation="sensorLandscape"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden" />
         <activity
             android:name=".ShareActivity"
             android:exported="true"

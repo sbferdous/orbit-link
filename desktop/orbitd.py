@@ -16,6 +16,7 @@ import hmac
 import json
 import os
 import re
+import urllib.parse
 import secrets
 import shutil
 import socket
@@ -31,6 +32,9 @@ DEVICES = os.path.join(CONF_DIR, "devices.json")
 PAIRING = os.path.join(CONF_DIR, "pairing.json")
 COMMANDS = os.path.join(CONF_DIR, "commands.json")
 NOTES = os.path.join(CONF_DIR, "notes.json")
+BOARD = os.path.join(CONF_DIR, "board.json")  # the whiteboard everyone draws on
+BOARD_MAX, INK_MAX = 4000, 6000
+BOARD_OPS = ("board", "board_ink", "board_erase", "board_undo", "board_clear")  # strokes kept (the oldest go first); points in one stroke
 BATLOG = os.path.join(CONF_DIR, "battery.json")  # each phone's charge over the last two days, for the battery page
 WALLPAPER = os.path.join(CONF_DIR, "wallpaper")
 SCREEN = os.path.join(os.path.dirname(os.path.realpath(__file__)), "screen.py")
@@ -88,6 +92,58 @@ def _int(v):
         return int(v)
     except (TypeError, ValueError, OverflowError):
         return 0
+
+
+def pickup_items(clips, media, now):
+    """Pick up here: what you were just doing on the phone, ready to go on with on this computer. The phone's music
+    or video (found by its name: Android doesn't tell an app's own link) and the links copied or shared there.
+    shortcut: open browser tabs would need Android's Accessibility service to read, which Play allows only for
+    accessibility; links reach here when copied or shared instead."""
+    items = []
+    if media and media.get("title"):
+        app, title, artist = str(media.get("app", "")), str(media["title"]), str(media.get("artist", ""))
+        if "spotify" in app.lower():
+            url = "https://open.spotify.com/search/" + urllib.parse.quote(f"{title} {artist}".strip())
+        else:
+            url = "https://www.youtube.com/results?search_query=" + urllib.parse.quote_plus(f"{title} {artist}".strip())
+        pos = int(media.get("pos") or 0) // 1000
+        items.append({"kind": "video" if "youtube" in app.lower() else "music", "title": title, "app": app or "Phone",
+                      "sub": f"you were at {pos // 60}:{pos % 60:02d}" if pos else artist, "url": url,
+                      "time": int(now * 1000)})
+    for c in clips:
+        t = c["text"].strip()
+        if c.get("from") == "laptop" or not re.fullmatch(r"https?://[^\s]{3,2000}", t):
+            continue
+        u = urllib.parse.urlsplit(t)
+        host = (u.hostname or "").removeprefix("www.")
+        leaf = next((x for x in reversed(u.path.split("/")) if x), "")
+        words = urllib.parse.unquote(re.sub(r"\.(html?|php|aspx?)$", "", leaf)).replace("-", " ").replace("_", " ").strip()
+        maps = "maps" in host or "/maps" in u.path
+        items.append({"kind": "map" if maps else "web", "title": "A place on the map" if maps else
+                      (words[:1].upper() + words[1:] if len(words) > 3 and not words.isdigit() else host),
+                      "app": "From the phone", "sub": host, "url": t, "time": int(c["time"]) * 1000})
+    return items[:3]
+
+
+def clean_ink(m):
+    """A piece of a whiteboard stroke from a device: its id, who drew it, colour, width, tool, and new points
+    [x, y, pressure], each 0..1 over the board. None when it isn't one."""
+    sid = str(m.get("id", ""))[:48]
+    pts = []
+    for q in (m.get("pts") or [])[:INK_MAX] if isinstance(m.get("pts"), list) else []:
+        try:
+            pts.append([round(min(1.0, max(0.0, float(v))), 4) for v in (q[0], q[1], q[2] if len(q) > 2 else .5)])
+        except (TypeError, ValueError, IndexError):
+            continue
+    if not sid or not pts:
+        return None
+    c = str(m.get("c", ""))
+    try:
+        w = min(40.0, max(.5, float(m.get("w", 3))))
+    except (TypeError, ValueError):
+        w = 3.0
+    return {"id": sid, "dev": str(m.get("dev", ""))[:40], "c": c if re.fullmatch(r"#[0-9a-fA-F]{6}", c) else "#ececec",
+            "w": w, "tool": "marker" if m.get("tool") == "marker" else "pen", "pts": pts}
 
 
 def clean_note(n, now):
@@ -392,7 +448,40 @@ def selftest():
         assert read_json(NOTES, []) == [] and os.path.exists(f)  # deleted just now: kept a while for an undo
         prune_note_images([], time.time() + 3600)
         assert not os.path.exists(f)
+    got = pickup_items([{"text": "https://www.example.com/garden/repotting-a-monstera.html", "from": "phone", "time": 5},
+                        {"text": "https://mine.example", "from": "laptop", "time": 6}, {"text": "not a link", "from": "phone", "time": 7},
+                        {"text": "https://maps.app.goo.gl/abc", "from": "phone", "time": 8}],
+                       {"title": "Lisbon walk", "artist": "", "app": "YouTube", "pos": 761000}, 10)
+    assert [(g["kind"], g["title"]) for g in got] == [("video", "Lisbon walk"), ("web", "Repotting a monstera"), ("map", "A place on the map")]
+    assert got[0]["sub"] == "you were at 12:41" and got[0]["url"].endswith("search_query=Lisbon+walk") and got[1]["sub"] == "example.com"
+    assert pickup_items([], {"title": "Song", "artist": "Band", "app": "Spotify"}, 0)[0]["url"] == "https://open.spotify.com/search/Song%20Band"
+    assert pickup_items([], None, 0) == []
+    assert clean_ink({"id": "a", "pts": [[2, -1], [.5, .5, .9], "x", [None, 1]], "c": "red", "w": 99, "tool": "x"}) == {
+        "id": "a", "dev": "", "c": "#ececec", "w": 40.0, "tool": "pen", "pts": [[1.0, 0.0, .5], [.5, .5, .9]]}
+    assert clean_ink({"id": "", "pts": [[0, 0]]}) is None and clean_ink({"id": "a", "pts": "no"}) is None
+
+    async def board_shared(d):  # pieces of a stroke join up; others hear each change; undo takes the device's last
+        hub, heard = Hub(), []
+        hub.broadcast = lambda ev: heard.append(ev) or asyncio.sleep(0)
+        await hub.board_op({"t": "board_ink", "id": "s1", "dev": "Pixel", "pts": [[.1, .1, .5]]})
+        await hub.board_op({"t": "board_ink", "id": "s1", "dev": "Pixel", "pts": [[.2, .2, .6]], "done": True})
+        await hub.board_op({"t": "board_ink", "id": "s2", "dev": "Laptop", "c": "#ff7a45", "pts": [[.5, .5]], "done": True})
+        assert [x["id"] for x in (await hub.board_op({"t": "board"}))["strokes"]] == ["s1", "s2"]
+        assert len(hub.board[0]["pts"]) == 2 and read_json(BOARD, [])[0]["pts"] == hub.board[0]["pts"]
+        assert (await hub.board_op({"t": "board_undo", "dev": "Pixel"}))["ok"] and heard[-1] == {"t": "board_erase", "ids": ["s1"]}
+        assert not (await hub.board_op({"t": "board_undo", "dev": "Pixel"}))["ok"]
+        await hub.board_op({"t": "board_clear"})
+        assert hub.board == [] and read_json(BOARD, None) == [] and heard[-1] == {"t": "board_clear"}
+        assert [e["t"] for e in heard] == ["board_ink", "board_ink", "board_ink", "board_erase", "board_clear"]
+
     import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        was_board = BOARD
+        globals().update(BOARD=os.path.join(d, "board.json"))
+        try:
+            asyncio.run(board_shared(d))
+        finally:
+            globals().update(BOARD=was_board)
     with tempfile.TemporaryDirectory() as d:
         was = NOTES, NOTE_IMAGES
         globals().update(NOTES=os.path.join(d, "notes.json"), NOTE_IMAGES=os.path.join(d, "img"))
@@ -420,6 +509,20 @@ def selftest():
     assert not code_ok("AB12CD", {**p, "fails": 5}, 50) and not code_ok(None, p, 50)
     assert keystrokes("Hi!") == [("KEY_H", True), ("KEY_I", False), ("KEY_1", True)]
     assert keystrokes("হ্যাঁ") is None
+    tool, evs = pen_events(None, {"s": "hover", "x": 99999, "y": -5})
+    assert tool == "BTN_TOOL_PEN" and ("EV_ABS", "ABS_X", PEN_MAX) in evs and ("EV_ABS", "ABS_Y", 0) in evs
+    assert ("EV_ABS", "ABS_PRESSURE", 0) in evs and ("EV_KEY", "BTN_TOOL_PEN", 1) in evs and ("EV_KEY", "BTN_TOUCH", 0) in evs
+    tool, evs = pen_events(tool, {"s": "down", "x": 10, "y": 10, "p": 1})
+    assert ("EV_ABS", "ABS_PRESSURE", PEN_PRESSURE) in evs and ("EV_KEY", "BTN_TOUCH", 1) in evs
+    assert not any(e and e[1] == "BTN_TOOL_PEN" for e in evs)  # already near the glass: not announced again
+    tool, evs = pen_events(tool, {"s": "down", "r": True, "p": 0})
+    assert tool == "BTN_TOOL_RUBBER" and ("EV_KEY", "BTN_TOOL_PEN", 0) in evs and ("EV_KEY", "BTN_TOOL_RUBBER", 1) in evs
+    assert ("EV_ABS", "ABS_PRESSURE", 1) in evs  # touching never reads as zero pressure
+    assert pen_events(tool, {"s": "out"}) == (None, [("EV_KEY", "BTN_TOUCH", 0), ("EV_ABS", "ABS_PRESSURE", 0),
+                                                     ("EV_KEY", "BTN_TOOL_RUBBER", 0)])
+    assert pen_events(None, {"s": "out"}) == (None, [])
+    assert screen_aspect([{"enabled": True, "mode": "2560x1440@60"}, {"enabled": True, "mode": "1920x1200@60", "internal": True}]) == 1.6
+    assert screen_aspect([]) == 16 / 9 and screen_aspect([{"enabled": False, "mode": "800x600@60"}]) == 16 / 9
     mons = parse_monitors(json.dumps([
         {"name": "eDP-1", "description": "Laptop", "enabled": True,
          "modes": [{"width": 1920, "height": 1080, "refresh": 60.02, "current": True}]},
@@ -598,6 +701,69 @@ async def launch(*argv):
 
 
 # ---------------- input ----------------
+PEN_MAX, PEN_PRESSURE = 32767, 4095
+
+
+def screen_aspect(monitors):
+    """The shape of the screen the pen draws on: the laptop's own screen if it's on, else the first one that is.
+    shortcut: with two screens the pen covers one screen's shape; read the layout from wlr-randr if asked for."""
+    on = [mon for mon in monitors if mon.get("enabled") and mon.get("mode")]
+    mon = next((x for x in on if x.get("internal")), on[0] if on else None)
+    w, h = (int(v) for v in mon["mode"].split("@")[0].split("x")) if mon else (16, 9)
+    return w / h if w and h else 16 / 9
+
+
+def pen_events(tool, m):
+    """One pen message from the phone -> (new tool, [(event type name, code name, value)]).
+    m: x, y in 0..PEN_MAX over the laptop's screen, p pressure 0..1, s hover/down/up/out, r eraser end, b side button.
+    tool is the end that's near the glass now ("BTN_TOOL_PEN", "BTN_TOOL_RUBBER" or None)."""
+    out = []
+    if m.get("s") == "out":
+        if tool:
+            out += [("EV_KEY", "BTN_TOUCH", 0), ("EV_ABS", "ABS_PRESSURE", 0), ("EV_KEY", tool, 0)]
+        return None, out
+    want = "BTN_TOOL_RUBBER" if m.get("r") else "BTN_TOOL_PEN"
+    if tool and tool != want:  # flipped the pen: the other end leaves first
+        out += [("EV_KEY", "BTN_TOUCH", 0), ("EV_ABS", "ABS_PRESSURE", 0), ("EV_KEY", tool, 0), None]
+    touching = m.get("s") == "down"
+    out += [("EV_ABS", "ABS_X", max(0, min(PEN_MAX, int(m.get("x", 0))))),
+            ("EV_ABS", "ABS_Y", max(0, min(PEN_MAX, int(m.get("y", 0))))),
+            ("EV_ABS", "ABS_PRESSURE", max(1, min(PEN_PRESSURE, round(float(m.get("p", .5)) * PEN_PRESSURE))) if touching else 0)]
+    if tool != want:
+        out.append(("EV_KEY", want, 1))
+    out += [("EV_KEY", "BTN_TOUCH", int(touching)), ("EV_KEY", "BTN_STYLUS", int(bool(m.get("b"))))]
+    return want, out
+
+
+class Pen:
+    """The phone as a drawing tablet: a uinput pen, so drawing apps get pressure, hover and the eraser end."""
+
+    def __init__(self, aspect=16 / 9):
+        from evdev import UInput, AbsInfo, ecodes as e
+        self.e, self.tool, self.idle = e, None, None
+        res = 100  # units per mm: the phone's box is "327 mm" wide, as tall as the screen's shape says
+        self.ui = UInput({
+            e.EV_KEY: [e.BTN_TOOL_PEN, e.BTN_TOOL_RUBBER, e.BTN_TOUCH, e.BTN_STYLUS],
+            e.EV_ABS: [(e.ABS_X, AbsInfo(0, 0, PEN_MAX, 0, 0, res)),
+                       (e.ABS_Y, AbsInfo(0, 0, PEN_MAX, 0, 0, max(1, round(res * aspect)))),
+                       (e.ABS_PRESSURE, AbsInfo(0, 0, PEN_PRESSURE, 0, 0, 0))],
+        }, name="Orbit Link pen", input_props=[e.INPUT_PROP_POINTER])
+
+    def write(self, m):
+        e = self.e
+        self.tool, evs = pen_events(self.tool, m)
+        for ev in evs:
+            if ev is None:
+                self.ui.syn()
+            else:
+                self.ui.write(e.ecodes[ev[0]], e.ecodes[ev[1]], ev[2])
+        self.ui.syn()
+        # a phone that drops off mid-stroke must not leave the pen pressed down, drawing a line forever
+        if self.idle:
+            self.idle.cancel()
+        self.idle = asyncio.get_running_loop().call_later(1, self.write, {"s": "out"}) if self.tool else None
+
+
 class Input:
     def __init__(self):
         from evdev import UInput, ecodes as e
@@ -1058,7 +1224,8 @@ MAX_FILE = 4 * 1024 ** 3
 TO_PHONE = {"sms_threads", "sms_thread", "sms_send", "ring", "ring_stop", "notif_reply", "notif_dismiss", "notif_action",
             "media_ctl", "clip_set", "phone_stats", "ringer", "dnd", "torch", "media_vol", "media_seek",
             "adb_wifi", "gallery", "photo", "calls", "call", "albums", "app_icons", "contact_photos", "files", "pull",
-            "backup", "timer", "alarm", "stream_vol", "storage_detail"}
+            "backup", "timer", "alarm", "stream_vol", "storage_detail", "storage_settings", "cleanup", "cleanup_free",
+            "saver", "wifi_scan", "wifi_allow", "wifi_pick", "net_panel"}
 ART = os.path.join(RUN_DIR, "art.jpg")
 
 
@@ -1304,6 +1471,7 @@ class Hub:
         self.bat_said = ""
         self.mirror = None  # the window showing the phone's screen (desktop/mirror.py): its stream writer
         self.clips = []  # what crossed between the two devices; memory only, it may hold secrets
+        self.board = None  # the whiteboard's strokes, read from BOARD the first time someone asks
 
     # the phone the windows show; code written for one phone keeps working through these
     phone = property(lambda self: self.phones.get(self.cur))
@@ -1430,6 +1598,53 @@ class Hub:
             except Exception as e:  # noqa: BLE001 -- a bad notes file must not stop reminders for good
                 print(f"orbitd: reminders: {e!r}", file=sys.stderr, flush=True)
                 await asyncio.sleep(60)
+
+    async def board_op(self, m, ws=None):
+        """The whiteboard: board / board_ink / board_erase / board_undo / board_clear from the window (ws None) or a
+        phone (its ws). Each change goes on at once to every other device, so pens show while they draw."""
+        if self.board is None:
+            self.board = [x for x in read_json(BOARD, []) if isinstance(x, dict) and clean_ink(x)]
+        b, t = self.board, m.get("t")
+        if t == "board":
+            return {"ok": True, "strokes": b}
+        if t == "board_ink":
+            ink = clean_ink(m)
+            if not ink:
+                return {"ok": False, "msg": "Not a stroke"}
+            s = next((x for x in reversed(b) if x["id"] == ink["id"]), None)
+            if s:
+                s["pts"] = (s["pts"] + ink["pts"])[:INK_MAX]
+            else:
+                b.append(dict(ink))
+                del b[:-BOARD_MAX]
+            ev = {"t": "board_ink", **ink, "done": bool(m.get("done"))}
+        elif t == "board_undo":  # that device's last stroke
+            dev = str(m.get("dev", ""))[:40]
+            last = next((x for x in reversed(b) if x["dev"] == dev), None)
+            if not last:
+                return {"ok": False, "msg": "Nothing to undo"}
+            b.remove(last)
+            ev = {"t": "board_erase", "ids": [last["id"]]}
+        elif t == "board_erase":
+            ids = {str(i) for i in m.get("ids", [])[:BOARD_MAX]} if isinstance(m.get("ids"), list) else set()
+            b[:] = [x for x in b if x["id"] not in ids]
+            ev = {"t": "board_erase", "ids": sorted(ids)}
+        elif t == "board_clear":
+            b.clear()
+            ev = {"t": "board_clear"}
+        else:
+            return {"ok": False, "msg": "Unknown"}
+        if t != "board_ink" or ev["done"]:  # a stroke is saved when it's finished, not at every piece
+            write_json(BOARD, b)
+        await self.broadcast(ev)
+        line = json.dumps(ev)
+        for ph in list(self.phones.values()):
+            if ph.ws is not ws:  # the one that drew it has it already
+                try:
+                    await ph.ws.send(line)
+                except Exception:  # noqa: BLE001
+                    pass
+        return {"ok": True}
 
     async def notes_op(self, m, from_phone):
         """notes / note_save / note_delete from the window or the phone; both sides see every change."""
@@ -1832,6 +2047,10 @@ class Hub:
             return await self.ask({k: v for k, v in m.items() if k != "id"})
         if t in ("notes", "note_save", "note_delete"):
             return await self.notes_op(m, False)
+        if t in BOARD_OPS:
+            return await self.board_op(m)
+        if t == "pickup":
+            return {"ok": True, "items": pickup_items(self.clips, self.media, time.time())}
         if t == "note_image":
             return read_note_image(m.get("sha"))
         if t == "note_image_put":  # a picture the window picked, for a note
@@ -1907,6 +2126,7 @@ class Server:
         self.fp = fingerprint
         self.strangers = 0  # connections that haven't logged in yet
         self.input = None
+        self.pen = None  # the phone as a drawing tablet: made the first time it's used
         self.laptop = Laptop()
         self.hub = Hub()
         self.laptop.hub = self.hub
@@ -1946,6 +2166,11 @@ class Server:
             bridge.given[h] = now  # one code per phone per 5 minutes: they'd crowd out the one on screen
             out["core"] = node.trusted_link()
         return out
+
+    async def get_pen(self):
+        if self.pen is None:
+            self.pen = Pen(screen_aspect(await self.laptop.monitors()))
+        return self.pen
 
     def get_input(self):
         if self.input is None:
@@ -2074,7 +2299,9 @@ class Server:
 
     async def dispatch(self, t, m, ws):
         inp = self.get_input if t in ("move", "scroll", "button", "key", "text") else None
-        if t == "move":
+        if t == "pen":
+            (await self.get_pen()).write(m)
+        elif t == "move":
             inp().move(m.get("dx", 0), m.get("dy", 0))
         elif t == "scroll":
             inp().scroll(m.get("dy", 0), m.get("dx", 0))
@@ -2132,6 +2359,8 @@ class Server:
             return {"t": "ack", "ok": ok, "msg": "" if ok else out}
         elif t in ("notes", "note_save", "note_delete"):
             return {"t": "notes", **await self.hub.notes_op(m, True)}
+        elif t in BOARD_OPS:
+            return {"t": "board", **await self.hub.board_op(m, ws)}
         elif t == "note_image":  # the phone has only the hash of a picture in a note
             return {"t": "note_image", **read_note_image(m.get("sha"))}
         elif t == "lapart":

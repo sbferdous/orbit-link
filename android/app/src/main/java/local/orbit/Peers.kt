@@ -61,6 +61,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import org.json.JSONObject
 
 /** Another phone: through the laptop both are linked to, or paired with this one directly (`direct`, the core). */
@@ -123,9 +131,10 @@ object Peers {
     }
 }
 
-/** The other phones on this laptop, each with what you can do to it from here. Nothing shows with only one phone. */
+/** The other phones on this laptop, each with what you can do to it from here. Nothing shows with only one phone.
+ *  `compact` (Home, one screen): a row of chips, each opening its actions. */
 @Composable
-fun OtherPhones() {
+fun OtherPhones(compact: Boolean = false) {
     val relayed by OrbitLink.peers.collectAsState()
     val mine by Core.devices.collectAsState()
     val battery by Core.battery.collectAsState()
@@ -144,7 +153,11 @@ fun OtherPhones() {
         sendTo?.let { p -> if (p.direct) Core.sendUris(p.id, uris) else Transfers.sendToPhone(uris, p.id) }
         if (uris.isNotEmpty()) sendTo?.let { OrbitLink.toast.value = "Sending to ${it.name}" }
     }
-    Card(Modifier.fillMaxWidth()) {
+    fun ring(p: Peer) = Peers.ask(p, JSONObject().put("t", "ring"), "${p.name} is ringing")
+    fun files(p: Peer) { sendTo = p; pick.launch(arrayOf("*/*")) }
+    if (compact) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        for (p in peers) PeerChip(p, { ring(p) }, { files(p) }, { textTo = p }) { texts = p }
+    } else Card(Modifier.fillMaxWidth()) {
         Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
             Text(if (peers.any { it.tablet }) "Your other phones and tablets" else "Your other phones",
                 style = MaterialTheme.typography.titleSmall)
@@ -162,10 +175,8 @@ fun OtherPhones() {
                     }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Pill(Modifier.weight(1f), Icons.Rounded.NotificationsActive, "Ring") {
-                        Peers.ask(p, JSONObject().put("t", "ring"), "${p.name} is ringing")
-                    }
-                    Pill(Modifier.weight(1f), Icons.Rounded.UploadFile, "Files") { sendTo = p; pick.launch(arrayOf("*/*")) }
+                    Pill(Modifier.weight(1f), Icons.Rounded.NotificationsActive, "Ring") { ring(p) }
+                    Pill(Modifier.weight(1f), Icons.Rounded.UploadFile, "Files") { files(p) }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Pill(Modifier.weight(1f), Icons.Rounded.Link, "Text or link") { textTo = p }
@@ -183,6 +194,50 @@ fun OtherPhones() {
     }
     textTo?.let { p -> ShareText(p) { textTo = null } }
     texts?.let { p -> PeerTexts(p) { texts = null } }
+}
+
+/** One other phone on Home: its name and battery; tapped, what you can do to it. */
+@Composable
+private fun PeerChip(p: Peer, ring: () -> Unit, files: () -> Unit, text: () -> Unit, texts: () -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    val haptic = LocalHapticFeedback.current
+    val shape = RoundedCornerShape(20.dp)
+    Box {
+        Row(
+            Modifier.height(40.dp).clip(shape).background(Orbit.Surface).border(1.dp, Orbit.Line, shape)
+                .clickable(onClickLabel = "What to do with ${p.name}") { haptic.performHapticFeedback(HapticFeedbackType.ContextClick); open = true }
+                .padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(if (p.tablet) Icons.Rounded.TabletAndroid else Icons.Rounded.PhoneAndroid, null, tint = Orbit.Violet,
+                modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text(p.name, Modifier.widthIn(max = 170.dp), style = MaterialTheme.typography.labelLarge, maxLines = 1,
+                overflow = TextOverflow.Ellipsis)
+            if (p.battery >= 0) {
+                Spacer(Modifier.width(8.dp))
+                Icon(if (p.charging) Icons.Rounded.BatteryChargingFull else Icons.Rounded.BatteryStd, null,
+                    tint = if (p.battery < 20 && !p.charging) Orbit.Bad else Orbit.Dim, modifier = Modifier.size(14.dp))
+                Text("${p.battery}%", color = Orbit.Dim, style = MaterialTheme.typography.labelMedium)
+            }
+        }
+        var following by remember(p.id) { mutableStateOf(PhoneNotifs.following(p.id)) }
+        DropdownMenu(open, { open = false }, containerColor = Orbit.Surface) {
+            listOfNotNull(
+                Triple(Icons.Rounded.NotificationsActive, "Ring", ring),
+                Triple(Icons.Rounded.UploadFile, "Send files", files),
+                Triple(Icons.Rounded.Link, "Text or link", text),
+                Triple(Icons.Rounded.Sms, "Its texts", texts),
+                // its notifications here too, like on a computer (asks its owner there once)
+                if (p.direct) Triple(Icons.Rounded.Notifications, if (following) "Stop its notifications here" else "Show its notifications here") {
+                    PhoneNotifs.follow(p.id, !following) { msg -> following = PhoneNotifs.following(p.id); OrbitLink.toast.value = msg }
+                } else null,
+            ).forEach { (icon, label, act) ->
+                DropdownMenuItem(text = { Text(label) }, leadingIcon = { Icon(icon, null, tint = Orbit.Violet) },
+                    onClick = { haptic.performHapticFeedback(HapticFeedbackType.VirtualKey); open = false; act() })
+            }
+        }
+    }
 }
 
 @Composable

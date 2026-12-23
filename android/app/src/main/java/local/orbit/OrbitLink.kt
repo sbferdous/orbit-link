@@ -255,6 +255,11 @@ object OrbitLink {
             .put("media", JSONObject().put("player", "demo").put("title", "Half Past Ten").put("artist", "The Sample Band")
                 .put("album", "Made Up").put("status", "Playing").put("len", 201000).put("pos", 13000))
         peers.value = listOf(Peer("demo", "Pixel 8 (pretend)", 64, true))
+        commands.value = listOf("lock" to "Lock screen", "mute" to "Mute / unmute", "screenshot" to "Screenshot",
+            "term" to "Terminal", "sleep" to "Sleep").map { (id, name) ->
+            JSONObject().put("id", id).put("name", name).put("confirm", id == "sleep")
+                .put("icon", mapOf("mute" to "volume_off", "term" to "terminal", "sleep" to "bedtime")[id] ?: id)
+        }
         state.value = LinkState.Online
     }
 
@@ -395,6 +400,7 @@ object OrbitLink {
                 Peer(it.optString("id"), it.optString("name"), it.optInt("battery", -1), it.optBoolean("charging"))
             }
             "alert" -> PhoneSide.alert(m.optString("title"), m.optString("text"))
+            "board_ink", "board_erase", "board_clear" -> WhiteBoard.event(m)
             "notes" -> {
                 notes.value = m.optJSONArray("notes").objects()
                 Clock.notes(notes.value)

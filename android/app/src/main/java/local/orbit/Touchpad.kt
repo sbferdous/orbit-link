@@ -57,7 +57,9 @@ private fun button(b: String, a: String) = OrbitLink.send(JSONObject().put("t", 
 @Composable
 fun TouchpadScreen() {
     val haptic = LocalHapticFeedback.current
+    val ctx = androidx.compose.ui.platform.LocalContext.current
     Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        PadModes("Touchpad") { if (it != "Touchpad") ctx.startActivity(android.content.Intent(ctx, PenActivity::class.java).putExtra("mode", it)) }
         // ---- touch surface ----
         Box(
             Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(Orbit.Radius * 1.5f)).background(Orbit.Surface)

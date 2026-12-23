@@ -148,6 +148,13 @@ class MainActivity : ComponentActivity() {
             getSharedPreferences("orbit", MODE_PRIVATE).edit().putBoolean("toured", true).apply()  // no intro sheet
         }
         testPair(intent)
+        // a charging phone turned sideways on the desk becomes Desk mode; only when this screen itself was turned
+        val land = resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
+        val plugged = registerReceiver(null, android.content.IntentFilter(android.content.Intent.ACTION_BATTERY_CHANGED))
+            ?.getIntExtra(android.os.BatteryManager.EXTRA_PLUGGED, 0) ?: 0
+        if (land && !wasLandscape && savedInstanceState != null && plugged != 0)
+            startActivity(android.content.Intent(this, DeskActivity::class.java))
+        wasLandscape = land
         setContent {
             val dark = Orbit.look.dark
             LaunchedEffect(dark) {
@@ -158,6 +165,13 @@ class MainActivity : ComponentActivity() {
             OrbitTheme { OrbitApp() }
         }
     }
+
+    override fun onPause() {
+        super.onPause()
+        if (!isChangingConfigurations) wasLandscape = true  // covered (pen, desk, another app): coming back sideways isn't a turn
+    }
+
+    companion object { private var wasLandscape = false }
 
     override fun onStart() {
         super.onStart()
@@ -267,18 +281,20 @@ private fun Header(state: LinkState, monitor: Boolean, onNotes: () -> Unit, onMo
         Icon(Icons.Rounded.Laptop, null, tint = Orbit.Violet, modifier = Modifier.size(26.dp))
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
-            Text("$name laptop".replace(" laptop laptop", " laptop"), style = MaterialTheme.typography.titleMedium)
+            Text("$name laptop".replace(" laptop laptop", " laptop"), style = MaterialTheme.typography.titleMedium,
+                maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
             val (dot, label) = when (state) {
-                LinkState.Online -> Orbit.Ok to "Connected · Wi-Fi" + if (stats?.optBoolean("insomnia") == true) " · Caffeine" else ""
+                LinkState.Online -> Orbit.Ok to "Connected · Wi-Fi"  // Caffeine Mode shows as the steaming cup
                 LinkState.Connecting -> Orbit.Dim to "Connecting…"
                 else -> Orbit.Bad to "Offline"
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.size(7.dp).clip(CircleShape).background(dot))
                 Spacer(Modifier.width(6.dp))
-                Text(label, style = MaterialTheme.typography.labelMedium, color = Orbit.Dim)
+                Text(label, style = MaterialTheme.typography.labelMedium, color = Orbit.Dim, maxLines = 1)
             }
         }
+        stats?.let { CaffeineCup(it.optBoolean("insomnia")) }
         IconButton(onClick = onNotes) {
             androidx.compose.material3.BadgedBox(badge = {
                 if (open > 0) androidx.compose.material3.Badge(containerColor = Orbit.Indigo, contentColor = Orbit.OnAccent) { Text("$open") }

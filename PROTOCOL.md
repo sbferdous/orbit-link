@@ -69,6 +69,8 @@ Field details live in the handlers: `desktop/orbitd.py` (`Server.handler`, `Hub`
 | Type | Purpose |
 |---|---|
 | `move`, `scroll`, `button`, `key`, `text` | Touchpad and keyboard |
+| `pen` | The phone as a drawing tablet (no reply): `x`, `y` 0–32767 over the computer's screen, `p` pressure 0–1, `s` `hover`/`down`/`out`, `r` eraser end, `b` side button. The computer makes a uinput tablet ("Orbit Link pen") the first time; a pen that goes quiet for a second is lifted, so a dropped link never leaves a line drawing |
+| `board`, `board_ink`, `board_erase`, `board_undo`, `board_clear` | The whiteboard (below) |
 | `volume`, `brightness`, `media` | Computer volume, screen brightness, media players |
 | `apps`, `launch`, `appicon`, `icon` | List and open the computer's apps |
 | `commands`, `command_save`, `command_delete`, `run` | Your command buttons |
@@ -98,13 +100,31 @@ Field details live in the handlers: `desktop/orbitd.py` (`Server.handler`, `Hub`
 | `app_icons`, `contact_photos` | Icons and pictures for the window |
 | `media_ctl`, `media_vol`, `media_seek` | Control the phone's media |
 | `ring`, `ring_stop`, `torch`, `ringer`, `dnd` | Find the phone (rings up to 45 s) and stop it, torch, ringer mode, Do Not Disturb |
-| `clip_set`, `phone_stats`, `adb_wifi` | Set the phone's clipboard, phone stats (also `volumes`: media, ring, notification, alarm, call 0–100; `full_in`: seconds to full while charging, -1 unknown), enable wireless adb for mirroring |
+| `clip_set`, `phone_stats`, `adb_wifi` | Set the phone's clipboard, phone stats (also `volumes`: media, ring, notification, alarm, call 0–100; `full_in`: seconds to full while charging, -1 unknown; `saver`: battery saver on; `ssid`: the Wi-Fi network's name, `""` when unknown or Location isn't allowed), enable wireless adb for mirroring |
 | `stream_vol`, `storage_detail` | One of the phone's volumes (`stream`, `v` 0–100); what fills the phone (`total`, `free`, `photos`, `videos`, `audio`, `downloads` in bytes) |
+| `saver` | Battery saver `on` or off. With the phone's WRITE_SECURE_SETTINGS grant it switches: `{"ok", "on"}`; otherwise its switch opens on the phone*: `{"ok", "asked": true, "msg"}` |
+| `wifi_scan`, `wifi_allow` | The Wi-Fi networks the phone sees: `nets` `[{"ssid", "level" 0–4, "secure", "now"}]`, strongest first, one per name, hidden ones left out, at most 12. Android shows them only with Location allowed and on; not allowed: `{"ok": false, "fix": "location", "msg"}`, and `wifi_allow` opens Orbit Link's app settings on the phone* to allow it |
+| `wifi_pick`, `net_panel` | Android lets only the user switch networks: `wifi_pick` (`ssid`) opens the Wi-Fi panel, `net_panel` the mobile data one, on the phone*; `msg` says what to tap |
+| `cleanup` | What could be cleared, read only: `backed_up` `{"count", "bytes"}` (camera photos and videos the photo backup already copied, still on the phone), `videos` (300 MB or more) and `downloads` (older than a year, or app installers), each `[{"id", "name", "size", "time"}]`, biggest first, at most 30; `id`s are MediaStore ids |
+| `cleanup_free`, `storage_settings` | `what: "backed_up"` or `ids`: Android's own "Allow Orbit Link to delete N items?" comes up on the phone* (Android 11+); nothing is deleted without it. `{"ok", "asked": true, "count", "msg"}`; that question takes only photos, videos and music, so other files open in Downloads instead. `storage_settings` opens the phone's storage settings* |
 | `timer`, `alarm` | `secs` (1–86400) or `hour`/`minute`, and `label`: the phone rings it itself (exact when "Alarms & reminders" is allowed); one of each at a time. The reply's `msg` says what was set |
 | `backup` | Photo backup to this computer: `on` sets it; without `on` it only asks. Replies `on` and `note` (why it waits, if it does) |
 | `mirror` | `on`, `max` (longest side), `fps`: show the phone's screen on the computer, or stop (below) |
 
-**Computer → phone: events**: `alert`, `toast`, `received`, `clips`, `notes`, `snapshot`, `ack`.
+\* Opened on the phone at once when Orbit Link's Accessibility service is on (or the app is on screen); otherwise a notification to tap, as Android allows.
+
+**Computer → phone: events**: `alert`, `toast`, `received`, `clips`, `notes`, `snapshot`, `ack`, `board_ink`, `board_erase`, `board_clear`.
+
+## Whiteboard
+The computer keeps one board (`~/.config/orbit/board.json`, at most 4000 strokes); the window and every phone draw
+on it. Points are `[x, y, pressure]`, each 0–1 over a 16:10 board, so every screen shows the same picture.
+
+- `board` → `{"ok": true, "strokes": [{"id", "dev", "c", "w", "tool", "pts"}]}`: `dev` who drew it, `c` `#rrggbb`
+  (`#ececec` is "ink": drawn in the text colour, so it shows on light boards too), `w` 0.5–40 (thousandths of the
+  board's width), `tool` `pen` (width follows pressure) or `marker` (wide, see-through).
+- `board_ink {id, dev, c, w, tool, pts, done}`: a piece of a stroke while it's drawn (about every 60 ms); pieces with the same `id`
+  join up. The computer saves when `done`, and passes each piece on at once to the window and the other phones.
+- `board_erase {ids}`, `board_undo {dev}` (that device's last stroke; passed on as `board_erase`), `board_clear`.
 
 ## Notes
 The computer keeps the notes (`~/.config/orbit/notes.json`); every phone and window gets the whole list as

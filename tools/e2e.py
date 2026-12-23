@@ -8,6 +8,7 @@ The service runs in a folder of its own, on its own ports: nothing touches your 
 import json
 import os
 import re
+import signal
 import socket
 import subprocess
 import sys
@@ -35,6 +36,16 @@ def service():
         def __getattr__(self, _n):
             return lambda *a, **k: None
     o.PORT, o.DISCOVERY_PORT, o.notify, o.Awake.tray, o.Server.get_input = PORT, PORT + 1, no, no, lambda _s: NoInput()
+
+    class PenLog:  # the pen's strokes go to a file, never to this desktop's pointer
+        def write(self, m):
+            with open(os.path.expanduser("~/pen.log"), "a") as f:
+                f.write(json.dumps(m) + "\n")
+    pen = PenLog()
+
+    async def get_pen(_s):
+        return pen
+    o.Server.get_pen = get_pen
     import corelink  # the core's questions ("Add …?") would pop up on this desktop: the test's owner says yes
     corelink.ask_owner = lambda *_a, **_k: True
     _, _, fp = o.ensure_cert()
@@ -230,6 +241,23 @@ def main():
         time.sleep(3)
         no_freeze_box()
 
+    def ring_from_chip(name):
+        """Home lists each other phone as a chip (name, battery); its menu has Ring."""
+        for _ in range(4):  # a snackbar ("Received …") can lie over the chip row for a few seconds
+            ui = p.screen_text()
+            b = p.bounds(ui, f'text="{name}')
+            if b:
+                p.adb("shell", "input", "tap", *map(str, b))
+                time.sleep(1.5)
+                ui = p.screen_text()
+                b = p.bounds(ui, 'text="Ring"')
+                if b:
+                    p.adb("shell", "input", "tap", *map(str, b))
+                    break
+            time.sleep(3)
+        if not b:
+            print(f"    no {name} chip or Ring:", " | ".join(re.findall(r'text="([^"]+)"', ui))[:400])
+
     def ready(m):
         """Reading the screen (uiautomator) unplugs accessibility services for a moment; the phone says when control is back."""
         time.sleep(2)
@@ -333,10 +361,7 @@ def main():
             check("direct: the phone pairs with another phone's code, no computer",
                   until(lambda: any("joins: yes" in ln for ln in said), 30)
                   and until(lambda: "Test Pixel" in p.screen_text(), 20))
-            ui = p.screen_text()  # directly paired phones are listed first
-            b = p.bounds(ui, 'text="Ring"')
-            if b:
-                p.adb("shell", "input", "tap", *map(str, b))
+            ring_from_chip("Test Pixel")
             check("direct: tapping Ring rings the other phone, straight",
                   until(lambda: any('asks {"t":"ring"}' in ln for ln in said), 20))
         finally:
@@ -384,13 +409,19 @@ def main():
             p.adb("logcat", "-c")  # this phone asks the pretend one for its notifications (it says yes to all)
             p.adb("shell", f"am start -W --activity-single-top -n {p.PKG}/local.orbit.MainActivity --es notif_follow {me_id}")
             followed = until(lambda: "now show here" in p.adb("logcat", "-d", "-s", "OrbitCore", text=True).stdout, 30)
+            said = [ln for ln in p.adb("logcat", "-d", "-s", "OrbitCore", text=True).stdout.splitlines() if "follow:" in ln]
         finally:
-            again.terminate()
+            again.send_signal(signal.SIGINT)  # stops cleanly: the phone isn't left holding a dead link to it
             again.wait()
-        node("tell", phone, json.dumps({"t": "notif", "n": 1, "key": "k1", "app": "Chat", "title": "From Test Pixel",
-                                        "text": "see you at six", "reply": True, "time": int(time.time() * 1000)}))
-        check("notifications: another phone's show here once this one asked", followed and until(
-            lambda: "see you at six" in p.adb("shell", "dumpsys", "notification", "--noredact", text=True).stdout, 20))
+        shown = lambda: "see you at six" in p.adb("shell", "dumpsys", "notification", "--noredact", text=True).stdout  # noqa: E731
+        for _ in range(3):  # `tell` stops its node right after sending: the one-way message can be lost, so again
+            node("tell", phone, json.dumps({"t": "notif", "n": 1, "key": "k1", "app": "Chat", "title": "From Test Pixel",
+                                            "text": "see you at six", "reply": True, "time": int(time.time() * 1000)}))
+            if until(shown, 8):
+                break
+        check("notifications: another phone's show here once this one asked", followed and shown())
+        if not followed or not shown():
+            print("   the app said:", said[-1] if said else "nothing", "| shown:", shown())
         # the other way round: the phone shows its code, a pretend tablet scans it, the owner says yes
         p.adb("logcat", "-c")
         p.adb("shell", f"am start -W --activity-single-top -n {p.PKG}/local.orbit.MainActivity --ez core_code true")
@@ -452,6 +483,16 @@ def main():
                 lambda: b"e2e tea" in p.adb("shell", "dumpsys notification --noredact", check=False).stdout, 10))
             check("alarm: set on the phone", w.ask(t="alarm", hour=6, minute=45).get("msg", "").startswith("Alarm set"))
             check("backup: the computer's switch reads the phone's", "on" in w.ask(t="backup"))
+            # battery saver, Wi-Fi and cleanup: each answers (a screen opened on the phone is closed again after)
+            check("cards: stats carry battery saver and the Wi-Fi name", {"saver", "ssid"} <= set(st))
+            check("saver: switched, or its switch opened on the phone", w.ask(t="saver", on=False).get("ok"))
+            r = w.ask(t="wifi_scan")
+            check("wi-fi: the networks the phone sees, or why not",
+                  isinstance(r.get("nets"), list) if r.get("ok") else "Location" in r.get("msg", ""))
+            check("cleanup: what could be cleared", {"backed_up", "videos", "downloads"} <= set(w.ask(t="cleanup")))
+            check("cleanup: storage settings open on the phone", w.ask(t="storage_settings").get("ok"))
+            time.sleep(1)
+            p.adb("shell", "am", "force-stop", "com.android.settings")
             p.adb("shell", "rm", "-f", "/sdcard/Download/Orbit/hello.txt")  # shared storage outlives a reinstall
             with open(d + "/hello.txt", "w") as f:
                 f.write("from the laptop")
@@ -519,6 +560,41 @@ def main():
             m.close()
             check("screen: closing the window stops the capture", until(
                 lambda: "MirrorService}" not in p.adb("shell", "dumpsys", "activity", "services", p.PKG, text=True).stdout))
+            p.adb("shell", "am", "start", "-W", "-n", f"{p.PKG}/local.orbit.MainActivity")
+            time.sleep(2)
+            no_freeze_box()
+            for word in ("Touchpad", "Pen"):  # the Touchpad tab, then its Pen mode
+                p.adb("shell", "input", "tap", *map(str, p.bounds(p.screen_text(), f'text="{word}"') or (0, 0)))
+                time.sleep(2.5)
+            box = p.bounds(p.screen_text(), 'content-desc="Drawing area') or (0, 0)
+            p.adb("shell", "input", "stylus", "swipe", str(box[0] - 150), str(box[1]), str(box[0] + 150), str(box[1] + 40), "600")
+
+            def strokes():
+                try:
+                    lines = [json.loads(x) for x in open(d + "/pen.log")]
+                except OSError:
+                    return []
+                return [x for x in lines if x.get("s") == "down"]
+            drawn = until(lambda: len({x["x"] for x in strokes()}) > 5, 15)
+            if not check("pen: a stylus line on the phone draws on the laptop, with pressure", drawn and all(
+                    0 < x["x"] < 32767 and 0 < x["p"] <= 1 for x in strokes())):
+                print("    box", box, "pen:", strokes()[:3])
+            # the whiteboard: a line drawn on the phone's Board reaches the laptop's board, and the laptop's reaches it
+            p.adb("shell", "input", "tap", *map(str, p.bounds(p.screen_text(), 'text="Board"') or (0, 0)))
+            time.sleep(2.5)
+            bb = p.bounds(p.screen_text(), 'content-desc="Whiteboard') or (0, 0)
+            p.adb("shell", "input", "stylus", "swipe", str(bb[0] - 120), str(bb[1]), str(bb[0] + 120), str(bb[1] + 30), "500")
+            wb = Window(sock)
+            on_laptop = until(lambda: any(len(x["pts"]) > 3 for x in wb.ask(t="board").get("strokes", [])), 15)
+            check("whiteboard: a line drawn on the phone is on the laptop's board", on_laptop)
+            p.adb("logcat", "-c")
+            wb.ask(t="board_clear")
+            check("whiteboard: clearing it on the laptop clears the phone's", until(lambda: "board_clear" in p.adb(
+                "logcat", "-d", "-s", "OrbitBoard", text=True).stdout, 10))
+            wb.close()
+            p.adb("shell", "input", "keyevent", "BACK")
+            time.sleep(2)  # back on the Touchpad tab: Home again for what follows
+            p.adb("shell", "input", "tap", *map(str, p.bounds(p.screen_text(), 'text="Home"') or (0, 0)))
             pp = PretendPhone(d + "/cfg/orbit")
             pp.start()
             real = until(lambda: pp.peers and pp.peers[0])
@@ -564,10 +640,7 @@ def main():
             time.sleep(3)
             check("phone to phone: a file over 4 GB is refused",
                   b"too-big" not in p.adb("shell", "ls", "/sdcard/Download/Orbit/", check=False).stdout)
-            ui = p.screen_text()
-            b = p.bounds(ui, 'text="Ring"')
-            if b:
-                p.adb("shell", "input", "tap", *map(str, b))
+            ring_from_chip("Pretend phone")
             check("phone to phone: tapping Ring in the app rings the other", until(
                 lambda: any(a["t"] == "ring" and a.get("from") == real["id"] for a in pp.asked), 15))
             direct(d)
@@ -579,7 +652,7 @@ def main():
         finally:
             svc.terminate()
             rest = svc.communicate()[0]
-            if len(results) < 41 or not all(results):
+            if len(results) < 49 or not all(results):
                 log.seek(0)
                 print("--- service\n" + rest[-3000:] + log.read()[-3000:])
                 print("--- phone's screen\n" + " | ".join(re.findall(r'text="([^"]+)"', p.screen_text())))

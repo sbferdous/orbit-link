@@ -76,7 +76,7 @@ def laptop(record_dir=None, pages=False):
     import demo
     import gallery
     import guide
-    from gi.repository import Gio, GLib, Gtk
+    from gi.repository import Gdk, Gio, GLib, Gtk
     home = sample_home()
     orbit.APP_ID = "local.orbit.preview"
     orbit.save_settings = lambda s: None
@@ -116,6 +116,7 @@ def laptop(record_dir=None, pages=False):
                 win.render_apps()
                 win.apps_stack.set_visible_child_name("grid")
             win.load_apps = apps
+            win.set_cursor(Gdk.Cursor.new_from_name("default"))  # a bare X screen would show its X-shaped pointer
             win.present()
             demo.music(win, still=bool(record_dir))
             win.on_event(phone.snapshot())
@@ -133,6 +134,8 @@ def laptop(record_dir=None, pages=False):
             os.makedirs(record_dir, exist_ok=True)
             todo = [(mode, page) for mode in ("dark", "light") for page, _t, _i in win.PAGES]
             todo += [(mode, "open-" + name) for mode in ("dark", "light") for name in win.FOCUS]  # each card, full size
+            hovers = ("clipboard", "battery", "sound", "network")  # in the order build_home adds them
+            todo += [(mode, "hover-" + name) for mode in ("dark", "light") for name in hovers]  # each stretched open
 
             def next_page():
                 if not todo:
@@ -142,16 +145,20 @@ def laptop(record_dir=None, pages=False):
                 with open(orbit.CONF, "w") as f:
                     json.dump({"mode": mode, "setup_done": True}, f)
                 self.apply_theme()
+                for st in win.hover.cards:  # the last shot's card shuts
+                    win.hover.go(st, False)
                 if page.startswith("open-"):
                     win.focus(page[5:])
+                elif page.startswith("hover-"):
+                    win.show_page("home")
+                    win.unfocus()
+                    win.hover.go(win.hover.cards[hovers.index(page[6:])], True)
                 else:
                     win.show_page(page)
                     win.unfocus()
                 if page == "messages":  # a conversation open, once the list is in
                     GLib.timeout_add(300, lambda: win.open_conversation(0) and False)
-                if page == "open-network":
-                    self.phone.warm_network(win.details["network"])
-                GLib.timeout_add(1400 if page.startswith("open-") else 900, shoot)
+                GLib.timeout_add(1400 if page.startswith(("open-", "hover-")) else 900, shoot)
                 return False
 
             def shoot():

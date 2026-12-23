@@ -17,7 +17,6 @@ import gi
 gi.require_version("GdkPixbuf", "2.0")
 from gi.repository import GdkPixbuf, GLib  # noqa: E402
 
-import details  # noqa: E402
 import notepad  # noqa: E402
 import orbit  # noqa: E402
 import orbitd  # noqa: E402
@@ -152,6 +151,27 @@ FILES = {"": [("Alarms", True, 0, 9000), ("DCIM", True, 1, 25), ("Documents", Tr
          "Recordings": [("Voice memo 1.m4a", False, 1_200_000, 7000), ("Voice memo 2.m4a", False, 3_400_000, 300)]}
 STORAGE = {"total": 128_000_000_000, "free": 41_300_000_000, "photos": 18_200_000_000, "videos": 31_400_000_000,
            "audio": 2_100_000_000, "downloads": 4_600_000_000}
+# Make room: big videos (MB, days ago, a name or None for the camera's own) and old downloads (name, MB, days ago)
+VIDEOS = [(1480, 41, "School concert.mp4"), (1210, 96, None), (990, 12, None), (870, 160, "Screen recording 2026-07-03.mp4"),
+          (760, 64, None), (690, 230, None), (640, 33, None), (590, 300, "Holiday 2026 - the boat.mp4"), (520, 180, None),
+          (470, 21, None), (430, 120, None), (390, 75, None), (350, 9, None), (320, 260, None)]
+OLD_DOWNLOADS = [("game-data-installer.zip", 920, 400), ("maps-offline-region.zip", 540, 300), ("photos-backup.zip", 310, 200),
+                 ("photo-editor-beta.apk", 118, 210), ("budget-app-3.2.apk", 64, 150), ("podcast-episode-12.mp3", 48, 120),
+                 ("Holiday brochure.pdf", 22, 380), ("keyboard-theme.apk", 12, 500)]
+NETS = [("Home-5G", 4, True), ("Home-2.4G", 3, True), ("Neighbour-Guest", 2, False), ("Flat-4B", 1, True),
+        ("Corner Café", 1, False)]
+RSSI = [-88, -80, -72, -63, -54]  # a Wi-Fi level 0..4 as dBm, for the stats after a switch
+
+
+def cleanup_lists():
+    """The sample phone's big videos and old downloads, as `cleanup` lists them (times in seconds, as MediaStore)."""
+    vids = [{"id": 5000 + i, "size": mb * 1_000_000, "time": int(AT - days * 86400 - i * 3917),
+             "name": name or time.strftime("VID_%Y%m%d_%H%M%S.mp4", time.localtime(AT - days * 86400 - i * 3917))}
+            for i, (mb, days, name) in enumerate(VIDEOS)]
+    return vids, [{"id": 7000 + i, "name": name, "size": mb * 1_000_000, "time": int(AT - days * 86400)}
+                  for i, (name, mb, days) in enumerate(OLD_DOWNLOADS)]
+
+
 WORDS = ["Morning light on the window", "Coffee going cold again", "We said we'd leave by seven", "Now it's half past ten",
          "", "Keys are on the table", "Shoes beside the door", "Every road leads somewhere", "We haven't been before"]
 
@@ -177,6 +197,27 @@ def rates(k):
             int(90_000 + 120_000 * abs(math.sin(k / 2.3))))
 
 
+
+def sample_board():
+    """A quick sketch on the whiteboard: a box with a squiggle, an arrow to a circle, a highlighted line."""
+    def stroke(sid, dev, c, pts, tool="pen", w=3.0):
+        return {"id": sid, "dev": dev, "c": c, "w": w, "tool": tool,
+                "pts": [[round(x, 4), round(y, 4), round(.45 + .35 * math.sin(i / 3), 3)] for i, (x, y) in enumerate(pts)]}
+    box = [(.08, .18), (.3, .18), (.3, .4), (.08, .4), (.08, .18)]
+    box = [(a[0] + (b[0] - a[0]) * t / 12, a[1] + (b[1] - a[1]) * t / 12) for a, b in zip(box, box[1:]) for t in range(12)]
+    wave = [(.11 + i * .012, .29 + .025 * math.sin(i / 1.6)) for i in range(15)]
+    arrow = [(.32 + i * .014, .29 + .12 * (i / 15) ** 2) for i in range(16)]
+    head = [(.51, .38), (.535, .41), (.505, .43)]
+    ring = [(.62 + .1 * math.cos(a / 20 * math.pi), .44 + .16 * math.sin(a / 20 * math.pi)) for a in range(41)]
+    peak = [(.78, .78), (.85, .58), (.93, .74)]
+    peak = [(a[0] + (b[0] - a[0]) * t / 10, a[1] + (b[1] - a[1]) * t / 10) for a, b in zip(peak, peak[1:]) for t in range(11)]
+    hl = [(.1 + i * .02, .62) for i in range(16)]
+    scrib = [(.11 + i * .011, .615 + .02 * math.sin(i / 1.3)) for i in range(26)]
+    return [stroke("b1", "Laptop", "#ececec", box), stroke("b2", "Laptop", "#ececec", wave, w=2.4),
+            stroke("b3", "Laptop", "#ececec", arrow), stroke("b4", "Laptop", "#ececec", head),
+            stroke("b5", "Sam's phone", "#ff7a45", ring, w=3.4), stroke("b6", "Pixel 8", "#4ade80", peak, w=3.2),
+            stroke("b7", "Laptop", "#ffd34d", hl, "marker", 4), stroke("b8", "Laptop", "#ececec", scrib, w=2.2)]
+
 class Phone:
     """The sample phone and the service in front of it. Its notes go through orbitd's own code, into the sample home."""
     replan, phones = None, {}  # what orbitd's Hub.notes_op looks at besides broadcast
@@ -190,8 +231,11 @@ class Phone:
         self.stats = {"ok": True, "battery": live, "charging": True, "health": "Good", "temp": 33.4, "watts": 18.2,
                       "cycles": 312, "storage_total": STORAGE["total"], "storage_free": STORAGE["free"],
                       "ram_total": 8_000_000_000, "ram_free": 2_900_000_000, "wifi": True, "rssi": -54, "ringer": "normal",
-                      "dnd": False, "torch": False, "has_torch": True, "vol": 60, "full_in": 4200,
-                      "volumes": {"media": 60, "ring": 80, "notification": 70, "alarm": 90, "call": 50}}
+                      "dnd": False, "torch": False, "has_torch": True, "vol": 60, "full_in": 4200, "saver": False,
+                      "ssid": "Home-5G", "volumes": {"media": 60, "ring": 80, "notification": 70, "alarm": 90, "call": 50}}
+        self.storage = dict(STORAGE)
+        vids, dls = cleanup_lists()
+        self.clean = {"backed_up": {"count": 1830, "bytes": 6_200_000_000}, "videos": vids, "downloads": dls}
         self.clips = [{"text": text, "from": side, "time": int(AT - mins * 60)} for text, side, mins in CLIPS]
         self.notifs = {n["key"]: dict(n) for n in NOTIFS}
         self.threads = [(who, num, list(msgs)) for who, num, msgs in THREADS]
@@ -254,19 +298,36 @@ class Phone:
         GLib.timeout_add(400, go)
         return {"ok": True}
 
+    def free(self, m):
+        """cleanup_free: the phone shows its delete dialog; a moment later the person said yes, and the numbers shrink."""
+        c, ids = self.clean, set(m.get("ids") or [])
+        if m.get("what") == "backed_up":
+            n, gone = c["backed_up"]["count"], {"photos": c["backed_up"]["bytes"]}
+        else:
+            hit = {k: [f for f in c[k] if f["id"] in ids] for k in ("videos", "downloads")}
+            n, gone = sum(map(len, hit.values())), {k: sum(f["size"] for f in v) for k, v in hit.items()}
+        if not n:
+            return {"ok": True, "asked": False, "count": 0, "msg": "Nothing there to remove any more"}
+
+        def yes():
+            if m.get("what") == "backed_up":
+                c["backed_up"] = {"count": 0, "bytes": 0}
+            for k in ("videos", "downloads"):
+                c[k] = [f for f in c[k] if f["id"] not in ids]
+            for k, b in gone.items():
+                self.storage[k] = max(0, self.storage[k] - b)
+                self.storage["free"] += b
+                self.stats["storage_free"] += b
+            return False
+        GLib.timeout_add(2500, yes)
+        return {"ok": True, "asked": True, "count": n, "msg": "Confirm on the phone"}
+
     def thumb(self, p):
         if p["id"] not in self.thumbs:
             k = 240 / max(p["w"], p["h"])
             self.thumbs[p["id"]] = base64.b64encode(jpeg(picture(p["id"], round(p["w"] * k), round(p["h"] * k),
                                                                  p["shot"]))).decode()
         return self.thumbs[p["id"]]
-
-    def warm_network(self, page):
-        """A minute of speeds on the network page, as if it had been open a while."""
-        page.speeds, start = details.Speeds(), time.monotonic() - 60
-        for k in range(21):
-            page.speeds.add(start + k * 3, *rates(k))
-        page.refresh()
 
     def answer(self, m):
         t = m.get("t")
@@ -277,7 +338,43 @@ class Phone:
         if t == "battery_log":
             return {"ok": True, "log": self.log}
         if t == "storage_detail":
-            return {"ok": True, **STORAGE}
+            return {"ok": True, **self.storage}
+        if t == "cleanup":
+            c = self.clean
+            return {"ok": True, "backed_up": dict(c["backed_up"]), "videos": list(c["videos"]),
+                    "downloads": list(c["downloads"]), "msg": ""}
+        if t == "cleanup_free":
+            return self.free(m)
+        if t == "storage_settings":
+            return {"ok": True, "msg": "Storage settings are open on the phone"}
+        if t == "board":
+            return {"ok": True, "strokes": sample_board()}
+        if t in ("board_ink", "board_erase", "board_clear", "board_undo"):
+            return {"ok": True}
+        if t == "pickup":
+            now = int(time.time() * 1000)
+            return {"ok": True, "msg": "", "items": [
+                {"kind": "web", "title": "Repotting a monstera, step by step", "app": "Chrome", "sub": "example.com",
+                 "url": "https://example.com/repotting", "time": now - 4 * 60000},
+                {"kind": "video", "title": "Lisbon in 4K: a slow walking tour", "app": "YouTube", "sub": "at 12:41",
+                 "url": "https://www.youtube.com/results?search_query=Lisbon+walking+tour", "time": now - 25 * 60000},
+                {"kind": "map", "title": "Route to Central Station", "app": "Maps", "sub": "18 min by car",
+                 "url": "https://www.google.com/maps/dir/?api=1&destination=Central+Station", "time": now - 70 * 60000}]}
+        if t == "net_panel":
+            return {"ok": True, "msg": "Network settings are open on the phone"}
+        if t == "saver":
+            self.stats["saver"] = bool(m.get("on"))
+            return {"ok": True, "on": self.stats["saver"]}
+        if t == "wifi_scan":
+            return {"ok": True, "nets": [{"ssid": s, "level": lv, "secure": sec, "now": s == self.stats["ssid"]}
+                                         for s, lv, sec in NETS]}
+        if t == "wifi_pick":
+            ssid = str(m.get("ssid", ""))
+            level = next((lv for s, lv, _sec in NETS if s == ssid), None)
+            if level is None:
+                return {"ok": False, "msg": "That network is out of reach"}
+            GLib.timeout_add(2000, lambda: self.stats.update(ssid=ssid, rssi=RSSI[level]) or False)  # the person tapped it
+            return {"ok": True, "msg": f"Tap {ssid} on the phone"}
         if t in ("ringer", "dnd", "torch"):
             self.stats[t] = m.get("mode", m.get("on"))
         if t in ("media_vol", "stream_vol"):

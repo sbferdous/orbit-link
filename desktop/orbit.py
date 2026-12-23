@@ -6,6 +6,7 @@ media, files, clipboard, notes, gallery. This window talks to it over a unix soc
 scrcpy (adb wireless debugging) = mirroring, single apps in their own window, phone webcam.
 Idle cost is ~0: the window reacts to orbitd's events; timers run only while their page shows."""
 import glob
+import math
 import html
 import base64
 import json
@@ -15,6 +16,7 @@ import re
 import secrets
 import subprocess
 import sys
+import threading
 import time
 
 import gi
@@ -41,6 +43,7 @@ import guide  # noqa: E402
 import orbitmenu  # noqa: E402
 import phones  # noqa: E402
 import details  # noqa: E402
+import hover  # noqa: E402
 import morph  # noqa: E402
 import gallery  # noqa: E402
 import notepad  # noqa: E402
@@ -332,7 +335,7 @@ def style_css(dark):
   --destructive-bg-color: {t['bad']};
 }}
 window, dialog, popover {{ font-family: "{s['sans']}", "Noto Sans Bengali", sans-serif; }}
-.mono, .numeric, .big, .lbig, .when, .count {{ font-family: "{s['mono']}", monospace; }}
+.mono, .numeric, .big, .lbig, .when, .count, .keycap {{ font-family: "{s['mono']}", monospace; }}
 list.boxed-list, .card {{ border-radius: {s['r'] - 4}px; }}
 """
 
@@ -426,6 +429,30 @@ scale.thin slider { min-width: 14px; min-height: 14px; margin: -5px; background:
 switch:checked { background: var(--o-acc); }
 switch:checked slider { background: var(--o-on); }
 .desk { background: var(--o-bg); border-radius: 12px; box-shadow: inset 0 0 0 1px var(--o-line); }
+.sq:checked { background: var(--o-acc); color: var(--o-on); box-shadow: none; }
+.board-tools { background: var(--o-tile); border-radius: 14px; padding: 5px;
+  box-shadow: inset 0 0 0 1px var(--o-line), 0 10px 30px rgba(0,0,0,.35); }
+.board-tools separator { margin: 4px 4px; }
+.swatch { padding: 0 3px; }
+.swatch radio { min-width: 18px; min-height: 18px; border-radius: 9px; -gtk-icon-source: none; border: none;
+  box-shadow: none; margin: 0; }
+.swatch:checked radio { box-shadow: 0 0 0 2px var(--o-tile), 0 0 0 3.5px var(--o-ink); }
+.swececec radio { background: var(--o-ink); } .swff7a45 radio { background: #ff7a45; }
+.sw4ade80 radio { background: #4ade80; } .sw5b9dff radio { background: #5b9dff; } .swffd34d radio { background: #ffd34d; }
+.sqlab { font-size: 11.5px; color: var(--o-muted); }
+/* hover cards (hover.py): lifted while open */
+.hover-card { transition: background 220ms, box-shadow 260ms; }
+.hover-card.up { background: var(--o-tile2);
+                 box-shadow: inset 0 0 0 1px var(--o-line2), 0 28px 56px -22px alpha(black, 0.65); }
+.minitile { background: alpha(var(--o-bg), 0.55); border-radius: 11px; padding: 9px 11px;
+            box-shadow: inset 0 0 0 1px var(--o-line); }
+.pcard.media { padding: 0; }
+.minitile.pickup { padding: 10px 10px 10px 14px; }
+.lyric { font-size: 13px; color: var(--o-faint); }
+.lyric.now { font-size: 15.5px; font-weight: 700; color: var(--o-ink); }
+.lyric.next { color: var(--o-muted); }
+.keycap { font-size: 10.5px; padding: 1px 6px; border-radius: 5px; color: var(--o-muted);
+          box-shadow: inset 0 0 0 1px var(--o-line2), inset 0 -2px 0 var(--o-line2); }
 
 /* the phone, drawn at typical 20:9 proportions */
 .phone { border-radius: 36px; background: #0b0c0d; padding: 5px;
@@ -512,6 +539,95 @@ class Cover(GObject.Object, Gdk.Paintable):
         snap.append_scaled_texture(self.tex, Gsk.ScalingFilter.TRILINEAR,
                                    Graphene.Rect().init((width - dw) / 2, (height - dh) / 2, dw, dh))
         snap.pop()
+
+
+class Tint(Gtk.Widget):
+    """The music card's colour, from the cover: one glow from the top left, one from the bottom right."""
+
+    def __init__(self):
+        super().__init__(can_target=False)  # (no expand: it would make the whole music card stretch)
+        self.colors, self.on = None, False
+        details.follow_mode(self)
+
+    def set_colors(self, colors, on):
+        self.colors, self.on = colors, on
+        self.queue_draw()
+
+    def do_snapshot(self, snap):
+        if not self.on:
+            return
+        w, h = self.get_width(), self.get_height()
+        k = (1.0 if Adw.StyleManager.get_default().get_dark() else 0.7) * (1.0 if self.colors else 0.45)
+        a, b = self.colors or (details.tone(LOOK, "acc"),) * 2  # a grey cover: a quiet glow in the app's orange
+        for c, x, y, alpha in ((a, 0, 0, 0.55), (b, w, h, 0.38)):
+            c0, c1 = c.copy(), c.copy()
+            c0.alpha, c1.alpha = alpha * k, 0
+            snap.append_radial_gradient(orbitmenu.rect(0, 0, w, h), orbitmenu.point(x, y), w * 0.75, h * 1.7, 0, 1,
+                                        player.stops((0, c0), (1, c1)))
+
+
+class Columns(Gtk.Widget):
+    """The home page's three columns: the left one a share of the width (between `least` and `most`), the middle
+    one as wide as it asks, the right one the rest. Steady: nothing shifts while photos load or texts change."""
+
+    def __init__(self, left, mid, right, share=0.24, least=330, most=470):
+        super().__init__(hexpand=True, vexpand=True)
+        self.cols, self.share, self.least, self.most = (left, mid, right), share, least, most
+        for c in self.cols:
+            c.set_parent(self)
+
+    def do_get_request_mode(self):
+        return Gtk.SizeRequestMode.CONSTANT_SIZE
+
+    def do_measure(self, orientation, for_size):
+        sizes = [c.measure(orientation, -1) for c in self.cols]
+        if orientation == Gtk.Orientation.HORIZONTAL:
+            return self.least + sizes[1][0] + sizes[2][0], self.least + sizes[1][1] + sizes[2][1], -1, -1
+        return max(s[0] for s in sizes), max(s[1] for s in sizes), -1, -1
+
+    def do_size_allocate(self, w, h, baseline):
+        left, mid, right = self.cols
+        mw = mid.measure(Gtk.Orientation.HORIZONTAL, -1)[0]
+        lw = int(max(self.least, min(self.most, w * self.share)))
+        x = 0
+        for c, cw in ((left, lw), (mid, mw), (right, max(1, w - lw - mw))):
+            c.allocate(cw, h, -1, Gsk.Transform().translate(orbitmenu.point(x, 0)))
+            x += cw
+
+    def do_dispose(self):
+        for c in self.cols:
+            if c.get_parent():
+                c.unparent()
+
+
+class Eq(Gtk.Widget):
+    """Four small bars that move while the phone plays (a few times a second: cheap, and enough to read)."""
+
+    def __init__(self):
+        super().__init__(width_request=16, height_request=13, valign=Gtk.Align.CENTER, can_target=False)
+        self.timer, self.t, self.color = 0, 0.0, None
+
+    def set_playing(self, on, color=None):
+        self.color = color
+        if on and not self.timer:
+            self.timer = GLib.timeout_add(110, self.step)
+        elif not on and self.timer:
+            GLib.source_remove(self.timer)
+            self.timer = 0
+        self.queue_draw()
+
+    def step(self):
+        self.t += 0.11
+        if self.get_mapped():
+            self.queue_draw()
+        return True
+
+    def do_snapshot(self, snap):
+        w, h = self.get_width(), self.get_height()
+        c = self.color or details.tone(LOOK, "acc")
+        for i in range(4):
+            f = 0.3 + 0.7 * abs(math.sin(self.t * (2.3 + i * 0.8) + i * 1.7)) if self.timer else 0.25
+            snap.append_color(c, orbitmenu.rect(i * w / 4, h * (1 - f), w / 4 - 1.5, h * f))
 
 
 class Wall(Gtk.Widget):
@@ -755,6 +871,8 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
              ("messages", "Calls & messages", "ph-chat-circle-text-symbolic"),
              ("apps", "Apps", "ph-squares-four-symbolic"),
              ("files", "Files", "ph-folder-symbolic"),
+             ("screens", "Screens", "ph-monitor-symbolic"),
+             ("board", "Whiteboard", "ph-note-pencil-symbolic"),
              ("webcam", "Webcam", "ph-webcam-symbolic"),
              ("settings", "Settings", "ph-gear-six-symbolic")]
 
@@ -796,7 +914,7 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
         over.add_overlay(self.orbit_menu)
         self.stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE, transition_duration=120)
         builders = {"home": self.build_home, "messages": self.build_messages, "apps": self.build_apps,
-                    "files": self.build_files, "webcam": self.build_webcam,
+                    "files": self.build_files, "screens": self.build_screens, "board": self.build_board, "webcam": self.build_webcam,
                     "settings": self.build_settings}
         for name, _t, _i in self.PAGES:
             self.stack.add_named(builders[name](), name)
@@ -809,6 +927,9 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
         keys = Gtk.EventControllerKey()
         keys.connect("key-pressed", self.on_key)
         self.add_controller(keys)
+        space = Gtk.EventControllerKey(propagation_phase=Gtk.PropagationPhase.CAPTURE)  # before the focused button
+        space.connect("key-pressed", self.on_space)
+        self.add_controller(space)
         self.refresh_status()
         self.refresh_screen()
         self.poll_laptop()
@@ -986,6 +1107,9 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
         elif t == "notes":
             ph["notes"] = m.get("notes") or []
             self.render_notes()
+        elif t in ("board_ink", "board_erase", "board_clear"):
+            if getattr(self, "board", None):
+                self.board.on_event(m)
         elif t == "toast":
             self.toast(m.get("text", ""))
         elif t == "ringing":
@@ -1006,6 +1130,7 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
     # ---------- home: notifications | the phone | the phone's cards ----------
     def build_home(self):
         root = Gtk.Box()
+        self.hover = hover.Layer()  # clipboard, battery, sound and network stretch open over their neighbours
 
         def column(title, side, **kw):
             col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=26, margin_bottom=26,
@@ -1019,26 +1144,18 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
 
         left = column("From your phone", icon_button("ph-arrows-clockwise-symbolic", "Refresh photos and calls",
                                                      self.load_extras), width_request=320)
-        # two cards: clipboard + notes (sized to what they hold), and the gallery, which scrolls on its own
-        top = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=22, css_classes=["pcard"])
-        self.clip_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-        clip_side = Gtk.Box(spacing=6)
-        clip_side.append(icon_button("ph-paper-plane-tilt-symbolic", "Send this laptop's clipboard to the phone",
-                                     self.send_clipboard))
-        clip_side.append(icon_button("ph-arrows-out-simple-symbolic", "Open the clipboard history",
-                                     lambda: self.focus("clipboard")))
-        top.append(self.section("Clipboard", "ph-clipboard-text-symbolic", [self.clip_box], clip_side))
-        top.get_last_child().add_css_class("msrc")  # its page grows out of this part of the card
+        slot = Gtk.Box(height_request=116)
+        left.append(slot)
+        self.hover.add(slot, self.clip_card(), width=lambda w: w + 90)
+        notes = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, css_classes=["pcard"])
         self.note_entry = Gtk.Entry(placeholder_text="A note for your phone…", primary_icon_name="ph-note-pencil-symbolic")
         self.note_entry.connect("activate", lambda e: self.save_note({"text": e.get_text()}, e))
         self.note_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
         note_side = Gtk.Box(spacing=6)
         note_side.append(Gtk.Label(label="synced with the phone", css_classes=["faint", "small"]))
         note_side.append(icon_button("ph-arrows-out-simple-symbolic", "Open the notepad", lambda: self.focus("notes")))
-        top.append(self.section("Notes", "ph-note-pencil-symbolic", [self.note_entry, self.note_box], note_side))
-        top.get_last_child().add_css_class("msrc")
-        left.append(Gtk.ScrolledWindow(child=top, propagate_natural_height=True, max_content_height=330,
-                                       hscrollbar_policy=Gtk.PolicyType.NEVER))
+        notes.append(self.section("Notes", "ph-note-pencil-symbolic", [self.note_entry, self.note_box], note_side))
+        left.append(notes)
 
         gal = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, css_classes=["pcard"], vexpand=True)
         head = Gtk.Box(spacing=8, css_classes=["sechead"])
@@ -1075,7 +1192,8 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
         gal.append(self.gal_stack)
         gal.append(Gtk.Label(label="click a photo to open it · then drag it into any app", css_classes=["faint", "small"]))
         left.append(gal)
-        root.append(left)
+        # its natural width follows what it shows (photos still loading, long clips): held steady, so nothing shifts
+        cols = [left]
 
         stage = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, css_classes=["stage"], width_request=360)
         mid = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, valign=Gtk.Align.CENTER, halign=Gtk.Align.CENTER,
@@ -1089,44 +1207,64 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
         self.h_state = Gtk.Label(css_classes=["sub", "mono", "small"], margin_top=2)
         mid.append(self.h_name)
         mid.append(self.h_state)
-        acts = Gtk.Box(spacing=10, margin_top=18, halign=Gtk.Align.CENTER)
-        self.find_btn = None
-        for icon, label, cb, cls in (("ph-screencast-symbolic", "Mirror", self.mirror, ["sq", "primary"]),
-                                     ("ph-squares-four-symbolic", "Phone apps", lambda: self.show_page("apps"), ["sq"]),
-                                     ("ph-paper-plane-tilt-symbolic", "Send files", self.send_files, ["sq"]),
-                                     ("ph-clipboard-text-symbolic", "Clipboard", self.send_clipboard, ["sq"]),
-                                     ("ph-bell-ringing-symbolic", "Find phone", self.ring, ["sq"])):
-            acts.append(self.pill_button(icon, label, cb, cls))
-        self.find_btn = acts.get_last_child()
+        acts = Gtk.Box(spacing=12, margin_top=18, halign=Gtk.Align.CENTER)
+        self.torch = Gtk.ToggleButton(icon_name="ph-flashlight-symbolic", css_classes=["sq"])
+        self.torch.connect("toggled", lambda b: self.syncing or self.phone_set({"t": "torch", "on": b.get_active()},
+                                                                                   "torch", b.get_active()))
+        self.saver_btn = Gtk.ToggleButton(icon_name="ph-leaf-symbolic", css_classes=["sq"])
+        self.saver_btn.connect("toggled", lambda b: self.set_saver(b.get_active()))
+        for label, b, tip in (("Mirror", self.pill_button("ph-screencast-symbolic", "Mirror", self.mirror, ["sq", "primary"]),
+                               "Show the phone's screen here"),
+                              ("Send", self.pill_button("ph-paper-plane-tilt-symbolic", "Send files", self.send_files, ["sq"]),
+                               "Send files to the phone"),
+                              ("Torch", self.torch, "The phone's flashlight"),
+                              ("Saver", self.saver_btn, "Battery saver on the phone"),
+                              ("Find", self.pill_button("ph-bell-ringing-symbolic", "Find phone", self.ring, ["sq"]),
+                               "Ring the phone, even when it's silent")):
+            b.set_tooltip_text(tip)
+            b.update_property([Gtk.AccessibleProperty.LABEL], [label])
+            one = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+            one.append(b)
+            one.append(Gtk.Label(label=label, css_classes=["sqlab"]))
+            acts.append(one)
+            self.find_btn = b
         self.ringing = False
         mid.append(acts)
         stage.append(mid)
-        root.append(stage)
+        cols.append(stage)
 
-        right = column("Your phone", Gtk.Label(label="tap any card"), hexpand=True)
+        right = column("Your phone", Gtk.Label(label="rest the pointer on a card", css_classes=["faint"]), hexpand=True)
         grid = Gtk.Grid(column_spacing=14, row_spacing=14, column_homogeneous=True)
-        grid.attach(self.battery_card(), 0, 0, 1, 1)
-        grid.attach(self.sound_card(), 1, 0, 1, 1)
+        slots = [Gtk.Box(height_request=150) for _ in range(3)]
+        grid.attach(slots[0], 0, 0, 1, 1)
+        grid.attach(slots[1], 1, 0, 1, 1)
         grid.attach(self.storage_card(), 0, 1, 1, 1)
-        grid.attach(self.network_card(), 1, 1, 1, 1)
+        grid.attach(slots[2], 1, 1, 1, 1)
         grid.attach(self.media_card(), 0, 2, 2, 1)
-        grid.attach(self.screen_card(), 0, 3, 2, 1)
-        right.append(Gtk.ScrolledWindow(child=grid, vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER))
-        root.append(right)
+        grid.attach(self.pickup_card(), 0, 3, 2, 1)
+        right.append(grid)
+        cols.append(right)
+        root.append(Columns(*cols))
+        self.hover.add(slots[0], self.battery_card(), width=lambda w: 2 * w + 14, opening=self.fetch_bat_log)
+        self.hover.add(slots[1], self.sound_card(), width=lambda w: w + 80, right=True)
+        self.hover.add(slots[2], self.network_card(), width=lambda w: w + 80, right=True, up=True,
+                       opening=self.scan_wifi)
+        self.hover.dim_also = [self.st_card, self.md_card, self.pickup_card_box]
         self.tappable(self.md_card, "player")
-        # any card opens full size over the home page; the back arrow, Esc or the Home tab return
+        self.tappable(self.st_card, "storage")
+        page = Gtk.Overlay(child=root)
+        page.add_overlay(self.hover)
+        # a card that opens full size grows over the home page; the back arrow, Esc or the Home tab return
         self.home_stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE, transition_duration=200)
-        self.home_stack.add_named(root, "main")
-        self.home_root, self.morph_src = root, {}
+        self.home_stack.add_named(page, "main")
+        self.home_root, self.morph_src = page, {}
         self.morph = morph.Morph()  # draws a card growing into its page, and back
         over = Gtk.Overlay(child=self.home_stack)
         over.add_overlay(self.morph)
         return over
 
     FOCUS = {"player": ("Now playing", "ph-music-notes-symbolic"), "gallery": ("Gallery", "ph-images-symbolic"),
-             "notes": ("Notes", "ph-notepad-symbolic"), "battery": ("Battery", "ph-battery-medium-symbolic"),
-             "sound": ("Sound", "ph-speaker-high-symbolic"), "storage": ("Storage & memory", "ph-hard-drives-symbolic"),
-             "network": ("Network", "ph-wifi-high-symbolic"), "clipboard": ("Clipboard", "ph-clipboard-text-symbolic")}
+             "notes": ("Notes", "ph-notepad-symbolic"), "storage": ("Storage & memory", "ph-hard-drives-symbolic")}
 
     def tappable(self, card, name):
         """Clicking the card itself (not a button or slider in it) opens its full page."""
@@ -1199,6 +1337,17 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
             self.unfocus()
             return True
         return False
+
+    def on_space(self, _c, key, _code, state):
+        """Space plays or pauses the phone's music, unless you're typing or moving around with the keyboard
+        (then it presses the button that has the focus ring, as usual)."""
+        md = self.ph["media"] if self.ph["online"] else None
+        mods = Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.ALT_MASK | Gdk.ModifierType.SUPER_MASK
+        if key != Gdk.KEY_space or state & mods or self.get_focus_visible() or not (md and (md.get("title") or md.get("app"))) \
+                or isinstance(self.get_focus(), (Gtk.Editable, Gtk.TextView)) or self.orbit_menu.get_can_target():
+            return False
+        self.media_action("PlayPause")
+        return True
 
     def build_gallery(self):
         self.gallery_page = gallery.Gallery(self)
@@ -1284,16 +1433,64 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
         box.select = select
         return box
 
+    @staticmethod
+    def pop_card(title, icon, main, more, side=None):
+        """A hover card (hover.py): `main` shows while closed, `more` fades in as it stretches open."""
+        head = Gtk.Box(spacing=8, css_classes=["tile-head"])
+        head.append(Gtk.Image(icon_name=icon))
+        head.append(Gtk.Label(label=title, xalign=0, hexpand=True))
+        if side:
+            head.append(side)
+        top = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        top.append(head)
+        for w in main:
+            top.append(w)
+        rest = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin_top=14)
+        for w in more:
+            rest.append(w)
+        return hover.Card(top, rest)
+
+    def clip_card(self):
+        self.clip_first = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, margin_top=8)
+        self.clip_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        foot = Gtk.Box(spacing=8)
+        foot.append(Gtk.Label(label="click to copy here · the arrow sends it to the phone", xalign=0, hexpand=True,
+                              css_classes=["faint", "small"], ellipsize=3))
+        foot.append(self.chip("Clear", lambda: self.ask({"t": "clip_clear"}, "Clipboard history cleared")))
+        side = icon_button("ph-paper-plane-tilt-symbolic", "Send this laptop's clipboard to the phone", self.send_clipboard)
+        return self.pop_card("Clipboard", "ph-clipboard-text-symbolic", [self.clip_first], [self.clip_box, foot], side)
+
     def battery_card(self):
-        c = self.card("Battery", "ph-battery-medium-symbolic", lambda: self.focus("battery"))
-        num = Gtk.Box(margin_top=10)
+        num = Gtk.Box(margin_top=6)
         self.bat_big = Gtk.Label(css_classes=["big"])
         num.append(self.bat_big)
         num.append(Gtk.Label(label="%", css_classes=["unit"], valign=Gtk.Align.END, margin_bottom=7, margin_start=3))
+        self.spark = Gtk.Box(spacing=4, homogeneous=True, height_request=34, width_request=92, hexpand=True,
+                             halign=Gtk.Align.END, valign=Gtk.Align.END, margin_start=18, margin_bottom=8)
+        num.append(self.spark)
         self.bat_sub = Gtk.Label(xalign=0, css_classes=["sub", "small"], ellipsize=3)
-        self.spark = Gtk.Box(spacing=4, homogeneous=True, height_request=34, margin_top=12, vexpand=True,
-                             valign=Gtk.Align.END)
-        chips = Gtk.Box(spacing=8, margin_top=12)
+        self.bat_left = Gtk.Label(css_classes=["faint", "small", "mono"], ellipsize=3)
+        self.bat_chart = details.Chart(LOOK, 118)
+        self.bat_log, self.bat_log_at = [], 0.0
+        stats = Gtk.Box(spacing=8, homogeneous=True)
+        self.bat_stats = {}
+        for key, title in (("health", "Health"), ("temp", "Temperature"), ("cycles", "Charge cycles")):
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, css_classes=["minitile"])
+            box.append(Gtk.Label(label=title, xalign=0, css_classes=["faint", "small"]))
+            self.bat_stats[key] = Gtk.Label(xalign=0, css_classes=["mono"])
+            box.append(self.bat_stats[key])
+            stats.append(box)
+        saver = Gtk.Box(spacing=10, css_classes=["minitile"])
+        saver.append(Gtk.Image(icon_name="ph-leaf-symbolic"))
+        words = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, hexpand=True)
+        words.append(Gtk.Label(label="Battery saver on the phone", xalign=0))
+        words.append(Gtk.Label(label="Dims the phone and pauses what runs in the background", xalign=0,
+                               css_classes=["faint", "small"], ellipsize=3))
+        saver.append(words)
+        self.saver_sw = Gtk.Switch(valign=Gtk.Align.CENTER)
+        self.saver_sw.connect("notify::active", lambda w, _p: self.set_saver(w.get_active()))
+        saver.append(self.saver_sw)
+        chips = Gtk.Box(spacing=8)
         self.bat_hi = self.chip("Tell me at 80%", lambda on: self.save("bat_hi", on), toggle=True)
         self.bat_lo = self.chip("at 20%", lambda on: self.save("bat_lo", on), toggle=True)
         self.bat_hi.set_active(self.settings.get("bat_hi", False))
@@ -1302,75 +1499,176 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
         self.bat_lo.set_tooltip_text("A laptop notification when the phone drops to 20%")
         chips.append(self.bat_hi)
         chips.append(self.bat_lo)
-        for w in (num, self.bat_sub, self.spark, chips):
-            c.append(w)
-        return c
+        return self.pop_card("Battery", "ph-battery-medium-symbolic", [num, self.bat_sub],
+                             [self.bat_chart, stats, saver, chips], self.bat_left)
+
+    def fetch_bat_log(self):
+        if time.monotonic() - self.bat_log_at > 60 and self.ph["online"]:
+            self.bat_log_at = time.monotonic()
+            self.link.request({"t": "battery_log"}, lambda r: r.get("ok") and (
+                setattr(self, "bat_log", details.clean_log(r.get("log"))), self.refresh_cards()))
+
+    def set_saver(self, on):
+        if self.syncing or bool(self.pstats.get("saver")) == on:
+            return
+        self.pstats["saver"] = on
+        self.refresh_cards()  # the shortcut and the battery card's switch say the same
+
+        def done(r):
+            if not r.get("ok") or r.get("asked"):
+                self.toast(r.get("msg") or "The phone couldn't change battery saver")
+            GLib.timeout_add(600, lambda: self.poll_phone(force=True) and False)
+        self.link.request({"t": "saver", "on": on}, done)
 
     def sound_card(self):
-        c = self.card("Sound", "ph-speaker-high-symbolic", lambda: self.focus("sound"))
         self.ringer = self.segmented((("normal", "Ring", "ph-bell-symbolic"), ("vibrate", "Vibrate", "ph-vibrate-symbolic"),
                                       ("silent", "Silent", "ph-bell-slash-symbolic")),
                                      lambda k: self.phone_set({"t": "ringer", "mode": k}, "ringer", k))
         self.ringer.set_margin_top(10)
-        c.append(self.ringer)
-        row = Gtk.Box(spacing=10, margin_top=12)
-        row.append(Gtk.Image(icon_name="ph-music-notes-simple-symbolic", css_classes=["sub"]))
-        row.append(Gtk.Label(label="Media", xalign=0, hexpand=True))
-        self.vol_val = Gtk.Label(css_classes=["mono", "sub", "small"])
-        row.append(self.vol_val)
-        c.append(row)
-        self.vol = Gtk.Scale(draw_value=False, css_classes=["thin"], margin_top=4)
-        self.vol.set_range(0, 100)
-        self.vol.connect("change-value", lambda _s, _t, v: self.set_phone_vol(v) or False)
-        c.append(self.vol)
-        row = Gtk.Box(spacing=10, margin_top=10, vexpand=True, valign=Gtk.Align.END)
-        self.dnd = Gtk.ToggleButton(icon_name="ph-moon-symbolic", css_classes=["sq", "small-sq"],
-                                    tooltip_text="Do not disturb")
-        self.dnd.connect("toggled", lambda b: self.syncing or self.phone_set({"t": "dnd", "on": b.get_active()},
-                                                                                 "dnd", b.get_active()))
-        row.append(self.dnd)
-        row.append(Gtk.Label(label="Do not disturb", xalign=0, hexpand=True))
-        self.torch = Gtk.ToggleButton(icon_name="ph-flashlight-symbolic", css_classes=["sq", "small-sq"],
-                                      tooltip_text="Flashlight")
-        self.torch.connect("toggled", lambda b: self.syncing or self.phone_set({"t": "torch", "on": b.get_active()},
-                                                                                   "torch", b.get_active()))
-        row.append(self.torch)
-        c.append(row)
-        return c
+        self.vols = {}
+        rows = []
+        for key, name, icon, _hint in details.STREAMS:
+            row = Gtk.Box(spacing=10, margin_top=10 if key == "media" else 0)
+            row.append(Gtk.Image(icon_name=icon, css_classes=["sub"], tooltip_text=name))
+            if key != "media":
+                row.append(Gtk.Label(label=name, xalign=0, width_chars=12, css_classes=["small"]))
+            row.scale = Gtk.Scale(draw_value=False, hexpand=True, css_classes=["thin"])
+            row.scale.set_range(0, 100)
+            row.scale.connect("change-value", lambda _s, _t, v, k=key: self.set_stream_vol(k, v) or False)
+            row.append(row.scale)
+            row.pct = Gtk.Label(css_classes=["mono", "sub", "small"], width_chars=4, xalign=1)
+            row.append(row.pct)
+            self.vols[key] = row
+            rows.append(row)
+        self.vol = self.vols["media"].scale
+        dnd = Gtk.Box(spacing=10)
+        self.dnd = Gtk.Switch(valign=Gtk.Align.CENTER)
+        self.dnd.connect("notify::active", lambda b, _p: self.syncing or self.phone_set(
+            {"t": "dnd", "on": b.get_active()}, "dnd", b.get_active()))
+        dnd.append(Gtk.Image(icon_name="ph-moon-symbolic", css_classes=["sub"]))
+        dnd.append(Gtk.Label(label="Do not disturb", xalign=0, hexpand=True))
+        dnd.append(self.dnd)
+        self.ring_hint = Gtk.Label(css_classes=["faint", "small"])
+        return self.pop_card("Sound", "ph-speaker-high-symbolic", [self.ringer, rows[0]], rows[1:] + [dnd], self.ring_hint)
+
+    def set_stream_vol(self, key, v):
+        if key == "media":
+            return self.set_phone_vol(v)
+        v = int(max(0, min(100, v)))
+        self.vols[key].pct.set_label(f"{v}%")
+        self.touched["vol_" + key] = GLib.get_monotonic_time()
+
+        def done(r):
+            if r.get("ok"):
+                self.pstats.setdefault("volumes", {})[key] = v
+                return
+            self.toast(r.get("msg") or "The phone couldn't change that volume")
+            self.touched.pop("vol_" + key, None)  # show the phone's real level again
+            self.poll_phone(force=True)
+        self.later("vol_" + key, lambda: self.link.request({"t": "stream_vol", "stream": key, "v": v}, done), 120)
 
     def storage_card(self):
         c = self.card("Storage & memory", "ph-hard-drives-symbolic", lambda: self.focus("storage"))
         self.m_store, self.m_ram = self.meter("Storage"), self.meter("RAM")
         c.append(self.m_store)
         c.append(self.m_ram)
-        chips = Gtk.Box(spacing=8, margin_top=14, vexpand=True, valign=Gtk.Align.END)
-        chips.append(self.chip("Phone apps", lambda: self.show_page("apps"), icon="ph-squares-four-symbolic"))
-        chips.append(self.chip("Files", lambda: self.show_page("files"), icon="ph-folder-symbolic"))
-        c.append(chips)
+        c.append(Gtk.Label(label="click to make room on the phone", xalign=0, css_classes=["faint", "small"],
+                           margin_top=10))
+        self.st_card = c
         return c
 
     def network_card(self):
-        c = self.card("Network", "ph-wifi-high-symbolic", lambda: self.focus("network"))
-        self.net_big = Gtk.Label(xalign=0, css_classes=["lbig", "mono"], margin_top=10, ellipsize=3)
+        self.net_big = Gtk.Label(xalign=0, css_classes=["lbig", "mono"], margin_top=6, ellipsize=3)
         self.net_sub = Gtk.Label(xalign=0, css_classes=["sub", "small"], ellipsize=3)
-        self.net_rate = Gtk.Label(xalign=0, css_classes=["mono"], margin_top=10)
-        chips = Gtk.Box(spacing=8, margin_top=14, vexpand=True, valign=Gtk.Align.END)
+        self.net_rate = Gtk.Label(xalign=0, css_classes=["mono", "small"], margin_top=6)
+        self.wifi_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        self.wifi_note = Gtk.Label(xalign=0, wrap=True, css_classes=["faint", "small"], label="Looking for networks…")
+        self.wifi_asking = ""
+        chips = Gtk.Box(spacing=8)
+        chips.append(self.chip("Mobile data", lambda: self.ask({"t": "net_panel"}, then=lambda r: self.toast(
+            r.get("msg") or "Switch it on the phone")), icon="ph-cell-signal-high-symbolic"))
+        chips.append(self.chip("Hotspot", lambda: self.hotspot(True), icon="ph-broadcast-symbolic"))
         chips.append(self.chip("Copy IP", self.copy_ip, icon="ph-copy-symbolic"))
-        for w in (self.net_big, self.net_sub, self.net_rate, chips):
-            c.append(w)
-        return c
+        return self.pop_card("Network", "ph-wifi-high-symbolic", [self.net_big, self.net_sub, self.net_rate],
+                             [Gtk.Label(label="Networks the phone can see", xalign=0, css_classes=["faint", "small"]),
+                              self.wifi_box, self.wifi_note, chips])
+
+    def scan_wifi(self):
+        if self.ph["online"]:
+            self.link.request({"t": "wifi_scan"}, self.render_wifi)
+
+    def render_wifi(self, r):
+        box = self.wifi_box
+        while (c := box.get_first_child()):
+            box.remove(c)
+        nets = r.get("nets") or [] if r.get("ok") else []
+        self.wifi_note.set_label("" if nets else r.get("msg") or "No networks found")
+        self.wifi_note.set_visible(not nets)
+        if r.get("fix") == "location":
+            b = self.chip("Allow on the phone", lambda: self.ask({"t": "wifi_allow"}, "Allow Location on the phone"))
+            b.set_halign(Gtk.Align.START)
+            box.append(b)
+        bars = ("none", "low", "medium", "high", "full")
+        for n in nets[:6]:
+            b = Gtk.Button(css_classes=["flat", "listrow"])
+            row = Gtk.Box(spacing=10)
+            row.append(Gtk.Image(icon_name=f"ph-cell-signal-{bars[max(0, min(4, n.get('level', 0)))]}-symbolic"))
+            row.append(Gtk.Label(label=n.get("ssid", ""), xalign=0, hexpand=True, ellipsize=3))
+            asking = self.wifi_asking == n.get("ssid")
+            if asking:
+                row.append(Gtk.Label(label="asking the phone…", css_classes=["faint", "small"]))
+            if n.get("secure"):
+                row.append(Gtk.Image(icon_name="ph-lock-symbolic", css_classes=["faint"]))
+            if n.get("now"):
+                row.append(Gtk.Image(icon_name="ph-check-symbolic", css_classes=["acc-ink"]))
+            b.set_child(row)
+            b.set_tooltip_text("Connected" if n.get("now") else f"Move the phone to {n.get('ssid')}")
+            if not n.get("now"):
+                b.connect("clicked", lambda _b, ssid=n.get("ssid"): self.pick_wifi(ssid, r))
+            box.append(b)
+
+    def pick_wifi(self, ssid, last):
+        self.wifi_asking = ssid
+        self.render_wifi(last)
+
+        def done(r):
+            self.toast(r.get("msg") or "The phone couldn't do that")
+            GLib.timeout_add_seconds(4, lambda: (setattr(self, "wifi_asking", ""), self.scan_wifi()) and False)
+        self.link.request({"t": "wifi_pick", "ssid": ssid}, done)
 
     def media_card(self):
-        c = Gtk.Box(spacing=16, css_classes=["pcard"])
-        self.art = Wall(84, 84)
+        self.md_tint = Tint()
+        c = Gtk.Overlay(child=self.md_tint, css_classes=["pcard", "media"], overflow=Gtk.Overflow.HIDDEN)
+        body = Gtk.Box(spacing=18, margin_top=16, margin_bottom=16, margin_start=16, margin_end=18)
+        self.art = Wall(124, 124)
         art = Gtk.Box(css_classes=["artbox"], overflow=Gtk.Overflow.HIDDEN, valign=Gtk.Align.CENTER)
         art.append(self.art)
-        c.append(art)
+        body.append(art)
         mid = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, hexpand=True, valign=Gtk.Align.CENTER)
-        self.md_src = Gtk.Label(xalign=0, css_classes=["sub", "small"], ellipsize=3)
-        self.md_title = Gtk.Label(xalign=0, css_classes=["np-title"], ellipsize=3)
+        top = Gtk.Box(spacing=8)
+        self.md_src = Gtk.Label(xalign=0, css_classes=["sub", "small"], ellipsize=3, hexpand=True)
+        top.append(self.md_src)
+        self.md_eq = Eq()
+        top.append(self.md_eq)
+        self.md_title = Gtk.Label(xalign=0, css_classes=["np-title"], ellipsize=3, margin_top=2)
         self.md_artist = Gtk.Label(xalign=0, css_classes=["sub"], ellipsize=3)
-        seek = Gtk.Box(spacing=10, margin_top=6)
+        # the words being sung: the line before, this one, the next; each new line slides up
+        self.ly_stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.SLIDE_UP, transition_duration=320,
+                                  margin_top=10, vhomogeneous=True)
+        self.ly_pages = []
+        for name in ("a", "b"):
+            page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+            page.lines = [Gtk.Label(xalign=0, ellipsize=3, css_classes=["lyric", c]) for c in ("was", "now", "next")]
+            for lab in page.lines:
+                page.append(lab)
+            self.ly_stack.add_named(page, name)
+            self.ly_pages.append(page)
+        self.ly_off = Gtk.Box(spacing=8, margin_top=10)
+        self.ly_off.append(Gtk.Label(label="Lyrics are off. They come from lrclib.net, so the song's name leaves "
+                                     "this laptop", xalign=0, wrap=True, hexpand=True, css_classes=["faint", "small"]))
+        self.ly_off.append(self.chip("Show lyrics", lambda: (self.save("lyrics", True), self.refresh_media())))
+        self.ly_song, self.ly_lines, self.ly_at = None, [], -2
+        seek = Gtk.Box(spacing=10, margin_top=10)
         self.md_t0 = Gtk.Label(css_classes=["mono", "sub", "small"])
         self.md_pos = Gtk.Scale(draw_value=False, hexpand=True, css_classes=["thin", "acc"])
         self.md_pos.set_range(0, 1)
@@ -1378,50 +1676,130 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
         self.md_t1 = Gtk.Label(css_classes=["mono", "sub", "small"])
         for w in (self.md_t0, self.md_pos, self.md_t1):
             seek.append(w)
-        for w in (self.md_src, self.md_title, self.md_artist, seek):
+        for w in (top, self.md_title, self.md_artist, self.ly_stack, self.ly_off, seek):
             mid.append(w)
-        c.append(mid)
-        ctl = Gtk.Box(spacing=10, valign=Gtk.Align.CENTER)
+        body.append(mid)
+        ctl = Gtk.Box(spacing=10, halign=Gtk.Align.CENTER)
         self.md_btns = [icon_button("ph-skip-back-fill-symbolic", "Previous", lambda: self.media_action("Previous")),
                         icon_button("ph-play-fill-symbolic", "Play or pause", lambda: self.media_action("PlayPause"),
                                     ("pp",)),
                         icon_button("ph-skip-forward-fill-symbolic", "Next", lambda: self.media_action("Next"))]
         for b in self.md_btns:
             ctl.append(b)
-        c.append(ctl)
+        key = Gtk.Box(spacing=6, halign=Gtk.Align.CENTER, margin_top=12,
+                      tooltip_text="Press Space to play or pause (unless you're typing)")
+        key.append(Gtk.Label(label="Space", css_classes=["keycap"]))
+        key.append(Gtk.Label(label="play / pause", css_classes=["faint", "small"]))
+        side = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, valign=Gtk.Align.CENTER)
+        side.append(ctl)
+        side.append(key)
+        body.append(side)
+        c.add_overlay(body)
+        c.set_measure_overlay(body, True)
         self.md_card = c
         return c
 
-    def screen_card(self):
-        c = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, css_classes=["pcard"])
-        head = Gtk.Box(spacing=8, css_classes=["tile-head"])
-        head.append(Gtk.Image(icon_name="ph-monitor-symbolic"))
-        head.append(Gtk.Label(label="Phone as second screen · drag it to where it sits on your desk", xalign=0,
-                              hexpand=True, ellipsize=3))
-        c.append(head)
-        body = Gtk.Box(spacing=18, margin_top=12)
-        self.desk = Desk(self.on_desk_moved, self.on_desk_rotated)
-        body.append(self.desk)
-        side = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, width_request=270)
-        row = Gtk.Box()
-        row.append(Gtk.Label(label="On", xalign=0, hexpand=True, css_classes=["who"]))
+    PICKUP_ICONS = {"web": "ph-link-symbolic", "video": "ph-play-circle-symbolic", "music": "ph-music-notes-symbolic",
+                    "map": "ph-compass-symbolic", "file": "ph-file-symbolic"}
+
+    def pickup_card(self):
+        """Pick up here: what you were just doing on the phone (a page, a video at its second, a route), one click
+        away from going on with it on this laptop."""
+        c = self.card("Pick up here", "ph-arrows-left-right-symbolic")
+        c.get_first_child().append(Gtk.Label(label="what you were just doing on the phone", css_classes=["faint", "small"]))
+        self.pickup_box = Gtk.Box(spacing=10, homogeneous=True, margin_top=10)
+        self.pickup_note = Gtk.Label(xalign=0, wrap=True, margin_top=10, visible=False, css_classes=["faint", "small"])
+        c.append(self.pickup_box)
+        c.append(self.pickup_note)
+        self.pickup_card_box, self.pickup_seen = c, None
+        return c
+
+    def load_pickup(self):
+        if self.ph["online"]:
+            self.link.request({"t": "pickup"}, self.render_pickup)  # orbitd builds it from what the phone sent
+
+    def render_pickup(self, r):
+        items = (r.get("items") or [])[:3] if r.get("ok") else []
+        key = json.dumps([items, r.get("msg")], sort_keys=True)
+        if key == self.pickup_seen:
+            return  # nothing new: keep the buttons where the pointer is
+        self.pickup_seen = key
+        box = self.pickup_box
+        while (c := box.get_first_child()):
+            box.remove(c)
+        for i, it in enumerate(items):
+            tile = Gtk.Box(spacing=12, css_classes=["minitile", "pickup"])
+            tile.append(Gtk.Image(icon_name=self.PICKUP_ICONS.get(it.get("kind"), "ph-arrow-square-out-symbolic"),
+                                  pixel_size=20, valign=Gtk.Align.CENTER, css_classes=["acc-ink"] if i == 0 else ["sub"]))
+            words = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, hexpand=True, valign=Gtk.Align.CENTER)
+            words.append(Gtk.Label(label=it.get("title") or it.get("url", ""), xalign=0, ellipsize=3, css_classes=["who"]))
+            sub = " · ".join(x for x in (it.get("app", ""), it.get("sub", ""),
+                                         when(it["time"]) if it.get("time") else "") if x)
+            words.append(Gtk.Label(label=sub, xalign=0, ellipsize=3, css_classes=["faint", "small"]))
+            tile.append(words)
+            go = Gtk.Button(icon_name="ph-arrow-square-out-symbolic", valign=Gtk.Align.CENTER,
+                            css_classes=["sq", "small-sq"] + (["primary"] if i == 0 else []),
+                            tooltip_text="Go on with it here")
+            go.update_property([Gtk.AccessibleProperty.LABEL], [f"Open {it.get('title', '')} here"])
+            go.connect("clicked", lambda _b, u=it.get("url", ""): self.pick_up(u))
+            tile.append(go)
+            box.append(tile)
+        box.set_visible(bool(items))
+        msg = r.get("msg") or ("" if items else "Play something or copy a link on the phone: it shows up here, "
+                               "ready to go on with on this laptop")
+        self.pickup_note.set_label(msg)
+        self.pickup_note.set_visible(bool(msg))
+
+    def pick_up(self, url):
+        # only web links leave this app: the phone's word is not trusted to start programs here
+        if not url.startswith(("https://", "http://")):
+            return self.toast("That one can't be opened here")
+        try:
+            Gio.AppInfo.launch_default_for_uri(url, None)
+        except GLib.Error as e:
+            self.toast(f"Couldn't open it: {e.message}")
+
+    def build_board(self):
+        """The whiteboard: everyone draws at once, from here, the phones' Board, or a pen (desktop/board.py)."""
+        import board
+        self.board = board.Board(lambda m, cb=None: self.link.request(m, cb), self.toast, lambda: not Adw.StyleManager.get_default().get_dark())
+        return self.board
+
+    def build_screens(self):
+        """Second screens and mirroring in one place: this laptop extended onto another device, a device shown
+        here, and where the other screen sits on the desk."""
+        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16, margin_top=26, margin_bottom=26,
+                       margin_start=30, margin_end=30)
+        head = Gtk.Box(spacing=8, css_classes=["colhead"], margin_bottom=4)
+        head.append(Gtk.Label(label="Screens"))
+        head.append(Gtk.Separator(hexpand=True, valign=Gtk.Align.CENTER))
+        head.append(Gtk.Label(label="a phone or tablet beside this laptop, as a monitor or a mirror", css_classes=["faint"]))
+        page.append(head)
+        cards = Gtk.Box(spacing=14, homogeneous=True)
+        # 1. extend: the other device becomes a monitor of this laptop
+        ext = self.card("Extend this laptop", "ph-monitor-symbolic")
+        ext.append(Gtk.Label(label="The other screen becomes a second monitor: drag windows onto it", xalign=0,
+                             wrap=True, css_classes=["sub", "small"], margin_top=6))
+        row = Gtk.Box(margin_top=12)
+        row.append(Gtk.Label(label="Second screen", xalign=0, hexpand=True, css_classes=["who"]))
         self.screen_switch = Gtk.Switch(valign=Gtk.Align.CENTER)
         self.screen_switch.connect("notify::active", self.on_screen_switch)
         row.append(self.screen_switch)
-        side.append(row)
-        row = Gtk.Box(spacing=10)
+        ext.append(row)
+        row = Gtk.Box(spacing=10, margin_top=12)
         row.append(Gtk.Label(label="Text size", xalign=0, hexpand=True, css_classes=["sub", "small"]))
         self.text_size = self.segmented((("S", "S", None), ("M", "M", None), ("L", "L", None)),
                                         lambda k: self.set_layout(text=k))
         self.text_size.set_size_request(140, -1)
         row.append(self.text_size)
-        side.append(row)
+        ext.append(row)
         self.orient = self.segmented((("portrait", "Portrait", "ph-device-mobile-symbolic"),
                                       ("landscape", "Landscape", "ph-device-mobile-camera-symbolic")),
                                      lambda k: self.set_layout(portrait=k == "portrait"))
-        side.append(self.orient)
-        row = Gtk.Box(spacing=8, homogeneous=True)
-        for icon, label, tip, do in (("ph-terminal-window-symbolic", "Terminal", "Open a terminal on the phone's screen",
+        self.orient.set_margin_top(10)
+        ext.append(self.orient)
+        row = Gtk.Box(spacing=8, homogeneous=True, margin_top=10, vexpand=True, valign=Gtk.Align.END)
+        for icon, label, tip, do in (("ph-terminal-window-symbolic", "Terminal", "Open a terminal on the other screen",
                                       "terminal"),
                                      ("ph-arrow-square-left-symbolic", "Move here", "Move the focused window there",
                                       "move")):
@@ -1429,10 +1807,44 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
             b.set_child(Adw.ButtonContent(icon_name=icon, label=label))
             b.connect("clicked", lambda _b, d=do: self.screen_do(d))
             row.append(b)
-        side.append(row)
-        body.append(side)
-        c.append(body)
-        return c
+        ext.append(row)
+        cards.append(ext)
+        # 2. mirror: the phone's screen in a window here
+        mir = self.card("Show the phone here", "ph-screencast-symbolic")
+        mir.append(Gtk.Label(label="Its screen in a window on this laptop: click, type and scroll with the mouse",
+                             xalign=0, wrap=True, css_classes=["sub", "small"], margin_top=6))
+        for title, opts, key in (("Picture", [(str(i), q[0], None) for i, q in enumerate(QUALITY)], "quality"),
+                                 ("Smoothness", [(str(i), f"{f} fps", None) for i, f in enumerate(FPS)], "fps")):
+            mir.append(Gtk.Label(label=title, xalign=0, css_classes=["sub", "small"], margin_top=12, margin_bottom=6))
+            seg = self.segmented(opts, lambda k, key=key: self.save(key, int(k)))
+            seg.select(str(self.settings[key]))
+            mir.append(seg)
+        go = Gtk.Button(css_classes=["btn", "primary"], margin_top=14, vexpand=True, valign=Gtk.Align.END)
+        go.set_child(Adw.ButtonContent(icon_name="ph-screencast-symbolic", label="Mirror the phone"))
+        go.connect("clicked", lambda *_: self.mirror())
+        mir.append(go)
+        cards.append(mir)
+        # 3. the other way round: this laptop seen on the phone (started from the phone)
+        far = self.card("Show this laptop on the phone", "ph-laptop-symbolic")
+        far.append(Gtk.Label(label="Use this laptop from the phone, even with the lid closed", xalign=0, wrap=True,
+                             css_classes=["sub", "small"], margin_top=6))
+        steps = Gtk.Label(xalign=0, wrap=True, css_classes=["small"], margin_top=12, use_markup=True,
+                          label="On the phone: <b>Orbit Link</b> → <b>Laptop</b> → <b>Screen</b>.\n"
+                                "Caffeine Mode keeps this laptop awake while it is shut.")
+        far.append(steps)
+        far.append(Gtk.Label(label="Tablets work the same way as phones", xalign=0, css_classes=["faint", "small"],
+                             vexpand=True, valign=Gtk.Align.END))
+        cards.append(far)
+        page.append(cards)
+        desk = self.card("Where the other screen sits · drag it to its side of your desk, double-click to turn it",
+                         "ph-desktop-symbolic")
+        self.desk = Desk(self.on_desk_moved, self.on_desk_rotated)
+        self.desk.set_vexpand(True)
+        self.desk.set_margin_top(12)
+        desk.append(self.desk)
+        desk.set_vexpand(True)
+        page.append(desk)
+        return page
 
     def build_phone_mockup(self, width):
         """The phone you hold, drawn: its cut-out, corners and buttons follow its make and model (phones.py)."""
@@ -1657,6 +2069,8 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
         """Detailed phone numbers, asked for only while Home is on screen (the phone stays idle otherwise)."""
         if self.ph["online"] and (force or (self.is_visible() and self.stack.get_visible_child_name() == "home")):
             self.link.request({"t": "phone_stats"}, self.got_phone_stats)
+            if getattr(self, "extras_tick", 0) % 5 == 0:  # every 15 s: what you were doing on the phone
+                self.load_pickup()
             self.extras_tick = (getattr(self, "extras_tick", 0) + 1) % 40  # 40 x 3 s: new photos and calls
             if self.extras_tick == 0:
                 self.load_extras()
@@ -1692,17 +2106,34 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
         for i, v in enumerate(hist):
             self.spark.append(Gtk.Box(css_classes=["spark-bar"] + (["now"] if i == 8 and v is not None else []),
                                       valign=Gtk.Align.END, height_request=max(3, round(34 * (v or 0) / 100))))
+        left = details.estimate(self.bat_log, time.time(), charge, bool(p.get("charging", info.get("charging"))),
+                                p.get("full_in", -1)) if charge >= 0 else None
+        self.bat_left.set_label((f"full in {details.fmt_dur(left)}" if p.get("charging") else
+                                 f"{details.fmt_dur(left)} left") if left else "")
+        self.bat_chart.set_model(details.battery_model(self.bat_log, time.time(), 24,
+                                                       (charge, bool(p.get("charging"))) if charge >= 0 else None))
+        cycles = p.get("cycles", -1)
+        for key, text in (("health", p.get("health") or "–"), ("temp", f"{p['temp']:.0f} °C" if p.get("temp") else "–"),
+                          ("cycles", str(cycles) if cycles is not None and cycles >= 0 else "–")):
+            self.bat_stats[key].set_label(text)
         self.syncing = True
         if p:
             self.ringer.select(p.get("ringer"))
             self.dnd.set_active(bool(p.get("dnd")))
             self.torch.set_active(bool(p.get("torch")))
-            self.torch.set_visible(p.get("has_torch", True))
-            if GLib.get_monotonic_time() - self.touched.get("vol", 0) > 3_000_000:
-                self.vol.set_value(p.get("vol", 0))
-                self.vol_val.set_label(f"{p.get('vol', 0)}%")
+            self.saver_btn.set_active(bool(p.get("saver")))
+            self.saver_sw.set_active(bool(p.get("saver")))
+            vols, now = p.get("volumes") or {}, GLib.get_monotonic_time()
+            for key, row in self.vols.items():
+                v = p.get("vol", vols.get("media")) if key == "media" else vols.get(key)
+                row.set_visible(key == "media" or key in vols)  # older phones send the media volume only
+                if now - self.touched.get("vol" if key == "media" else "vol_" + key, 0) > 3_000_000:
+                    row.scale.set_value(v or 0)
+                    row.pct.set_label(f"{v}%" if v is not None else "–")
         self.syncing = False
-        for w in (self.ringer, self.dnd, self.torch, self.vol):
+        self.ring_hint.set_label({"normal": "rings", "vibrate": "buzzes", "silent": "silent"}.get(p.get("ringer"), ""))
+        self.torch.get_parent().set_visible(p.get("has_torch", True))
+        for w in (self.ringer, self.dnd, self.torch, self.saver_btn, self.saver_sw, *(r.scale for r in self.vols.values())):
             w.set_sensitive(bool(p))
         gb = lambda n: n / 1e9  # noqa: E731 -- phones count storage in decimal GB, like their own settings
         for m, used, total in ((self.m_store, p.get("storage_total", 0) - p.get("storage_free", 0), p.get("storage_total", 0)),
@@ -1715,8 +2146,8 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
             self.net_rate.set_label("")
             return
         wifi = p.get("wifi", bool(info.get("wifi")))
-        self.net_big.set_label("Wi-Fi" if wifi else info.get("net") or "Mobile data")
-        parts = [f"{p['rssi']} dBm" if wifi and p.get("rssi") else "",
+        self.net_big.set_label((p.get("ssid") or "Wi-Fi") if wifi else info.get("net") or "Mobile data")
+        parts = ["Wi-Fi" if wifi and p.get("ssid") else "", f"{p['rssi']} dBm" if wifi and p.get("rssi") else "",
                  f"{info['net']} {info.get('signal', 0)}/4" if info.get("net") else "", self.ph["ip"]]
         self.net_sub.set_label(" · ".join(x for x in parts if x))
         self.net_rate.set_label(f"↓ {human_rate(p.get('rx', 0))}   ↑ {human_rate(p.get('tx', 0))}" if p else "")
@@ -1735,7 +2166,7 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
     def set_phone_vol(self, v):
         v = int(max(0, min(100, v)))
         self.touched["vol"] = GLib.get_monotonic_time()
-        self.vol_val.set_label(f"{v}%")
+        self.vols["media"].pct.set_label(f"{v}%")
         self.pstats["vol"] = v
         self.later("vol", lambda: self.link.request({"t": "media_vol", "v": self.pstats["vol"]}), 120)
 
@@ -1968,14 +2399,14 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
 
     def render_clips(self):
         self.refresh_details()
-        box = self.clip_box
-        while (c := box.get_first_child()):
-            box.remove(c)
+        for box in (self.clip_first, self.clip_box):
+            while (c := box.get_first_child()):
+                box.remove(c)
         clips = self.ph.get("clips") or []
         if not clips:
-            box.append(Gtk.Label(label="Things you copy between the phone and the laptop show up here",
-                                 xalign=0, wrap=True, css_classes=["empty"]))
-        for c in clips[:6]:
+            self.clip_first.append(Gtk.Label(label="Things you copy on the phone or here show up here",
+                                             xalign=0, wrap=True, css_classes=["empty"]))
+        for i, c in enumerate(clips[:7]):
             row = Gtk.Box(spacing=4)
             b = Gtk.Button(css_classes=["flat", "listrow"], hexpand=True, tooltip_text="Copy on this laptop")
             inner = Gtk.Box(spacing=10)
@@ -1990,7 +2421,7 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
             row.append(b)
             row.append(icon_button("ph-paper-plane-tilt-symbolic", "Send to the phone",
                                    lambda t=c["text"]: self.ask({"t": "clip_set", "text": t}, "Sent to the phone")))
-            box.append(row)
+            (self.clip_box if i else self.clip_first).append(row)
 
     def load_calls(self):
         if self.ph["online"]:
@@ -2048,7 +2479,8 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
         box = self.note_box
         while (c := box.get_first_child()):
             box.remove(c)
-        for n in (self.ph.get("notes") or [])[:12]:
+        notes = self.ph.get("notes") or []
+        for n in notes[:3]:  # the rest wait in the notepad, so the gallery keeps its room
             row = Gtk.Box(spacing=8, css_classes=["listrow"])
             chk = Gtk.CheckButton(active=n.get("done", False), valign=Gtk.Align.START)
             # orbitd keeps what a save leaves out, so the tick alone is enough (a title-only note has no text)
@@ -2062,6 +2494,11 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
             row.append(icon_button("ph-x-symbolic", "Delete note",
                                    lambda i=n["id"]: self.link.request({"t": "note_delete", "nid": i}, lambda r: None)))
             box.append(row)
+        if len(notes) > 3:
+            more = Gtk.Button(label=f"{len(notes) - 3} more in the notepad", css_classes=["flat", "small"],
+                              halign=Gtk.Align.START)
+            more.connect("clicked", lambda *_: self.focus("notes"))
+            box.append(more)
 
     # ---------- the laptop's own screens and wallpaper (for the second-screen card) ----------
     def poll_laptop(self):
@@ -2552,7 +2989,12 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
         art = md.get("art") if has else ""
         if art != self.art_path:
             self.art_path = art
-            self.art.set_paintable(Cover(art, 84, 84) if art else None)
+            self.art.set_paintable(Cover(art, 124, 124) if art else None)
+            self.art_tint = player.art_colors(art) if art else None
+        self.md_tint.set_colors(getattr(self, "art_tint", None), has)
+        tint = getattr(self, "art_tint", None)
+        self.md_eq.set_playing(has and md.get("playing"), tint[0] if tint else None)
+        self.find_lyrics(md if has else None)
         dur = md.get("dur", 0) if has else 0
         self.md_pos.set_range(0, max(dur, 1))
         self.md_pos.set_sensitive(has and bool(md.get("seek")) and dur > 0)
@@ -2561,6 +3003,60 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
             self.player.update(md, self.media_now)
         if has and md.get("playing") and not self.media_tick:
             self.media_tick = GLib.timeout_add_seconds(1, self.media_step)
+
+    def find_lyrics(self, md):
+        """The small card's words: the same lookup and cache as the player page (player.py). Off until the person
+        turns lyrics on, because the song's name then goes to lrclib.net."""
+        on = bool(self.settings.get("lyrics"))
+        song = md and md.get("title") and (md.get("artist", ""), md["title"], md.get("album", ""), md.get("dur", 0))
+        self.ly_off.set_visible(bool(song) and not on)
+        if not on or not song:
+            self.ly_song, self.ly_lines = None, []
+            self.ly_stack.set_visible(False)
+            return
+        if song != self.ly_song:
+            self.ly_song, self.ly_lines, self.ly_at = song, [], -2
+            self.ly_stack.set_visible(False)
+
+            def find():
+                try:
+                    got = player.lookup(*song)
+                except (OSError, ValueError):
+                    got = None  # offline: the player page says so; the card just shows no words
+                GLib.idle_add(found, got)
+
+            def found(got):
+                if song == self.ly_song and got and got["synced"]:
+                    self.ly_lines = got["synced"]
+                    self.ly_stack.set_visible(True)
+                    self.show_lyric()
+                return False
+            threading.Thread(target=find, daemon=True).start()
+        self.show_lyric()
+
+    def show_lyric(self):
+        """Shows the line being sung, and wakes up exactly when the next one starts."""
+        if getattr(self, "ly_timer", 0):
+            GLib.source_remove(self.ly_timer)
+        self.ly_timer = 0
+        md = self.ph["media"] if self.ph["online"] else None
+        if not self.ly_lines or not md:
+            return False
+        now = self.media_now(md) + 250  # a line reads better a moment early than late
+        i = player.line_at(self.ly_lines, now)
+        if i != self.ly_at:
+            back = i < self.ly_at
+            self.ly_at = i
+            words = lambda k: (self.ly_lines[k][1] or "♪") if 0 <= k < len(self.ly_lines) else ""  # noqa: E731
+            page = self.ly_pages[0] if self.ly_stack.get_visible_child() is self.ly_pages[1] else self.ly_pages[1]
+            for lab, k in zip(page.lines, (i - 1, i, i + 1)):
+                lab.set_label(words(k) or ("♪" if k == i else " "))
+            self.ly_stack.set_transition_type(Gtk.StackTransitionType.SLIDE_DOWN if back
+                                              else Gtk.StackTransitionType.SLIDE_UP)
+            self.ly_stack.set_visible_child(page)
+        if md.get("playing") and i + 1 < len(self.ly_lines):
+            self.ly_timer = GLib.timeout_add(max(40, int(self.ly_lines[i + 1][0] - now)), self.show_lyric)
+        return False
 
     def media_step(self, force=False):
         md = self.ph["media"] if self.ph["online"] else None

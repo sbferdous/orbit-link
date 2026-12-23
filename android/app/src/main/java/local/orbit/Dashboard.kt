@@ -16,10 +16,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.BatteryChargingFull
@@ -28,8 +26,7 @@ import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.BrightnessMedium
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Coffee
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.automirrored.rounded.StickyNote2
+import androidx.compose.material.icons.rounded.Dock
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.MusicNote
@@ -45,8 +42,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -82,9 +77,55 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.positionOnScreen
 import androidx.compose.ui.unit.toSize
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupPositionProvider
+import androidx.compose.ui.window.PopupProperties
 import org.json.JSONObject
 
-/** Home: the laptop drawn with its live wallpaper, then cards that each do something on it. */
+/**
+ * Home on one screen, like the laptop's window: the laptop and its numbers, what's playing, the sliders and actions,
+ * the other phones. Weights share out the height, so a small phone gets smaller cards instead of a scroll.
+ */
 @Composable
 fun DashboardScreen(openMonitor: () -> Unit, openScreen: () -> Unit) {
     val s by OrbitLink.stats.collectAsState()
@@ -99,7 +140,7 @@ fun DashboardScreen(openMonitor: () -> Unit, openScreen: () -> Unit) {
         return
     }
     Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 4.dp),
+        Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 6.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         LaptopDrawing(st.optString("model"), st.optBoolean("screen"), openScreen)
@@ -112,12 +153,12 @@ fun DashboardScreen(openMonitor: () -> Unit, openScreen: () -> Unit) {
             Stat(Modifier.weight(1f), Icons.Rounded.Memory, "CPU", "${st.optInt("cpu")}",
                 "% · ${st.optJSONObject("mem")?.optInt("pct") ?: 0}% RAM", st.optInt("cpu") / 100f, false, openMonitor)
         }
-        Caffeine(st.optBoolean("insomnia"))
-        OtherPhones()
         Media(st.optJSONObject("media"))
-        Controls(st)
-        QuickActions(st)
-        Spacer(Modifier.height(8.dp))
+        Row(Modifier.fillMaxWidth().weight(1f), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Controls(st)
+            QuickActions(Modifier.weight(1.3f).fillMaxHeight(), st)
+        }
+        OtherPhones(compact = true)
     }
 }
 
@@ -264,6 +305,13 @@ private fun Laptop(width: androidx.compose.ui.unit.Dp, wall: android.graphics.Bi
 }
 
 @Composable
+private fun Tile(modifier: Modifier, label: String, onClick: () -> Unit, content: @Composable BoxScope.() -> Unit) {
+    val shape = RoundedCornerShape(Orbit.Radius)
+    Box(modifier.clip(shape).background(Orbit.Surface).border(1.dp, Orbit.Line, shape)
+        .clickable(onClickLabel = label, onClick = onClick).padding(12.dp), content = content)
+}
+
+@Composable
 private fun Stat(modifier: Modifier, icon: ImageVector, label: String, value: String, unit: String, frac: Float,
                  low: Boolean, onClick: () -> Unit) {
     Card(modifier.clip(RoundedCornerShape(Orbit.Radius)).clickable(onClickLabel = "Open Monitor", onClick = onClick)) {
@@ -299,30 +347,19 @@ private fun Toggle(on: Boolean, enabled: Boolean = true, onChange: (Boolean) -> 
     colors = SwitchDefaults.colors(checkedTrackColor = Orbit.Indigo, checkedThumbColor = Orbit.OnAccent))
 }
 
-@Composable
-private fun TitleRow(icon: ImageVector, title: String, sub: String?, tint: Color = Orbit.Text, end: @Composable () -> Unit) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Icon(icon, null, tint = tint, modifier = Modifier.size(20.dp))
-        Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.titleSmall)
-            if (sub != null) Text(sub, color = Orbit.Dim, style = MaterialTheme.typography.labelMedium)
-        }
-        end()
-    }
-}
-
 /**
- * Caffeine Mode: the laptop stays awake with the lid shut. Turning it on asks once whether you're heading out,
- * and if so brings up the phone's hotspot (Android only lets you flip that yourself: one tap) for the laptop to join.
+ * Caffeine Mode, from the cup in the top bar: the laptop stays awake with the lid shut. The cup steams while it's on;
+ * tapped, a panel grows out of it with the switch. Turning it on asks there whether you're heading out, and if so
+ * brings up the phone's hotspot (Android only lets you flip that yourself: one tap) for the laptop to join.
  */
 @Composable
-private fun Caffeine(on: Boolean) {
+fun CaffeineCup(on: Boolean) {
     val ctx = LocalContext.current
     val prefs = ctx.getSharedPreferences("orbit", android.content.Context.MODE_PRIVATE)
     var local by remember(on) { mutableStateOf(on) }
     var hotspot by remember { mutableStateOf(prefs.getBoolean("hotspot_on", false)) }
     var ask by remember { mutableStateOf(false) }
+    var open by remember { mutableStateOf(false) }
     fun setHotspot(want: Boolean) {
         hotspot = want
         prefs.edit().putBoolean("hotspot_on", want).apply()
@@ -336,28 +373,119 @@ private fun Caffeine(on: Boolean) {
         local = want
         OrbitLink.act(JSONObject().put("t", "insomnia").put("on", want), if (want) "Caffeine Mode on" else "Caffeine Mode off")
     }
-    Card(Modifier.fillMaxWidth()) {
-        TitleRow(Icons.Rounded.Coffee, "Caffeine Mode",
-            "Stays awake with the lid closed" + if (local && hotspot) " · on your hotspot" else "", Orbit.Violet) {
-            Toggle(local) { want ->
-                if (want) ask = true
-                else { setCaffeine(false); if (hotspot) setHotspot(false) }
+    val haptic = LocalHapticFeedback.current
+    val shown = remember { MutableTransitionState(false) }
+    shown.targetState = open
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val screenW = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp
+    val width = minOf(340, screenW - 40).dp  // + 8 dp each side for its shadow
+    var cupX by remember { mutableStateOf(0f) }
+    // under the cup and kept on screen; the same sum gives the point it grows from
+    val place = { cup: Int, window: Int, w: Int ->
+        val margin = with(density) { 12.dp.roundToPx() }
+        (cup - w / 2).coerceIn(margin, (window - w - margin).coerceAtLeast(margin))
+    }
+    val origin = with(density) {
+        val w = (width + 16.dp).roundToPx()
+        TransformOrigin((cupX - place(cupX.toInt(), screenW.dp.roundToPx(), w)) / w, 0f)
+    }
+    Box(Modifier.onGloballyPositioned { cupX = it.boundsInWindow().center.x }) {
+        IconButton(onClick = { haptic.performHapticFeedback(HapticFeedbackType.ContextClick); open = true }) {
+            Box(Modifier.size(28.dp)) {
+                if (local) Steam(Modifier.matchParentSize())
+                Icon(Icons.Rounded.Coffee, if (local) "Caffeine Mode is on" else "Caffeine Mode",
+                    tint = if (local) Orbit.Indigo else Orbit.Dim, modifier = Modifier.size(22.dp).align(Alignment.BottomCenter))
+            }
+        }
+        // grows out of the cup, like the laptop's hover cards. A tap outside (the cup too) closes it.
+        if (shown.currentState || shown.targetState) Popup(
+            popupPositionProvider = remember(density) {
+                object : PopupPositionProvider {
+                    override fun calculatePosition(anchorBounds: IntRect, windowSize: IntSize, layoutDirection: LayoutDirection,
+                                                   popupContentSize: IntSize) =
+                        IntOffset(place(anchorBounds.center.x, windowSize.width, popupContentSize.width), anchorBounds.bottom)
+                }
+            },
+            onDismissRequest = { open = false; ask = false },
+            properties = PopupProperties(focusable = true),
+        ) {
+            AnimatedVisibility(shown,
+                enter = scaleIn(spring(dampingRatio = .72f, stiffness = Spring.StiffnessMediumLow), .2f, origin) + fadeIn(),
+                exit = scaleOut(spring(stiffness = Spring.StiffnessMedium), .2f, origin) + fadeOut()) {
+                val shape = RoundedCornerShape(Orbit.Radius)
+                Column(Modifier.padding(8.dp).width(width).shadow(10.dp, shape).clip(shape).background(Orbit.Surface)
+                    .border(1.dp, Orbit.Line, shape).animateContentSize().padding(16.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Rounded.Coffee, null, tint = Orbit.Violet, modifier = Modifier.size(20.dp))
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text("Caffeine Mode", style = MaterialTheme.typography.titleSmall)
+                            Text("The laptop stays awake with the lid closed" + if (local && hotspot) " · on your hotspot" else "",
+                                color = Orbit.Dim, style = MaterialTheme.typography.labelMedium)
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Toggle(local || ask) { want ->
+                            when {
+                                want -> ask = true
+                                ask -> ask = false  // changed their mind before answering
+                                else -> { setCaffeine(false); if (hotspot) setHotspot(false) }
+                            }
+                        }
+                    }
+                    if (ask) {
+                        androidx.compose.material3.HorizontalDivider(Modifier.padding(vertical = 12.dp), color = Orbit.Line)
+                        Row(verticalAlignment = Alignment.Top) {
+                            Icon(Icons.Rounded.WifiTethering, null, tint = Orbit.Violet, modifier = Modifier.size(20.dp))
+                            Spacer(Modifier.width(12.dp))
+                            Column {
+                                Text("Taking the laptop out?", style = MaterialTheme.typography.titleSmall)
+                                Text("Turn on this phone's hotspot and the laptop switches to it by itself.",
+                                    color = Orbit.Dim, style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+                        Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.End) {
+                            androidx.compose.material3.TextButton(onClick = { ask = false; setCaffeine(true) }) { Text("Just Caffeine") }
+                            androidx.compose.material3.TextButton(onClick = {  // the phone's hotspot screen opens next: out of the way
+                                ask = false; open = false; setCaffeine(true); setHotspot(true)
+                            }) { Text("Use hotspot") }
+                        }
+                    }
+                    androidx.compose.material3.HorizontalDivider(Modifier.padding(vertical = 12.dp), color = Orbit.Line)
+                    val ctx = LocalContext.current
+                    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                        .clickable(onClickLabel = "Open Desk mode") { open = false; ctx.startActivity(android.content.Intent(ctx, DeskActivity::class.java)) },
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Rounded.Dock, null, tint = Orbit.Violet, modifier = Modifier.size(20.dp))
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text("Desk mode", style = MaterialTheme.typography.titleSmall)
+                            Text("A clock and big laptop buttons on the phone's stand · also opens when you turn a charging phone sideways",
+                                color = Orbit.Dim, style = MaterialTheme.typography.labelMedium)
+                        }
+                        Icon(Icons.Rounded.ChevronRight, null, tint = Orbit.Dim)
+                    }
+                }
             }
         }
     }
-    if (ask) androidx.compose.material3.AlertDialog(
-        onDismissRequest = { ask = false },
-        icon = { Icon(Icons.Rounded.WifiTethering, null, tint = Orbit.Violet) },
-        title = { Text("Taking the laptop out?") },
-        text = { Text("Turn on this phone's hotspot and the laptop switches to it by itself.") },
-        confirmButton = {
-            androidx.compose.material3.TextButton(onClick = { ask = false; setCaffeine(true); setHotspot(true) }) { Text("Use hotspot") }
-        },
-        dismissButton = {
-            androidx.compose.material3.TextButton(onClick = { ask = false; setCaffeine(true) }) { Text("Just Caffeine") }
-        },
-        containerColor = Orbit.Surface,
-    )
+}
+
+/** Two wisps rising off the cup while Caffeine Mode is on. Only composed then, so nothing runs while it's off. */
+@Composable
+private fun Steam(modifier: Modifier) {
+    val t by rememberInfiniteTransition(label = "steam").animateFloat(0f, 1f,
+        infiniteRepeatable(tween(1800, easing = LinearEasing)), label = "rise")
+    val color = Orbit.Indigo
+    Canvas(modifier) {
+        val u = size.width / 28f  // the box is 28 dp; the cup's rim sits 8 dp down
+        for (i in 0..1) {
+            val f = (t + i * .5f) % 1f
+            val x = (10.5f + i * 4.5f) * u
+            val y = (8f - f * 3f) * u
+            val wisp = Path().apply { moveTo(x, y); cubicTo(x + 1.6f * u, y - 1.6f * u, x - 1.6f * u, y - 3.2f * u, x, y - 5f * u) }
+            drawPath(wisp, color.copy(alpha = (1f - f) * .9f), style = Stroke(1.5f * u, cap = StrokeCap.Round))
+        }
+    }
 }
 
 @Composable
@@ -374,37 +502,40 @@ fun Pill(modifier: Modifier, icon: ImageVector, label: String, primary: Boolean 
     }
 }
 
-/** Each lights up only while the laptop is actually in that state. */
+/** Two by two; each lights up only while the laptop is actually in that state. */
 @Composable
-private fun QuickActions(st: JSONObject) {
+private fun QuickActions(modifier: Modifier, st: JSONObject) {
     var sleep by remember { mutableStateOf(false) }
     val link by OrbitLink.state.collectAsState()
     val slept by OrbitLink.sleeping.collectAsState()
     val haptic = LocalHapticFeedback.current
     fun run(id: String, done: String) = OrbitLink.act(JSONObject().put("t", "run").put("cmd", id), done)
-    val ctx = androidx.compose.ui.platform.LocalContext.current
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        listOf(
-            Triple(Icons.Rounded.Lock, (if (st.optBoolean("locked")) "Locked" else "Lock") to st.optBoolean("locked")) { run("lock", "Laptop locked") },
-            Triple(Icons.Rounded.Bedtime, (if (slept && link != LinkState.Online) "Asleep" else "Sleep") to (slept && link != LinkState.Online)) { sleep = true },
-            Triple(Icons.Rounded.ScreenShare, "Screen" to false) {  // the laptop's own screen, lid open or closed
-                ctx.startActivity(android.content.Intent(ctx, ScreenActivity::class.java).putExtra("view", true))
-            },
-            Triple(Icons.Rounded.Screenshot, "Screenshot" to false) { run("screenshot", "Screenshot taken") },
-            Triple(Icons.Rounded.VolumeOff, (if (st.optJSONObject("volume")?.optBoolean("muted") == true) "Muted" else "Mute") to
-                (st.optJSONObject("volume")?.optBoolean("muted") == true)) { run("mute", "Sound toggled") },
-        ).forEach { (icon, lab, act) ->
-            val (label, on) = lab
-            Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                Box(
-                    Modifier.fillMaxWidth().height(50.dp).clip(RoundedCornerShape(Orbit.Radius))
-                        .background(if (on) Orbit.Indigo else Orbit.Surface)
-                        .border(if (on) 0.dp else 1.dp, Orbit.Line, RoundedCornerShape(Orbit.Radius))
-                        .clickable(onClickLabel = label) { haptic.performHapticFeedback(HapticFeedbackType.VirtualKey); act() },
-                    contentAlignment = Alignment.Center,
-                ) { Icon(icon, label, tint = if (on) Orbit.OnAccent else Orbit.Text) }
-                Text(label, color = if (on) Orbit.Text else Orbit.Dim, style = MaterialTheme.typography.labelSmall,
-                    modifier = Modifier.padding(top = 4.dp))
+    val ctx = LocalContext.current
+    val asleep = slept && link != LinkState.Online
+    val actions = listOf(
+        Triple(Icons.Rounded.Lock, (if (st.optBoolean("locked")) "Locked" else "Lock") to st.optBoolean("locked")) { run("lock", "Laptop locked") },
+        Triple(Icons.Rounded.Bedtime, (if (asleep) "Asleep" else "Sleep") to asleep) { sleep = true },
+        Triple(Icons.Rounded.ScreenShare, "Screen" to false) {  // the laptop's own screen, lid open or closed
+            ctx.startActivity(android.content.Intent(ctx, ScreenActivity::class.java).putExtra("view", true))
+        },
+        Triple(Icons.Rounded.Screenshot, "Screenshot" to false) { run("screenshot", "Screenshot taken") },
+    )
+    val shape = RoundedCornerShape(Orbit.Radius)
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        for (pair in actions.chunked(2)) Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            for ((icon, lab, act) in pair) {
+                val (label, on) = lab
+                Column(
+                    Modifier.weight(1f).fillMaxHeight().clip(shape).background(if (on) Orbit.Indigo else Orbit.Surface)
+                        .border(if (on) 0.dp else 1.dp, Orbit.Line, shape)
+                        .clickable(onClickLabel = label) { haptic.performHapticFeedback(HapticFeedbackType.VirtualKey); act() }
+                        .padding(6.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center,
+                ) {
+                    Icon(icon, null, tint = if (on) Orbit.OnAccent else Orbit.Text)
+                    Text(label, color = if (on) Orbit.OnAccent else Orbit.Dim, style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp))
+                }
             }
         }
     }
@@ -420,52 +551,79 @@ private fun QuickActions(st: JSONObject) {
     )
 }
 
+/** Volume, and brightness when the laptop has a screen it can dim: Volume takes the room when it hasn't. */
 @Composable
-private fun Controls(st: JSONObject) {
+private fun RowScope.Controls(st: JSONObject) {
     val vol = st.optJSONObject("volume")
-    Card(Modifier.fillMaxWidth()) {
-        Column {
-            LiveSlider(Icons.AutoMirrored.Rounded.VolumeUp, "Volume", vol?.optInt("pct", 0) ?: 0, 100) {
-                OrbitLink.send(JSONObject().put("t", "volume").put("v", it))
-            }
-            if (!st.isNull("brightness")) {
-                LiveSlider(Icons.Rounded.BrightnessMedium, "Brightness", st.optInt("brightness"), 100) {
-                    OrbitLink.send(JSONObject().put("t", "brightness").put("v", it.coerceAtLeast(1)))
-                }
-            }
-        }
+    val muted = vol?.optBoolean("muted") == true
+    val bright = !st.isNull("brightness")
+    Level(Modifier.weight(if (bright) .5f else 1f).fillMaxHeight(),
+        if (muted) Icons.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp, "Volume", vol?.optInt("pct", 0) ?: 0, muted,
+        if (muted) "Unmute" else "Mute", { OrbitLink.act(JSONObject().put("t", "run").put("cmd", "mute"), "Sound toggled") }) {
+        OrbitLink.send(JSONObject().put("t", "volume").put("v", it))
+    }
+    if (bright) Level(Modifier.weight(.5f).fillMaxHeight(), Icons.Rounded.BrightnessMedium, "Brightness", st.optInt("brightness")) {
+        OrbitLink.send(JSONObject().put("t", "brightness").put("v", it.coerceAtLeast(1)))
     }
 }
 
-/** Slider that ignores the laptop's 2-second stats while the finger is on it. */
+/**
+ * A level you drag up or down, as in the phone's own control centre: the fill is the level. Like a slider, it ignores
+ * the laptop's 2-second stats while the finger is on it. A tap does `onTap`, or without one sets the level where it lands.
+ */
 @Composable
-private fun LiveSlider(icon: ImageVector, label: String, value: Int, max: Int, onChange: (Int) -> Unit) {
+private fun Level(modifier: Modifier, icon: ImageVector, label: String, value: Int, dim: Boolean = false,
+                  tapLabel: String? = null, onTap: (() -> Unit)? = null, onChange: (Int) -> Unit) {
     var dragging by remember { mutableStateOf(false) }
-    var local by remember { mutableStateOf(value.toFloat()) }
+    var local by remember { mutableFloatStateOf(value.toFloat()) }
     if (!dragging) local = value.toFloat()
-    var lastSent by remember { mutableStateOf(-1) }
-    Column {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(icon, null, tint = Orbit.Text, modifier = Modifier.size(20.dp))
-            Spacer(Modifier.width(12.dp))
-            Text(label, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
-            Text("${local.toInt()}%", fontFamily = Orbit.Mono, color = Orbit.Dim, style = MaterialTheme.typography.labelMedium)
-        }
-        Slider(
-            value = local, valueRange = 0f..max.toFloat(), modifier = Modifier.height(30.dp),
-            onValueChange = {
-                dragging = true; local = it
-                val v = it.toInt()
-                if (kotlin.math.abs(v - lastSent) >= 2) { lastSent = v; onChange(v) }
+    var lastSent by remember { mutableIntStateOf(-1) }
+    var h by remember { mutableIntStateOf(1) }
+    val haptic = LocalHapticFeedback.current
+    // the gesture handlers outlive recompositions (stats every 2 s): they read the newest callbacks
+    val change by rememberUpdatedState(onChange)
+    val tapped by rememberUpdatedState(onTap)
+    fun set(v: Float, final: Boolean = false) {
+        local = v.coerceIn(0f, 100f)
+        val i = local.toInt()
+        if (final || kotlin.math.abs(i - lastSent) >= 2) { lastSent = i; change(i) }
+    }
+    fun tap(y: Float) {
+        haptic.performHapticFeedback(HapticFeedbackType.VirtualKey)
+        val t = tapped
+        if (t != null) t() else set((1f - y / h) * 100f, final = true)
+    }
+    val frac = local / 100f
+    val fill = if (dim) Orbit.Dim else Orbit.Text
+    val shape = RoundedCornerShape(Orbit.Radius)
+    Box(
+        modifier.clip(shape).background(Orbit.Surface).border(1.dp, Orbit.Line, shape)
+            .onSizeChanged { h = it.height.coerceAtLeast(1) }
+            .pointerInput(Unit) {
+                detectVerticalDragGestures(
+                    onDragStart = { dragging = true },
+                    onDragEnd = { dragging = false; set(local, final = true) },
+                    onDragCancel = { dragging = false; set(local, final = true) },
+                ) { change, dy -> change.consume(); set(local - dy / h * 100f) }
+            }
+            .pointerInput(Unit) { detectTapGestures { tap(it.y) } }
+            .semantics(mergeDescendants = true) {
+                contentDescription = label
+                progressBarRangeInfo = ProgressBarRangeInfo(local, 0f..100f)
+                setProgress { set(it, final = true); true }
+                if (onTap != null) onClick(tapLabel) { onTap(); true }
             },
-            onValueChangeFinished = { dragging = false; onChange(local.toInt()) },
-            colors = SliderDefaults.colors(thumbColor = Orbit.Text, activeTrackColor = Orbit.Text,
-                inactiveTrackColor = Orbit.Line),
-        )
+    ) {
+        Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().fillMaxHeight(frac).background(fill))
+        Text("${local.toInt()}%", Modifier.align(Alignment.TopCenter).padding(top = 10.dp), fontFamily = Orbit.Mono,
+            color = if (frac > .85f) Orbit.Navy else Orbit.Dim, style = MaterialTheme.typography.labelMedium, maxLines = 1)
+        Icon(icon, null, Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp).size(22.dp),
+            tint = if (frac > .12f) Orbit.Navy else Orbit.Text)
     }
 }
 
-/** The laptop's player (Spotify, a browser tab, mpv…): always here, so the controls are where you expect them. */
+/** The laptop's player (Spotify, a browser tab, mpv…): always here, so the controls are where you expect them.
+ *  Tapped, it grows into the full player (seeking, lyrics). */
 @Composable
 private fun Media(m: JSONObject?) {
     val has = m != null && m.optString("title").isNotEmpty()
@@ -492,58 +650,44 @@ private fun Media(m: JSONObject?) {
         haptic.performHapticFeedback(HapticFeedbackType.VirtualKey)
         OrbitLink.send(JSONObject().put("t", "media").put("player", player).put("a", a).apply { if (a == "seek") put("ms", ms) })
     }) { full = false }
-    Card(Modifier.fillMaxWidth().onGloballyPositioned { at = androidx.compose.ui.geometry.Rect(it.positionOnScreen(), it.size.toSize()) }
-        .clip(RoundedCornerShape(Orbit.Radius)).clickable(onClickLabel = "Open the player") { full = true }) {
+    Tile(Modifier.fillMaxWidth().onGloballyPositioned { at = androidx.compose.ui.geometry.Rect(it.positionOnScreen(), it.size.toSize()) },
+        "Open the player", { full = true }) {
         Column {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(52.dp).clip(RoundedCornerShape(10.dp)).background(Orbit.SurfaceHigh), contentAlignment = Alignment.Center) {
+                Box(Modifier.size(44.dp).clip(RoundedCornerShape(10.dp)).background(Orbit.SurfaceHigh), contentAlignment = Alignment.Center) {
                     val a = art
                     if (a != null) Image(a.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
                     else Icon(Icons.Rounded.MusicNote, null, tint = Orbit.Dim)
                 }
-                Spacer(Modifier.width(12.dp))
+                Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f)) {
-                    Text("On the laptop", color = Orbit.Dim, style = MaterialTheme.typography.labelSmall)
                     Text(if (has) m!!.optString("title") else "Nothing playing", style = MaterialTheme.typography.titleSmall,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(if (has) m!!.optString("artist").ifEmpty { player.removePrefix("org.mpris.MediaPlayer2.").substringBefore('.') }
-                        else "Play something on the laptop to control it here",
-                        color = Orbit.Dim, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
+                        else "Play something on the laptop", color = Orbit.Dim, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.labelMedium)
                 }
-            }
-            val len = m?.optLong("len") ?: 0L
-            if (has && len > 0) {
-                var drag by remember { mutableStateOf<Float?>(null) }
-                val pos = drag ?: (m!!.optLong("pos").toFloat() / len).coerceIn(0f, 1f)
-                Slider(pos, { drag = it }, enabled = m!!.optBoolean("seek"), modifier = Modifier.height(30.dp).padding(top = 6.dp),
-                    onValueChangeFinished = {
-                        drag?.let { OrbitLink.send(JSONObject().put("t", "media").put("player", player).put("a", "seek").put("ms", (it * len).toLong())) }
-                        drag = null
-                    },
-                    colors = SliderDefaults.colors(thumbColor = Orbit.Text, activeTrackColor = Orbit.Text, inactiveTrackColor = Orbit.Line))
-                Row {
-                    Text(clock(pos * len), fontFamily = Orbit.Mono, fontSize = 11.sp, color = Orbit.Dim, modifier = Modifier.weight(1f))
-                    Text(clock(len.toFloat()), fontFamily = Orbit.Mono, fontSize = 11.sp, color = Orbit.Dim)
+                IconButton(onClick = { act("Previous") }, enabled = has, modifier = Modifier.size(40.dp)) {
+                    Icon(Icons.Rounded.SkipPrevious, "Previous")
                 }
-            }
-            Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.Center,
-                verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = { act("Previous") }, enabled = has) { Icon(Icons.Rounded.SkipPrevious, "Previous") }
-                Spacer(Modifier.width(14.dp))
-                Box(Modifier.size(48.dp).clip(CircleShape).background(if (has) Orbit.Text else Orbit.SurfaceHigh)
+                Box(Modifier.size(40.dp).clip(CircleShape).background(if (has) Orbit.Text else Orbit.SurfaceHigh)
                     .clickable(enabled = has, onClickLabel = "Play or pause") { act("PlayPause") },
                     contentAlignment = Alignment.Center) {
                     Icon(if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, "Play or pause",
                         tint = if (has) Orbit.Navy else Orbit.Dim)
                 }
-                Spacer(Modifier.width(14.dp))
-                IconButton(onClick = { act("Next") }, enabled = has) { Icon(Icons.Rounded.SkipNext, "Next") }
+                IconButton(onClick = { act("Next") }, enabled = has, modifier = Modifier.size(40.dp)) {
+                    Icon(Icons.Rounded.SkipNext, "Next")
+                }
+            }
+            val len = m?.optLong("len") ?: 0L
+            if (has && len > 0) {
+                Spacer(Modifier.height(10.dp))
+                Bar(m!!.optLong("pos").toFloat() / len, Orbit.Text)
             }
         }
     }
 }
-
-private fun clock(ms: Float): String { val s = (ms / 1000).toInt(); return "%d:%02d".format(s / 60, s % 60) }
 
 /** Notes shared with the laptop, opened from the note icon in the top bar. */
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)

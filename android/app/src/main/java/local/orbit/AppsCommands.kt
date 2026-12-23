@@ -147,7 +147,7 @@ private val ICONS = linkedMapOf(
     "power_settings_new" to Icons.Rounded.PowerSettingsNew,
 )
 
-private fun commandIcon(name: String) = ICONS[name] ?: Icons.Rounded.Terminal
+fun commandIcon(name: String) = ICONS[name] ?: Icons.Rounded.Terminal
 
 private data class Kind(val id: String, val label: String, val field: String, val hint: String, val icon: String)
 

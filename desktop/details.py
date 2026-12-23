@@ -4,11 +4,9 @@
 The window builds a page the first time its card opens (`PAGES[name](win)`), puts the page's `actions` in its top
 bar and calls `refresh()` whenever new phone numbers or clips arrive while the page shows. A page only reads the
 window's state (win.pstats, win.ph, win.settings) and acts through the same requests as the small cards."""
-import math
 import os
 import sys
 import time
-from collections import deque
 
 import gi
 
@@ -45,6 +43,11 @@ progressbar.meter.level progress { background: var(--o-acc); }
 .chip.danger:hover { background: alpha(var(--o-bad), 0.85); }
 .morebtn { font-size: 12.5px; color: var(--o-acc-ink); padding: 2px 6px; min-height: 0; }
 .bigicon { -gtk-icon-size: 40px; color: var(--o-faint); }
+.mktitle { font-size: 15px; font-weight: 700; }
+.mk .btn { min-height: 32px; padding: 0 13px; font-size: 13px; }
+.mk .lbig { font-size: 26px; }
+.mkrow { padding: 7px 8px; border-radius: 9px; }
+.mkrow:hover { background: alpha(var(--o-raise), 0.6); }
 """
 
 # Categories next to the app's orange: blue, aqua and violet from a colour-blind-checked set, a step for each mode
@@ -58,9 +61,6 @@ STREAMS = (("media", "Media", "ph-music-notes-simple-symbolic", "Music, videos a
            ("notification", "Notifications", "ph-bell-symbolic", "Messages and app alerts"),
            ("alarm", "Alarm", "ph-alarm-symbolic", "Alarms and timers"),
            ("call", "Calls", "ph-phone-symbolic", "The other person's voice in a call"))
-RINGER = {"normal": "Calls and notifications ring out loud", "vibrate": "Calls and notifications only buzz",
-          "silent": "No sound and no buzz. Alarms still ring"}
-WIFI_WORDS = ["Very weak", "Weak", "Fair", "Good", "Excellent"]
 
 
 # ---------------- pure helpers (covered by --selftest) ----------------
@@ -189,14 +189,6 @@ def battery_model(log, now, hours, live=None):
             "summary": f"Battery over the last {hours} hours" + (f", from {pts[0][1]:.0f}% to {pts[-1][1]:.0f}%" if pts else "")}
 
 
-def fold(text, lines=5, chars=360):
-    """A long clip folded to its first lines, cut at a word, with an ellipsis; None when it is short enough."""
-    cut = "\n".join(text.split("\n")[:lines])
-    if len(cut) > chars:
-        cut = cut[:chars].rsplit(" ", 1)[0]
-    return None if cut == text else cut.rstrip() + "…"
-
-
 def storage_parts(d):
     """{total, free, photos?, videos?, audio?, downloads?} → [(key, label, bytes)]: the kinds, Other (the rest of
     what is used) and Free; just Used and Free without the kinds. Kinds can overlap (a downloaded photo counts
@@ -232,61 +224,19 @@ def blocks(parts, width, gap=2, least=3):
     return out
 
 
-def wifi_bars(rssi):
-    """Wi-Fi strength in dBm → 0..4 bars, as phones draw it; -1 when unknown."""
-    if not rssi or rssi >= 0:
-        return -1
-    return 4 if rssi >= -55 else 3 if rssi >= -67 else 2 if rssi >= -75 else 1 if rssi >= -85 else 0
+def clean_items(raw):
+    """cleanup's videos or downloads → [(id, name, bytes, ms)], biggest first; anything malformed left out.
+    Times are taken as seconds (MediaStore's), or as ms when they're that big."""
+    out = []
+    for f in raw if isinstance(raw, list) else []:
+        try:
+            t = float(f.get("time") or 0)
+            out.append((f["id"], str(f.get("name") or "?"), max(0, int(f.get("size") or 0)), int(t if t > 1e11 else t * 1000)))
+        except (AttributeError, KeyError, TypeError, ValueError):
+            continue
+    return sorted(out, key=lambda f: -f[2])
 
 
-def nice_max(v, floor=100e3):
-    """The chart's top: the next 1, 2, 2.5 or 5 × 10ⁿ at or above v (at least `floor`)."""
-    v = max(v, floor)
-    k = 10 ** math.floor(math.log10(v))
-    return next(m * k for m in (1, 2, 2.5, 5, 10) if v <= m * k + 1e-9)
-
-
-class Speeds:
-    """The phone's download and upload speed over the last `span` seconds (one sample per poll), and how much went
-    each way while samples came in. Gaps longer than 10 s (the page was closed) aren't counted."""
-
-    def __init__(self, span=60):
-        self.span, self.pts, self.down, self.up = span, deque(), 0.0, 0.0
-
-    def add(self, t, rx, tx):
-        if self.pts:
-            t0, rx0, tx0 = self.pts[-1]
-            if t <= t0:
-                return
-            if t - t0 <= 10:
-                self.down += (rx + rx0) / 2 * (t - t0)
-                self.up += (tx + tx0) / 2 * (t - t0)
-        self.pts.append((t, max(0, rx), max(0, tx)))
-        while self.pts[0][0] < t - self.span:
-            self.pts.popleft()
-
-
-def speed_model(pts, now, rate, span=60):
-    """What the speed chart draws: download and upload as 0..1 fractions of a round top speed. rate(b) → '2 MB/s'."""
-    start = now - span
-    pts = [p for p in pts if p[0] >= start]
-    top = nice_max(max([max(rx, tx) for _t, rx, tx in pts] or [0]))
-    down = [((t - start) / span, rx / top) for t, rx, _tx in pts]
-    up = [((t - start) / span, tx / top) for t, _rx, tx in pts]
-
-    def describe(f):
-        if not pts:
-            return None
-        t, rx, tx = min(pts, key=lambda p: abs((p[0] - start) / span - f))
-        ago = round(now - t)
-        return f"{'now' if ago < 2 else f'{ago} s ago'} · ↓ {rate(rx)} · ↑ {rate(tx)}"
-    return {"series": [{"pts": down, "role": "down", "fill": True}, {"pts": up, "role": "up", "fill": False}],
-            "yticks": [(0, "0"), (0.5, rate(top / 2)), (1, rate(top))], "dot": True, "describe": describe,
-            "xticks": [(0, "1 min ago"), (0.5, "30 s ago"), (1, "now")],
-            "empty": "Speeds show up here every few seconds", "summary": "Download and upload speed, last minute"}
-
-
-# ---------------- drawing ----------------
 def tone(look, key, alpha=1.0):
     """A colour of the app's look (or a series colour) for the current light/dark mode."""
     mode = "dark" if Adw.StyleManager.get_default().get_dark() else "light"
@@ -472,15 +422,6 @@ def label(text="", classes=(), **kw):
     return Gtk.Label(label=text, css_classes=list(classes), **{"xalign": 0, **kw})
 
 
-def keyed(look, key, text, alpha=1.0):
-    """A legend entry: colour key + name."""
-    box = Gtk.Box(spacing=7, css_classes=["legend"])
-    box.append(Swatch(look, key, alpha))
-    box.append(label(text))
-    return box
-
-
-# ---------------- the pages ----------------
 class Page(Gtk.ScrolledWindow):
     """What every page shares: scrolling, a calm width, the "phone not connected" note, and greying out what needs
     the phone (`self.live`) while it's away. Subclasses fill `self.box` and implement update(online, pstats)."""
@@ -528,252 +469,6 @@ class Page(Gtk.ScrolledWindow):
         return head
 
 
-class Battery(Page):
-    def __init__(self, win):
-        super().__init__(win, "Connect the phone to see its battery",
-                         "Open Orbit Link on the phone. The chart shows what this laptop noted while it was connected")
-        self.log, self.log_at, self.hours, self.live_pct = [], 0.0, 24, None
-        top = Gtk.Box(spacing=14)
-        hero = Gtk.Box(orientation=V, css_classes=["pcard", "hero"], width_request=330)
-        num = Gtk.Box()
-        self.big = label("–", ["hero-num", "mono"])
-        num.append(self.big)
-        self.unit = Gtk.Label(label="%", css_classes=["hero-unit"], valign=Gtk.Align.END, margin_bottom=14, margin_start=4)
-        num.append(self.unit)
-        hero.append(num)
-        self.state = label("", ["state"], wrap=True)
-        self.since = label("", ["sub", "small"], wrap=True, margin_top=4)
-        self.level = Gtk.ProgressBar(css_classes=["meter", "level"], margin_top=18)
-        self.range = label("", ["faint", "small"], wrap=True, vexpand=True, valign=Gtk.Align.END, margin_top=14)
-        for w in (self.state, self.since, self.level, self.range):
-            hero.append(w)
-        top.append(hero)
-        grid = Gtk.Box(orientation=V, spacing=14, hexpand=True, homogeneous=True)
-        pair = None
-        self.tiles = {}
-        for i, (key, title, icon) in enumerate((("health", "Health", "ph-shield-check-symbolic"),
-                                                ("temp", "Temperature", "ph-sun-symbolic"),
-                                                ("watts", "Charging power", "ph-battery-charging-symbolic"),
-                                                ("cycles", "Charge cycles", "ph-arrows-clockwise-symbolic"))):
-            c = win.card(title, icon)
-            c.val = label("–", ["lbig", "mono"], margin_top=8, ellipsize=END)
-            c.hint = label("", ["faint", "small"], wrap=True, margin_top=2)
-            c.append(c.val)
-            c.append(c.hint)
-            self.tiles[key] = c
-            if i % 2 == 0:
-                pair = Gtk.Box(spacing=14, homogeneous=True)
-                grid.append(pair)
-            pair.append(c)
-        top.append(grid)
-        self.box.append(top)
-
-        chart = Gtk.Box(orientation=V, spacing=12, css_classes=["pcard"])
-        legend = Gtk.Box(spacing=16, margin_end=8)
-        legend.append(keyed(self.look, "acc", "Charge level"))
-        legend.append(keyed(self.look, "ok", "Charging"))
-        self.seg = win.segmented((("24", "24 hours", None), ("48", "48 hours", None)), self.set_hours)
-        self.seg.add_css_class("small-seg")
-        self.seg.select("24")
-        head = self.heading("Last 24 hours", legend)
-        self.chart_title = head.get_first_child()
-        head.append(self.seg)
-        chart.append(head)
-        self.chart = Chart(self.look, 250)
-        chart.append(self.chart)
-        self.box.append(chart)
-
-        self.box.append(label("Alerts on this laptop", ["sechead"], margin_top=6))
-        alerts = Gtk.ListBox(css_classes=["boxed-list"], selection_mode=Gtk.SelectionMode.NONE)
-        self.alerts = {}
-        for key, title, sub in (("bat_hi", "Tell me at 80%", "A notification here when the phone reaches 80% while "
-                                 "charging. Unplugging around 80% helps a battery last for years"),
-                                ("bat_lo", "Tell me at 20%", "A notification here when the phone drops to 20%, so you "
-                                 "can plug it in before it runs out")):
-            row = Adw.SwitchRow(title=title, subtitle=sub)
-            row.connect("notify::active", lambda r, _p, k=key: self.alert(k, r.get_active()))
-            alerts.append(row)
-            self.alerts[key] = row
-        self.box.append(alerts)
-
-    def shown(self):
-        self.log_at = 0.0  # fresh history each time the page opens
-        super().shown()
-
-    def set_hours(self, key):
-        self.hours = int(key)
-        self.chart_title.set_label(f"Last {self.hours} hours")
-        self.draw()
-
-    def alert(self, key, on):
-        if self.sync:
-            return
-        self.win.save(key, on)
-        chip = getattr(self.win, key, None)  # the small card's chip says the same
-        if chip and chip.get_active() != on:
-            chip.set_active(on)
-
-    def fetch(self):
-        self.log_at = time.monotonic()
-        self.win.link.request({"t": "battery_log"}, self.got_log)
-
-    def got_log(self, r):
-        if r.get("ok"):
-            self.log = clean_log(r.get("log"))
-            self.refresh()
-
-    def draw(self):
-        model = battery_model(self.log, time.time(), self.hours, self.live_pct)
-        self.chart.set_model(model)
-        lo_hi = model["low_high"]
-        self.range.set_label(f"Last {self.hours} hours: between {lo_hi[0]:.0f}% and {lo_hi[1]:.0f}%" if lo_hi else "")
-
-    def update(self, on, p):
-        if time.monotonic() - self.log_at > 60:
-            self.fetch()
-        for key, row in self.alerts.items():
-            row.set_active(bool(self.win.settings.get(key)))
-        info = self.win.ph.get("info") or {}
-        pct = p.get("battery", info.get("battery", -1)) if on else -1
-        chg = bool(p.get("charging", info.get("charging"))) if on else False
-        self.live_pct = (pct, chg) if pct >= 0 else None
-        self.big.set_label(str(pct) if pct >= 0 else "–")
-        self.unit.set_visible(pct >= 0)
-        self.level.set_visible(pct >= 0)
-        self.level.set_fraction(max(0, pct) / 100)
-        run = run_of(self.log, chg) if pct >= 0 else []
-        if run and run[-1] is not self.log[0]:  # (when the log starts mid-way, when it began is unknown)
-            t, p0 = run[-1][0], run[-1][1]
-            at = time.strftime("%H:%M" if time.time() - t < 20 * 3600 else "%a %H:%M", time.localtime(t))
-            d = round(pct - p0)
-            self.since.set_label(f"Plugged in at {at}" + (f" · +{d}% so far" if d > 0 else "") if chg else
-                                 f"Unplugged at {at}" + (f" · {d}% since".replace("-", "−") if d < 0 else ""))
-        else:
-            self.since.set_label("")
-        self.since.set_visible(bool(self.since.get_label()))
-        left = estimate(self.log, time.time(), pct, chg, p.get("full_in", -1))
-        if pct < 0:
-            self.state.set_label("Not connected")
-        elif chg and pct >= 100:
-            self.state.set_label("Full · still plugged in")
-        elif chg:
-            self.state.set_label("Charging" + (f" · full in about {fmt_dur(left)}" if left else ""))
-        else:
-            self.state.set_label("On battery" + (f" · about {fmt_dur(left)} left" if left else ""))
-        t = self.tiles
-        health = p.get("health") or ""
-        t["health"].val.set_label(health or "–")
-        t["health"].hint.set_label("" if not on else "This phone doesn't say" if not health or health == "Unknown"
-                                   else "No problems reported" if health == "Good"
-                                   else "The phone reports a problem with its battery")
-        temp = p.get("temp")
-        t["temp"].val.set_label(f"{temp:.0f} °C" if temp else "–")
-        hot = bool(temp and temp >= 40)
-        t["temp"].val.set_css_classes(["lbig", "mono"] + (["warm"] if hot else []))
-        t["temp"].hint.set_label("" if not temp else "Hot: unplug it and let it cool down" if temp >= 45
-                                 else "Warm: normal while charging or gaming" if hot else "Normal")
-        watts = p.get("watts") or 0
-        t["watts"].val.set_label(f"{watts:.1f} W" if chg and 0 < watts < 10 else f"{watts:.0f} W" if chg and watts
-                                 else "Charging" if chg else "–")
-        t["watts"].hint.set_label("" if not on else "Fast charging" if chg and watts >= 15 else "Charging power right now"
-                                  if chg and watts else "This phone doesn't report it" if chg else "Shows while the phone charges")
-        cycles = p.get("cycles", -1)
-        t["cycles"].val.set_label(str(cycles) if cycles is not None and cycles >= 0 else "–")
-        t["cycles"].hint.set_label("" if not on else "A battery usually stays healthy for 500 or more"
-                                   if cycles is not None and cycles >= 0 else "This phone doesn't share it")
-        self.draw()
-
-
-class Sound(Page):
-    def __init__(self, win):
-        super().__init__(win, "Connect the phone to change its sound", width=1000)
-        self.want = {}
-        vols = Gtk.Box(orientation=V, spacing=18, css_classes=["pcard"])
-        vols.append(self.heading("Volume"))
-        self.rows = {}
-        for key, name, icon, hint in STREAMS:
-            row = Gtk.Box(spacing=14)
-            row.append(self.O.badge_icon(icon))
-            words = Gtk.Box(orientation=V, width_request=230, valign=Gtk.Align.CENTER)
-            words.append(label(name, ["vname"]))
-            words.append(label(hint, ["faint", "small"], ellipsize=END))
-            row.append(words)
-            row.scale = Gtk.Scale(draw_value=False, hexpand=True, css_classes=["thin"], valign=Gtk.Align.CENTER)
-            row.scale.set_range(0, 100)
-            row.scale.set_increments(1, 10)
-            row.scale.update_property([Gtk.AccessibleProperty.LABEL], [f"{name} volume"])
-            row.scale.connect("change-value", lambda _s, _t, v, k=key: self.set_vol(k, v) or False)
-            row.append(row.scale)
-            row.pct = label("", ["mono", "sub", "small"], width_chars=4, xalign=1)
-            row.append(row.pct)
-            vols.append(row)
-            self.rows[key] = row
-            self.live.append(row)
-        self.old = label("This phone shares only its media volume. Update Orbit Link on the phone for the others",
-                         ["faint", "small"], wrap=True, visible=False)
-        vols.append(self.old)
-
-        side = Gtk.Box(spacing=14, homogeneous=True)
-        ring = Gtk.Box(orientation=V, spacing=12, css_classes=["pcard"])
-        ring.append(self.heading("Ringer"))
-        self.ringer = win.segmented((("normal", "Ring", "ph-bell-symbolic"), ("vibrate", "Vibrate", "ph-vibrate-symbolic"),
-                                     ("silent", "Silent", "ph-bell-slash-symbolic")),
-                                    lambda k: win.phone_set({"t": "ringer", "mode": k}, "ringer", k))
-        ring.append(self.ringer)
-        self.ring_hint = label("", ["sub", "small"], wrap=True)
-        ring.append(self.ring_hint)
-        self.live.append(self.ringer)
-        side.append(ring)
-        toggles = Gtk.ListBox(css_classes=["boxed-list"], selection_mode=Gtk.SelectionMode.NONE, valign=Gtk.Align.START)
-        self.dnd = Adw.SwitchRow(title="Do not disturb", subtitle="Hushes calls and notifications. Alarms still ring")
-        self.torch = Adw.SwitchRow(title="Flashlight", subtitle="The light on the back of the phone")
-        for row, key, icon in ((self.dnd, "dnd", "ph-moon-symbolic"), (self.torch, "torch", "ph-flashlight-symbolic")):
-            row.add_prefix(self.O.badge_icon(icon))
-            row.connect("notify::active", lambda r, _p, k=key: self.sync or win.phone_set({"t": k, "on": r.get_active()},
-                                                                                          k, r.get_active()))
-            toggles.append(row)
-            self.live.append(row)
-        side.append(toggles)
-        self.box.append(side)
-        self.box.append(vols)
-
-    def set_vol(self, key, v):
-        v = int(max(0, min(100, v)))
-        self.rows[key].pct.set_label(f"{v}%")
-        if key == "media":  # the card's own path: its slider and number stay in step
-            self.win.set_phone_vol(v)
-            return
-        self.want[key] = v
-        self.win.touched["vol_" + key] = GLib.get_monotonic_time()
-        self.win.later("vol_" + key, lambda: self.win.link.request(
-            {"t": "stream_vol", "stream": key, "v": self.want[key]}, lambda r: self.vol_done(key, r)), 120)
-
-    def vol_done(self, key, r):
-        if r.get("ok"):
-            self.win.pstats.setdefault("volumes", {})[key] = self.want[key]
-            return
-        self.win.toast(r.get("msg") or "The phone couldn't change that volume")
-        self.win.touched.pop("vol_" + key, None)  # show the phone's real level again
-        self.win.poll_phone(force=True)
-
-    def update(self, on, p):
-        if p:
-            self.ringer.select(p.get("ringer"))
-            self.dnd.set_active(bool(p.get("dnd")))
-            self.torch.set_active(bool(p.get("torch")))
-            self.torch.set_visible(p.get("has_torch", True))
-        self.ring_hint.set_label(RINGER.get(p.get("ringer"), "") if p else "")
-        vols, now = p.get("volumes") or {}, GLib.get_monotonic_time()
-        for key, row in self.rows.items():
-            v = p.get("vol", vols.get("media")) if key == "media" else vols.get(key)
-            if p:
-                row.set_visible(key == "media" or key in vols)  # older phones send the media volume only
-                self.old.set_visible(not vols)
-            if now - self.win.touched.get("vol" if key == "media" else "vol_" + key, 0) > 3_000_000:
-                row.scale.set_value(v or 0)
-                row.pct.set_label(f"{v}%" if v is not None else "–")
-
-
 class Storage(Page):
     def __init__(self, win):
         super().__init__(win, "Connect the phone to see what fills it")
@@ -800,7 +495,45 @@ class Storage(Page):
         card.append(self.msg)
         self.box.append(card)
 
-        row = Gtk.Box(spacing=14)
+        # Make room: the phone counts, you pick, and Android's own dialog on the phone asks before anything goes
+        self.clean, self.items, self.open_list, self.picked, self.asked, self.was_on = None, {}, None, set(), set(), False
+        head = Gtk.Box(spacing=8, margin_top=8, margin_start=2)
+        head.append(Gtk.Image(icon_name="ph-broom-symbolic"))
+        head.append(label("Make room", ["mktitle"]))
+        head.append(label("· you pick, the phone asks before anything goes", ["sub"], hexpand=True))
+        self.spin = Adw.Spinner(visible=False)
+        head.append(self.spin)
+        self.box.append(head)
+        grid = Gtk.Grid(column_spacing=14, row_spacing=14, column_homogeneous=True, css_classes=["mk"],
+                        vexpand=False)  # set, so the cards' bottom-aligned buttons don't stretch the page
+        self.cards = {}
+        for col, (key, icon, title) in enumerate((("backed_up", "ph-images-symbolic", "Already backed up here"),
+                                                  ("videos", "ph-file-video-symbolic", "Big videos"),
+                                                  ("downloads", "ph-download-simple-symbolic", "Old downloads & installers"))):
+            c = self.cards[key] = self.tile(icon, title)
+            c.btn.connect("clicked", lambda _b, k=key: self.let_go(k, {"t": "cleanup_free", "what": "backed_up"})
+                          if k == "backed_up" else self.toggle(k))
+            grid.attach(c, col, 0, 1, 1)
+        self.cards["backed_up"].btn.add_css_class("primary")
+        self.note = Gtk.Box(spacing=14, css_classes=["pcard", "dnote"], visible=False)
+        self.note.append(Gtk.Image(icon_name="ph-info-symbolic"))
+        self.note_text = label("", ["sub"], wrap=True, hexpand=True, valign=Gtk.Align.CENTER)
+        self.note.append(self.note_text)
+        grid.attach(self.note, 0, 0, 3, 1)  # takes the three cards' place when the phone can't count
+        self.review = Gtk.Box(orientation=V, spacing=2, css_classes=["pcard"], visible=False)
+        grid.attach(self.review, 0, 1, 3, 1)
+        apps = self.tile("ph-squares-four-symbolic", "Apps and their caches")
+        apps.num.set_visible(False)
+        apps.line.set_label("Android lets only you clear other apps' data. Its settings list every app by size, "
+                            "each with its own Clear cache.")
+        apps.line.set_margin_top(10)
+        apps.btn.set_child(Adw.ButtonContent(icon_name="ph-gear-six-symbolic", label="Open the phone's storage settings",
+                                               can_shrink=True))
+        apps.btn.set_visible(True)
+        apps.btn.connect("clicked", lambda *_: win.link.request({"t": "storage_settings"}, lambda r: win.toast(
+            r.get("msg") or ("Storage settings are open on the phone" if r.get("ok") else "The phone couldn't open its settings"))))
+        grid.attach(apps, 0, 2, 1, 1)
+
         ram = win.card("Memory (RAM)", "ph-cpu-symbolic")
         ram.set_hexpand(True)
         nums = Gtk.Box(spacing=8, margin_top=10)
@@ -813,31 +546,164 @@ class Storage(Page):
         ram.append(self.ram_bar)
         ram.append(label("Android keeps recently used apps in memory so they open fast, and frees it on its own when "
                          "something needs it. There's nothing to clean.", ["faint", "small"], wrap=True, margin_top=12))
-        row.append(ram)
-        go = win.card("Make room", "ph-broom-symbolic")
-        go.set_size_request(380, -1)
-        go.append(label("Big videos and apps you don't use are the quickest to clear.", ["sub", "small"], wrap=True,
-                        margin_top=10))
-        btns = Gtk.Box(spacing=8, margin_top=16, homogeneous=True)
-        for icon, text, page in (("ph-folder-open-symbolic", "Browse files", "files"),
-                                 ("ph-squares-four-symbolic", "Phone apps", "apps")):
-            b = Gtk.Button(css_classes=["btn", "wide"], child=Adw.ButtonContent(icon_name=icon, label=text))
-            b.connect("clicked", lambda _b, n=page: (self.win.unfocus(), self.win.show_page(n)))
-            btns.append(b)
-        go.append(btns)
-        row.append(go)
-        self.box.append(row)
+        grid.attach(ram, 1, 2, 2, 1)
+        self.box.append(grid)
+        self.live.append(grid)
+        self.render_clean()
+
+    def tile(self, icon, title):
+        """A Make room card: a number, a line under it, a button at the bottom."""
+        c = self.win.card(title, icon)
+        c.num = label("–", ["lbig", "mono"], margin_top=10)
+        c.line = label("", ["sub", "small"], wrap=True, margin_top=2)
+        c.btn = Gtk.Button(css_classes=["btn"], halign=Gtk.Align.START, margin_top=14, visible=False)
+        for w in (c.num, c.line, Gtk.Box(vexpand=True), c.btn):
+            c.append(w)
+        return c
 
     def shown(self):
-        if self.win.ph.get("online"):  # what fills the phone, counted afresh each time the page opens
-            self.win.link.request({"t": "storage_detail"}, self.got_detail)
+        self.was_on = False  # what fills the phone, counted afresh each time the page opens
         super().shown()
+
+    def ask(self):
+        self.spin.set_visible(True)
+        self.win.link.request({"t": "storage_detail"}, self.got_detail)
+        self.win.link.request({"t": "cleanup"}, self.got_cleanup)
+        if self.clean is None:
+            self.render_clean()
 
     def got_detail(self, r):
         self.detail = r if r.get("ok") else {}
         self.refresh()
 
+    def got_cleanup(self, r):
+        for k in list(self.asked):  # what the phone asked about changed: the person answered it
+            if (self.clean or {}).get(k) != r.get(k):
+                self.asked.discard(k)
+        self.clean = r
+        self.spin.set_visible(False)
+        self.render_clean()
+
+    def render_clean(self):
+        r, cards = self.clean, self.cards
+        ok = bool(r and r.get("ok"))
+        self.note.set_visible(r is not None and not ok)
+        self.note_text.set_label((r or {}).get("msg") or "The phone couldn't look through its storage")
+        for c in cards.values():
+            c.set_visible(r is None or ok)
+            c.btn.set_visible(False)
+            c.num.set_label("–")
+            c.num.set_css_classes(["lbig", "mono"])
+            c.line.set_label("Counting…" if self.spin.get_visible() else "")
+        self.items = {k: clean_items(r.get(k)) for k in ("videos", "downloads")} if ok else {}
+        if not ok:
+            self.render_list()
+            return
+        b = r.get("backed_up") if isinstance(r.get("backed_up"), dict) else {}
+        n, size = int(b.get("count") or 0), int(b.get("bytes") or 0)
+        c = cards["backed_up"]
+        c.num.set_label(fmt_size(size))
+        c.num.set_css_classes(["lbig", "mono"] + ([] if n else ["faint"]))  # nothing to clear: calm, not a zero to fix
+        c.line.set_label(f"{n:,} photo{'s are' if n != 1 else ' is'} safe on this laptop" if n else
+                         "Photos backed up to this laptop show up here, ready to clear from the phone")
+        self.button(c.btn, "backed_up", "ph-broom-symbolic", f"Free {fmt_size(size)} on the phone", n > 0)
+        for key, some, none in (("videos", "video{} over 300 MB", "No videos over 300 MB"),
+                                ("downloads", "old download{} and installers", "No old downloads or installers")):
+            items, c = self.items[key], cards[key]
+            c.num.set_label(fmt_size(sum(f[2] for f in items)))
+            c.num.set_css_classes(["lbig", "mono"] + ([] if items else ["faint"]))
+            c.line.set_label(f"{len(items):,} " + some.format("s" if len(items) != 1 else "") if items else none)
+            self.button(c.btn, None, "ph-list-checks-symbolic", "Hide the list" if self.open_list == key else "Review",
+                        bool(items))
+        self.render_list()
+
+    def button(self, btn, key, icon, text, show):
+        """A card's button; "Confirm on the phone" while the phone's own delete dialog waits for an answer."""
+        waiting = key in self.asked
+        btn.set_child(Adw.ButtonContent(icon_name="ph-device-mobile-symbolic" if waiting else icon, can_shrink=True,
+                                        label="Confirm on the phone" if waiting else text))
+        btn.set_sensitive(not waiting)
+        btn.set_visible(show)
+
+    def toggle(self, key):
+        self.open_list = None if self.open_list == key else key
+        self.render_clean()
+
+    def render_list(self):
+        """The open card's files, in place under the cards, each with a box to tick."""
+        while (c := self.review.get_first_child()):
+            self.review.remove(c)
+        key = self.open_list
+        items = self.items.get(key) or []
+        self.review.set_visible(bool(items))
+        if not items:
+            self.open_list = None
+            return
+        head = Gtk.Box(spacing=10, margin_bottom=6)
+        head.append(label("Big videos, biggest first" if key == "videos" else "Old downloads & installers, biggest first",
+                          ["sechead"], hexpand=True))
+        every = Gtk.Button(css_classes=["chip"])
+        head.append(every)
+        self.review.append(head)
+        checks = []
+        for fid, name, size, ms in items:
+            row = Gtk.Box(spacing=14)
+            row.append(label(name, ellipsize=END, hexpand=True))
+            row.append(label(self.O.when(ms) if ms else "", ["when"]))
+            row.append(label(fmt_size(size), ["mono", "sub", "small"], width_chars=7, xalign=1))
+            chk = Gtk.CheckButton(child=row, active=fid in self.picked, css_classes=["mkrow"])
+            chk.connect("toggled", lambda b, i=fid: ((self.picked.add if b.get_active() else self.picked.discard)(i),
+                                                     self.sum_up(key, every, foot_text, rm)))
+            checks.append(chk)
+            self.review.append(chk)
+        foot = Gtk.Box(spacing=10, margin_top=8)
+        foot_text = label("", ["sub", "small"], hexpand=True)
+        foot.append(foot_text)
+        rm = Gtk.Button(css_classes=["chip", "danger"])
+        rm.connect("clicked", lambda *_: self.let_go(key, {"t": "cleanup_free",
+                                                          "ids": [f[0] for f in items if f[0] in self.picked]}))
+        foot.append(rm)
+        self.review.append(foot)
+        def pick_all(_b):
+            on = not all(c.get_active() for c in checks)
+            for c in checks:
+                c.set_active(on)
+        every.connect("clicked", pick_all)
+        self.sum_up(key, every, foot_text, rm)
+
+    def sum_up(self, key, every, foot_text, rm):
+        mine = [f for f in self.items.get(key) or [] if f[0] in self.picked]
+        every.set_label("Pick none" if len(mine) == len(self.items.get(key) or []) else "Pick all")
+        foot_text.set_label(f"{len(mine)} picked · {fmt_size(sum(f[2] for f in mine))}" if mine else
+                            "Tick what to remove. The phone shows its own delete dialog first")
+        self.button(rm, key, "ph-trash-symbolic", "Remove from the phone", True)
+        rm.set_sensitive(bool(mine) and key not in self.asked)
+
+    def let_go(self, key, msg):
+        def done(r):
+            if not r.get("ok"):
+                self.win.toast(r.get("msg") or "The phone couldn't do that")
+                return
+            if r.get("asked"):
+                self.asked.add(key)
+            elif r.get("msg"):
+                self.win.toast(r["msg"])
+            self.render_clean()
+            for secs in (8, 20):  # count again once the person has had time to answer on the phone
+                GLib.timeout_add_seconds(secs, lambda last=secs == 20: self.recount(key if last else None) and False)
+        self.win.link.request(msg, done)
+
+    def recount(self, key=None):
+        self.asked.discard(key)  # the last try: whatever the answer, the button is free again
+        if self.win.ph.get("online"):
+            self.ask()
+        else:
+            self.render_clean()
+
     def update(self, on, p):
+        if on and not self.was_on:
+            self.ask()
+        self.was_on = on
         d = {**self.detail, **({"total": p["storage_total"], "free": p.get("storage_free", 0)} if p.get("storage_total") else {})}
         parts = storage_parts(d) if on else []
         total = sum(n for _k, _l, n in parts)
@@ -865,231 +731,7 @@ class Storage(Page):
         self.ram_bar.set_fraction((rt - rf) / rt if rt else 0)
 
 
-class Network(Page):
-    def __init__(self, win):
-        super().__init__(win, "Connect the phone to see its network")
-        self.speeds, self.seen = Speeds(), None
-        conn = Gtk.Box(orientation=V, spacing=4, css_classes=["pcard"])
-        conn.append(self.heading("Connection"))
-        row = Gtk.Box(spacing=40, margin_top=8)
-        left = Gtk.Box(orientation=V, hexpand=True)
-        top = Gtk.Box(spacing=16)
-        self.kind = label("–", ["lbig", "mono"], ellipsize=END)
-        top.append(self.kind)
-        self.sig = Gtk.Box(spacing=3, valign=Gtk.Align.END, margin_bottom=7)
-        for i in range(4):
-            self.sig.append(Gtk.Box(css_classes=["sig"], height_request=7 + i * 5, valign=Gtk.Align.END))
-        top.append(self.sig)
-        left.append(top)
-        self.strength = label("", ["sub", "small"])
-        left.append(self.strength)
-        self.plain = label("", ["sub", "small"], wrap=True, margin_top=12)
-        left.append(self.plain)
-        row.append(left)
-        grid = Gtk.Grid(column_spacing=14, row_spacing=10, valign=Gtk.Align.CENTER, width_request=420)
-        self.facts = {}
-        for i, (key, name) in enumerate((("ip", "Address"), ("wifi", "Wi-Fi"), ("mobile", "Mobile network"))):
-            grid.attach(label(name, ["sub", "small"], valign=Gtk.Align.CENTER), 0, i, 1, 1)
-            self.facts[key] = label("–", ["mono", "small"] if key == "ip" else [], hexpand=True, ellipsize=END,
-                                    selectable=key == "ip", valign=Gtk.Align.CENTER)
-            grid.attach(self.facts[key], 1, i, 1, 1)
-        self.copy = self.O.icon_button("ph-copy-symbolic", "Copy the phone's address", win.copy_ip)
-        grid.attach(self.copy, 2, 0, 1, 1)
-        self.live.append(self.copy)
-        row.append(grid)
-        conn.append(row)
-        self.box.append(conn)
-
-        speed = Gtk.Box(orientation=V, spacing=12, css_classes=["pcard"])
-        speed.append(self.heading("Speed", label("last minute", ["faint", "small"])))
-        nums = Gtk.Box(spacing=40)
-        self.rates = {}
-        for key, name in (("down", "Download"), ("up", "Upload")):
-            col = Gtk.Box(orientation=V, spacing=2)
-            col.append(keyed(self.look, key, name))
-            self.rates[key] = label("–", ["lbig", "mono"])
-            col.append(self.rates[key])
-            nums.append(col)
-        speed.append(nums)
-        self.chart = Chart(self.look, 230)
-        speed.append(self.chart)
-        self.total = label("", ["faint", "small"])
-        speed.append(self.total)
-        self.box.append(speed)
-
-    def update(self, on, p):
-        info, rate = self.win.ph.get("info") or {}, self.O.human_rate
-        if p and p is not self.seen:  # each new reading once (refresh also runs for clips and on opening)
-            self.seen = p
-            self.speeds.add(time.monotonic(), p.get("rx", 0), p.get("tx", 0))
-        wifi = bool(p.get("wifi", info.get("wifi"))) if on else False
-        net, bars = info.get("net") or "", info.get("signal", -1)
-        rssi = p.get("rssi") if wifi else None
-        wb = wifi_bars(rssi)
-        if not on:
-            self.kind.set_label("Offline")
-            self.strength.set_label("")
-            self.plain.set_label("")
-        elif wifi:
-            self.kind.set_label("Wi-Fi")
-            self.strength.set_label(f"{WIFI_WORDS[wb]} signal" if wb >= 0 else "Connected")
-            self.plain.set_label("Using Wi-Fi: downloads don't count against your mobile data.")
-        else:
-            self.kind.set_label(net or "Mobile data")
-            self.strength.set_label(f"{bars} of 4 bars" if bars >= 0 else "No signal")
-            self.plain.set_label("Using mobile data: big downloads count against your plan.")
-        lit = (wb if wifi else bars) if on else -1
-        for i, b in enumerate(self.bar_boxes()):
-            b.set_css_classes(["sig"] + (["on"] if i < lit else []))
-        self.facts["ip"].set_label((self.win.ph.get("ip") or "–") if on else "–")
-        self.facts["wifi"].set_label(("Connected" + (f" · {rssi} dBm".replace("-", "−") if wb >= 0 else "")) if wifi
-                                     else "Not connected" if on else "–")
-        self.facts["mobile"].set_label(" · ".join(x for x in (net, f"{bars} of 4 bars" if bars >= 0 else "") if x)
-                                       if on and net else "No mobile network" if on and bars < 0 else "–")
-        pts = list(self.speeds.pts) if on else []
-        now = pts[-1][0] if pts else time.monotonic()
-        self.chart.set_model(speed_model(pts, now, rate))
-        self.rates["down"].set_label(rate(p.get("rx", 0)) if p else "–")
-        self.rates["up"].set_label(rate(p.get("tx", 0)) if p else "–")
-        s = self.speeds
-        self.total.set_label(f"While this page was open: {fmt_size(s.down)} down · {fmt_size(s.up)} up"
-                             if s.down or s.up else "")
-
-    def bar_boxes(self):
-        c = self.sig.get_first_child()
-        while c:
-            yield c
-            c = c.get_next_sibling()
-
-
-class Clipboard(Page):
-    def __init__(self, win):
-        super().__init__(win, "The phone isn't connected",
-                         "You can still copy from the history here. Sending to the phone waits until it's back",
-                         width=900)
-        self.opened, self.shown_as, self.asking = set(), None, 0
-        top = Gtk.Box(spacing=10)
-        self.search = Gtk.SearchEntry(placeholder_text="Search the history", hexpand=True)
-        self.search.connect("search-changed", lambda *_: self.render(force=True))
-        top.append(self.search)
-        send = Gtk.Button(css_classes=["btn"], tooltip_text="Send what's on this laptop's clipboard to the phone",
-                          child=Adw.ButtonContent(icon_name="ph-paper-plane-tilt-symbolic", label="Send this laptop's clipboard"))
-        send.connect("clicked", lambda *_: win.send_clipboard())
-        top.append(send)
-        self.live.append(send)
-        self.box.append(top)
-        note = Gtk.Box(spacing=8, css_classes=["faint", "small"], margin_start=4)
-        note.append(Gtk.Image(icon_name="ph-lock-symbolic"))
-        self.count = label("", hexpand=True, wrap=True)
-        note.append(self.count)
-        self.box.append(note)
-        self.list = Gtk.Box(orientation=V, spacing=10)
-        self.box.append(self.list)
-
-        # Clear history, asked once in place: the button turns into "Clear all? Clear · Keep"
-        self.clear = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE, hhomogeneous=False,
-                               interpolate_size=True, valign=Gtk.Align.CENTER)
-        ask = Gtk.Button(css_classes=["chip"], child=Adw.ButtonContent(icon_name="ph-broom-symbolic", label="Clear history"),
-                         tooltip_text="Forget every item in the history")
-        ask.connect("clicked", lambda *_: self.confirm(True))
-        self.clear.add_named(ask, "ask")
-        sure = Gtk.Box(spacing=8)
-        self.sure_text = label("", ["sub", "small"])
-        sure.append(self.sure_text)
-        yes = Gtk.Button(label="Clear", css_classes=["chip", "danger"])
-        yes.connect("clicked", lambda *_: (self.confirm(False), win.ask({"t": "clip_clear"}, "Clipboard history cleared")))
-        no = Gtk.Button(label="Keep", css_classes=["chip"])
-        no.connect("clicked", lambda *_: self.confirm(False))
-        sure.append(yes)
-        sure.append(no)
-        self.clear.add_named(sure, "sure")
-        self.actions = [self.clear]
-
-    def confirm(self, on):
-        self.asking += 1
-        self.clear.set_visible_child_name("sure" if on else "ask")
-        if on:
-            n = len(self.win.ph.get("clips") or [])
-            self.sure_text.set_label(f"Clear all {n}?" if n > 1 else "Clear it?")
-            token = self.asking
-            GLib.timeout_add_seconds(6, lambda: token == self.asking and self.confirm(False) and False)
-
-    def update(self, on, p):
-        clips = self.win.ph.get("clips") or []
-        self.clear.set_sensitive(bool(clips))
-        if not clips and self.clear.get_visible_child_name() == "sure":
-            self.confirm(False)
-        n = len(clips)
-        self.count.set_label((f"{n} item{'s' if n != 1 else ''} · " if n else "")
-                             + "Kept in memory only, never saved to disk. Restarting Orbit Link wipes it.")
-        self.render()
-
-    def render(self, force=False):
-        clips = self.win.ph.get("clips") or []
-        q = self.search.get_text().strip().casefold()
-        on = bool(self.win.ph.get("online"))
-        key = (tuple((c.get("text"), c.get("time"), c.get("from")) for c in clips), q, on)
-        if key == self.shown_as and not force:
-            return  # nothing changed: keep what's open and where the reader is
-        self.shown_as = key
-        while (c := self.list.get_first_child()):
-            self.list.remove(c)
-        hits = [c for c in clips if q in (c.get("text") or "").casefold()]
-        if not hits:
-            empty = Gtk.Box(orientation=V, spacing=6, margin_top=50, halign=Gtk.Align.CENTER)
-            empty.append(Gtk.Image(icon_name="ph-clipboard-text-symbolic", css_classes=["bigicon"], margin_bottom=6))
-            empty.append(Gtk.Label(label=f"Nothing matches “{self.search.get_text().strip()}”" if clips else "Nothing copied yet",
-                                   css_classes=["np-title"]))
-            if not clips:
-                empty.append(Gtk.Label(label="Copy text on the phone or on this laptop and it shows up here",
-                                       css_classes=["sub"]))
-            self.list.append(empty)
-        for c in hits:
-            self.list.append(self.item(c, on))
-
-    def item(self, c, on):
-        text = c.get("text") or ""
-        card = Gtk.Box(orientation=V, spacing=8, css_classes=["ncard"])
-        head = Gtk.Box(spacing=8)
-        phone = c.get("from") == "phone"
-        head.append(Gtk.Image(icon_name="ph-device-mobile-symbolic" if phone else "ph-laptop-symbolic", css_classes=["sub"]))
-        head.append(label("From the phone" if phone else "From this laptop", ["sub", "small"], hexpand=True))
-        head.append(Gtk.Label(label=self.O.when(int(c.get("time") or 0) * 1000), css_classes=["when"]))
-        card.append(head)
-        body = label(text, ["cliptext"], wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR, selectable=True)
-        card.append(body)
-        foot = Gtk.Box(spacing=8)
-        short, key = fold(text), (text, c.get("time"))
-        if short:
-            more = Gtk.Button(css_classes=["flat", "morebtn"], valign=Gtk.Align.CENTER)
-
-            def show(full):
-                body.set_label(text if full else short)
-                more.set_label("Show less" if full else f"Show all · {len(text):,} characters")
-                (self.opened.add if full else self.opened.discard)(key)
-            more.connect("clicked", lambda *_: show(key not in self.opened))
-            show(key in self.opened)
-            foot.append(more)
-        foot.append(Gtk.Box(hexpand=True))
-        for icon, name, tip, act, needs_phone in (
-                ("ph-copy-symbolic", "Copy here", "Put it on this laptop's clipboard", lambda: self.copy(text), False),
-                ("ph-paper-plane-tilt-symbolic", "Send to phone", "Put it on the phone's clipboard",
-                 lambda: self.win.ask({"t": "clip_set", "text": text}, "Sent to the phone"), True),
-                ("ph-x-symbolic", "Forget", "Remove it from the history",
-                 lambda: self.win.ask({"t": "clip_forget", "text": text}), False)):
-            b = Gtk.Button(css_classes=["chip"], tooltip_text=tip, child=Adw.ButtonContent(icon_name=icon, label=name),
-                           sensitive=on or not needs_phone)
-            b.connect("clicked", lambda _b, a=act: a())
-            foot.append(b)
-        card.append(foot)
-        return card
-
-    def copy(self, text):
-        Gdk.Display.get_default().get_clipboard().set(text)
-        self.win.toast("Copied on this laptop")
-
-
-PAGES = {"battery": Battery, "sound": Sound, "storage": Storage, "network": Network, "clipboard": Clipboard}
+PAGES = {"storage": Storage}  # battery, sound, network and the clipboard open on the home page itself (hover.py)
 
 
 def selftest():
@@ -1114,8 +756,6 @@ def selftest():
     assert 7 <= len(battery_model(log, now, 48)["xticks"]) <= 8
     assert m["describe"](14.5 / 24).endswith("60% · charging") and m["describe"](1.5) is None
     assert [e[1] for e in run_of(log, False)] == [80.0] and run_of(log, True) == [] and run_of([], True) == []
-    assert fold("short") is None and fold("a\nb\nc\nd\ne\nf\ng") == "a\nb\nc\nd\ne…"
-    assert fold("word " * 200).endswith("word…") and len(fold("word " * 200)) <= 361 and len(fold("x" * 999)) == 361
     assert interp([(0, 0), (1, 1)], 0.25) == 0.25 and interp([(0, 0), (1, 1)], 2) is None
     # estimates: the phone's own while charging, else the slope since this charge began; nothing when unsure
     assert estimate([], now, 64, True, full_in=4200) == 4200
@@ -1138,22 +778,12 @@ def selftest():
     bl = blocks([("a", "A", 1), ("b", "B", 0), ("c", "C", 999)], 402)
     assert [b[2] for b in bl] == ["a", "c"] and bl[0][1] == 3 and abs(bl[-1][0] + bl[-1][1] - 402) < 1e-6
     assert blocks([], 100) == [] and blocks([("a", "A", 5)], 0) == []
-    # network: bars, the ring buffer, the totals, the chart's scale
-    assert [wifi_bars(r) for r in (-50, -60, -70, -80, -90, 0, None)] == [4, 3, 2, 1, 0, -1, -1]
-    assert nice_max(2.4e6) == 2.5e6 and nice_max(0) == 100e3 and nice_max(5e5) == 5e5 and nice_max(5.1e5) == 1e6
-    s = Speeds(span=60)
-    for i in range(30):
-        s.add(i * 3.0, 1000, 10)
-    s.add(87.0, 5, 5)  # the same moment again: ignored
-    assert len(s.pts) == 21 and s.pts[0][0] == 27.0 and s.down == 87_000 and s.up == 870
-    s.add(200.0, 1000, 10)  # after a long gap: not counted as traffic
-    assert s.down == 87_000 and len(s.pts) == 1
-    sm = speed_model([(0.0, 0, 0), (30.0, 2.4e6, 1e5), (60.0, 1.2e6, 0)], 60.0, lambda b: f"{b:.0f}")
-    assert all(abs(a - b) < 1e-9 for p, q in zip(sm["series"][0]["pts"], [(0, 0), (0.5, 0.96), (1, 0.48)]) for a, b in zip(p, q))
-    assert sm["yticks"][-1] == (1, "2500000") and sm["series"][1]["pts"][1] == (0.5, 0.04)
-    assert sm["describe"](0.98).startswith("now") and "30 s ago" in sm["describe"](0.5)
-    assert speed_model([], 5.0, str)["series"][0]["pts"] == []
-    assert set(PAGES) == {"battery", "sound", "storage", "network", "clipboard"}
+    # make room: the phone's lists, biggest first, seconds or ms, junk left out
+    got = clean_items([{"id": 1, "name": "a.mp4", "size": 5, "time": 1_700_000_000}, {"name": "no id"}, "junk",
+                       {"id": 2, "name": "b.apk", "size": "9", "time": 1_700_000_000_000}, {"id": 3, "size": "x"},
+                       {"id": 4, "name": None, "size": -3}])
+    assert got == [(2, "b.apk", 9, 1_700_000_000_000), (1, "a.mp4", 5, 1_700_000_000_000), (4, "?", 0, 0)]
+    assert clean_items(None) == [] and clean_items({"id": 1}) == []
     icons = os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "assets", "icons", "hicolor", "scalable", "actions")
     import re
     for name in set(re.findall(r'"(ph-[a-z-]+-symbolic)"', open(__file__).read())):

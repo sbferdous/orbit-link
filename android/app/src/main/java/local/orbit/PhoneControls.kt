@@ -1,6 +1,8 @@
 package local.orbit
 
 import android.app.ActivityManager
+import android.app.ActivityOptions
+import android.app.DownloadManager
 import android.app.Notification
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -11,15 +13,18 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.hardware.camera2.CameraManager
+import android.location.LocationManager
 import android.media.AudioManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.TrafficStats
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.BatteryManager
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.os.StatFs
 import android.os.SystemClock
 import android.provider.Settings
@@ -126,6 +131,105 @@ object PhoneControls {
             .put("vol", am.getStreamVolume(AudioManager.STREAM_MUSIC) * 100 / am.getStreamMaxVolume(AudioManager.STREAM_MUSIC))
             .put("volumes", JSONObject().apply { for ((k, s) in STREAMS) put(k, am.getStreamVolume(s) * 100 / am.getStreamMaxVolume(s)) })
             .put("full_in", if (Build.VERSION.SDK_INT >= 28) bm.computeChargeTimeRemaining().let { if (it > 0) it / 1000 else -1 } else -1)
+            .put("saver", app.getSystemService(PowerManager::class.java).isPowerSaveMode)
+            .put("ssid", if (wifi) ssid() else "")
+    }
+
+    private const val LOCATION = android.Manifest.permission.ACCESS_FINE_LOCATION
+
+    /** The Wi-Fi network's name, or "" when unknown: Android shows it only to an app allowed Location, with Location on. */
+    private fun ssid(): String {
+        if (!has(LOCATION)) return ""
+        @Suppress("DEPRECATION") val s = app.getSystemService(WifiManager::class.java).connectionInfo?.ssid ?: return ""
+        return if (s == "<unknown ssid>") "" else s.removeSurrounding("\"")
+    }
+
+    /** The Wi-Fi networks the phone sees, strongest first. Same rule as the name: Location allowed and on. */
+    fun wifiScan(): JSONObject {
+        if (!has(LOCATION)) return ok(false, "Allow Location for Orbit Link on the phone to see Wi-Fi networks").put("fix", "location")
+        if (!app.getSystemService(LocationManager::class.java).isLocationEnabled)
+            return ok(false, "Turn on Location on the phone to see Wi-Fi networks")
+        val wm = app.getSystemService(WifiManager::class.java)
+        if (!wm.isWifiEnabled) return ok(true, "Wi-Fi is off on the phone").put("nets", JSONArray())
+        @Suppress("DEPRECATION") wm.startScan()  // Android allows only a few a minute; the latest results answer anyway
+        val now = ssid()
+        @Suppress("DEPRECATION") val seen = wm.scanResults.map { Net(it.SSID ?: "", it.level, secured(it.capabilities ?: ""), it.SSID == now) }
+        return ok().put("nets", JSONArray(wifiList(seen).map {
+            JSONObject().put("ssid", it.ssid).put("level", bars(it.rssi)).put("secure", it.secure).put("now", it.now)
+        }))
+    }
+
+    /** Battery saver: switched at once with the one-time WRITE_SECURE_SETTINGS grant (as adb_wifi), otherwise its switch
+     *  opens on the phone. The next stats show what Android made of it. */
+    fun saver(on: Boolean): JSONObject {
+        if (has("android.permission.WRITE_SECURE_SETTINGS") &&
+            runCatching { Settings.Global.putInt(app.contentResolver, "low_power", if (on) 1 else 0) }.getOrDefault(false))
+            return JSONObject().put("ok", true).put("on", on)
+        val w = if (on) "on" else "off"
+        return show(Intent(Settings.ACTION_BATTERY_SAVER_SETTINGS), "Turn battery saver $w", "Tap, then switch it $w",
+            "Switch it $w on the phone").asked()
+    }
+
+    private const val NO_MEDIA = "Allow photos and videos for Orbit Link on the phone to see what can be cleared"
+
+    /** What could be cleared to make room, read only: photos and videos already backed up to a computer, big videos,
+     *  old downloads and app installers. Biggest first; ids are MediaStore's. */
+    fun cleanup(): JSONObject {
+        if (!PhotoBackup.allowed()) return ok(false, NO_MEDIA)
+        val now = System.currentTimeMillis() / 1000
+        fun list(uri: Uri, where: String?, keep: (String, Long) -> Boolean = { _, _ -> true }) = JSONArray().also { out ->
+            app.contentResolver.query(uri, arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DISPLAY_NAME,
+                MediaStore.MediaColumns.SIZE, MediaStore.MediaColumns.DATE_ADDED), where, null,
+                "${MediaStore.MediaColumns.SIZE} DESC")?.use { c ->
+                while (out.length() < 30 && c.moveToNext()) {
+                    val name = c.getString(1) ?: ""
+                    if (keep(name, c.getLong(3))) out.put(JSONObject().put("id", c.getLong(0).toString()).put("name", name)
+                        .put("size", c.getLong(2)).put("time", c.getLong(3)))
+                }
+            }
+        }
+        val sent = PhotoBackup.sent()
+        return ok().put("backed_up", JSONObject().put("count", sent.size).put("bytes", sent.sumOf { it.second }))
+            .put("videos", list(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, "${MediaStore.MediaColumns.SIZE} >= ${300L shl 20}"))
+            .put("downloads", list(MediaStore.Downloads.EXTERNAL_CONTENT_URI, null) { name, added -> staleDownload(name, added, now) })
+    }
+
+    /** Never deletes by itself: Android's own "Allow Orbit Link to delete N items?" comes up on the phone. That question
+     *  takes only photos, videos and music; other downloads (installers, documents) the user deletes in Downloads. */
+    fun cleanupFree(what: String, ids: JSONArray?): JSONObject {
+        if (Build.VERSION.SDK_INT < 30) return ok(false, "Android 10 can't ask to delete from here: use the phone's Files app")
+        if (!PhotoBackup.allowed()) return ok(false, NO_MEDIA)
+        val uris = ArrayList<Uri>()
+        var other = 0
+        if (what == "backed_up") PhotoBackup.sent().mapTo(uris) { it.first }
+        else {
+            val want = (0 until minOf(ids?.length() ?: 0, 1000)).mapNotNull { ids!!.optString(it).toLongOrNull() }
+            // numbers only, so they go into the query as they are
+            if (want.isNotEmpty()) app.contentResolver.query(MediaStore.Files.getContentUri("external"),
+                arrayOf(MediaStore.Files.FileColumns._ID, MediaStore.Files.FileColumns.MEDIA_TYPE),
+                "${MediaStore.Files.FileColumns._ID} IN (${want.joinToString(",")})", null, null)?.use { c ->
+                while (c.moveToNext()) when (c.getInt(1)) {
+                    MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE -> MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+                    MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO -> MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+                    MediaStore.Files.FileColumns.MEDIA_TYPE_AUDIO -> MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+                    else -> { other++; null }
+                }?.let { uris += ContentUris.withAppendedId(it, c.getLong(0)) }
+            }
+        }
+        if (uris.isEmpty()) return if (other == 0) ok(false, "Nothing to clear: those are gone already")
+            else show(Intent(DownloadManager.ACTION_VIEW_DOWNLOADS), "Free up space", "Tap, then delete the files you picked",
+                "Delete them in Downloads on the phone").asked().put("count", 0)
+        // shortcut: at most 1000 in one question (they travel inside it), the rest on the next go
+        val pi = MediaStore.createDeleteRequest(app.contentResolver, uris.take(1000))
+        val n = minOf(uris.size, 1000)
+        return show(pi, "Free up space", "Tap to delete the $n ${if (n == 1) "item" else "items"} you picked on the computer",
+            "Confirm on the phone" + if (other > 0) " · delete the other $other in Downloads" else "") {
+            // Android 14+ starts a screen from someone else's PendingIntent in the background only when the sender says so
+            val o = if (Build.VERSION.SDK_INT < 34) null else ActivityOptions.makeBasic().setPendingIntentBackgroundActivityStartMode(
+                if (Build.VERSION.SDK_INT >= 36) ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOW_ALWAYS
+                else @Suppress("DEPRECATION") ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED).toBundle()
+            it.startIntentSender(pi.intentSender, null, Intent.FLAG_ACTIVITY_NEW_TASK, Intent.FLAG_ACTIVITY_NEW_TASK, 0, o)
+        }.asked().put("count", n)
     }
 
     private val STREAMS = mapOf("media" to AudioManager.STREAM_MUSIC, "ring" to AudioManager.STREAM_RING,
@@ -336,13 +440,51 @@ object PhoneControls {
     fun hotspotPrompt(): JSONObject {
         val tether = Intent().setComponent(ComponentName("com.android.settings", "com.android.settings.TetherSettings"))
         val target = if (tether.resolveActivity(app.packageManager) != null) tether else Intent(Settings.ACTION_WIRELESS_SETTINGS)
-        val pi = PendingIntent.getActivity(app, 3, target.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), PendingIntent.FLAG_IMMUTABLE)
-        val nm = app.getSystemService(NotificationManager::class.java)
-        if (android.os.Build.VERSION.SDK_INT >= 33 && !PhoneSide.granted(android.Manifest.permission.POST_NOTIFICATIONS))
-            return ok(false, "Allow Orbit Link's notifications on the phone")
-        nm.notify(9, Notification.Builder(app, PhoneSide.CH_RING).setSmallIcon(R.drawable.ic_stat_orbit)
-            .setContentTitle("Turn on the hotspot for your laptop").setContentText("Tap, then switch Wi-Fi hotspot on")
-            .setContentIntent(pi).setAutoCancel(true).build())
-        return ok()
+        return show(target, "Turn on the hotspot for your laptop", "Tap, then switch Wi-Fi hotspot on")
     }
+
+    /** Puts one of the phone's screens in front, asked from the computer. Android lets an app do that from the background
+     *  only with its Accessibility service on (or while it's on screen), so otherwise a notification to tap. `msg`: the reply's. */
+    fun show(i: Intent, title: String, text: String, msg: String = ""): JSONObject {
+        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val pi = PendingIntent.getActivity(app, 3, i, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        return show(pi, title, text, msg) { it.startActivity(i) }
+    }
+
+    private fun show(pi: PendingIntent, title: String, text: String, msg: String, start: (Context) -> Unit): JSONObject {
+        val nm = app.getSystemService(NotificationManager::class.java)
+        val tap = {
+            nm.areNotificationsEnabled().also { if (it) nm.notify(9, Notification.Builder(app, PhoneSide.CH_RING)
+                .setSmallIcon(R.drawable.ic_stat_orbit).setContentTitle(title).setContentText(text)
+                .setContentIntent(pi).setAutoCancel(true).build()) }
+        }
+        val from = ControlService.self ?: app.takeIf { OrbitLink.foreground }
+        if (from != null) main.post { if (runCatching { start(from) }.isFailure) tap() }
+        else if (!tap()) return ok(false, "Allow Orbit Link's notifications on the phone")
+        return ok(true, msg)
+    }
+
+    /** The reply to a request the user still answers on the phone. */
+    private fun JSONObject.asked() = if (optBoolean("ok")) put("asked", true) else this
 }
+
+/** A Wi-Fi network the phone sees. */
+data class Net(val ssid: String, val rssi: Int, val secure: Boolean, val now: Boolean)
+
+/** One per name (its strongest access point), hidden ones dropped, strongest first, at most 12. */
+fun wifiList(seen: List<Net>) = seen.filter { n -> n.ssid.any { it > ' ' } }.sortedByDescending { it.rssi }.distinctBy { it.ssid }.take(12)
+
+/** Signal bars 0..4, the same steps as the computer's Wi-Fi card. */
+fun bars(rssi: Int) = when {
+    rssi >= -55 -> 4
+    rssi >= -67 -> 3
+    rssi >= -75 -> 2
+    rssi >= -85 -> 1
+    else -> 0
+}
+
+/** Needs a password (WEP, WPA, WPA3, enterprise); open and Enhanced Open (OWE) networks don't. */
+fun secured(caps: String) = listOf("WEP", "PSK", "EAP", "SAE").any { it in caps }
+
+/** A download worth offering to clear: older than a year, or an app's installer (of any age: it was installed or never will be). */
+fun staleDownload(name: String, added: Long, now: Long) = name.endsWith(".apk", ignoreCase = true) || now - added > 365L * 86400

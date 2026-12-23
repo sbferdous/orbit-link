@@ -44,6 +44,13 @@ object Clock {
     }
 
     private fun prefs() = app.getSharedPreferences("clock", Context.MODE_PRIVATE)
+
+    /** The timer still running: when it ends (ms) and its name; null when none is. */
+    fun runningTimer(ctx: Context): Pair<Long, String>? {
+        val j = ctx.getSharedPreferences("clock", Context.MODE_PRIVATE).getString("$TIMER", null)
+            ?.let { runCatching { JSONObject(it) }.getOrNull() } ?: return null
+        return j.optLong("at").takeIf { it > System.currentTimeMillis() }?.let { it to j.optString("title") }
+    }
     private fun no(msg: String) = JSONObject().put("ok", false).put("msg", msg)
 
     fun timer(secs: Int, label: String): JSONObject {

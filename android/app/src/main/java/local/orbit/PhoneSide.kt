@@ -589,6 +589,21 @@ object PhoneSide {
             "call" -> PhoneControls.call(m.optString("number"))
             "stream_vol" -> PhoneControls.streamVol(m.optString("stream"), m.optInt("v"))
             "storage_detail" -> PhoneControls.storageDetail()
+            "storage_settings" -> PhoneControls.show(Intent(android.provider.Settings.ACTION_INTERNAL_STORAGE_SETTINGS),
+                "Free up space", "Tap to see what fills the phone", "Free up space on the phone")
+            "cleanup" -> PhoneControls.cleanup()
+            "cleanup_free" -> PhoneControls.cleanupFree(m.optString("what"), m.optJSONArray("ids"))
+            "saver" -> PhoneControls.saver(m.optBoolean("on"))
+            "wifi_scan" -> PhoneControls.wifiScan()
+            "wifi_allow" -> PhoneControls.show(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.fromParts("package", app.packageName, null)), "Allow Location for Orbit Link", "Tap Permissions, then Location",
+                "Allow Location on the phone")
+            "wifi_pick" -> m.optString("ssid").take(64).ifBlank { "a network" }.let { s ->  // Android lets only the user switch networks
+                PhoneControls.show(Intent(android.provider.Settings.Panel.ACTION_WIFI), "Pick a Wi-Fi network", "Tap, then choose $s",
+                    "Tap $s on the phone")
+            }
+            "net_panel" -> PhoneControls.show(Intent(android.provider.Settings.Panel.ACTION_INTERNET_CONNECTIVITY),
+                "Mobile data", "Tap to switch it", "Switch it on the phone")
             "timer" -> Clock.timer(m.optInt("secs"), m.optString("label"))
             "alarm" -> Clock.alarm(m.optInt("hour", -1), m.optInt("minute", -1), m.optString("label"))
             "backup" -> {  // the computer's switch; without "on" it only asks

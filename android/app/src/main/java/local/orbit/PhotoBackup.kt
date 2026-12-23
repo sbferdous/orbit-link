@@ -61,7 +61,7 @@ object PhotoBackup {
         }
     }
 
-    private fun allowed() = PhoneSide.granted(PhoneControls.PHOTOS) &&
+    fun allowed() = PhoneSide.granted(PhoneControls.PHOTOS) &&
         (Build.VERSION.SDK_INT < 33 || PhoneSide.granted("android.permission.READ_MEDIA_VIDEO"))
 
     /** Why it can't run now, or null. */
@@ -83,13 +83,30 @@ object PhotoBackup {
     private fun after(last: Long): List<Item> {
         val cols = arrayOf(MediaStore.Files.FileColumns._ID, markCol, MediaStore.Files.FileColumns.MEDIA_TYPE,
             MediaStore.Files.FileColumns.DISPLAY_NAME, MediaStore.Files.FileColumns.DATE_TAKEN, MediaStore.Files.FileColumns.DATE_ADDED)
-        val camera = "$markCol > ? AND ${MediaStore.Files.FileColumns.MEDIA_TYPE} IN (1, 3) " +
-            "AND ${MediaStore.Files.FileColumns.RELATIVE_PATH} LIKE 'DCIM/%' AND ${MediaStore.Files.FileColumns.IS_PENDING} = 0"
         val out = ArrayList<Item>()
-        app.contentResolver.query(MediaStore.Files.getContentUri("external"), cols, camera, arrayOf(last.toString()),
+        app.contentResolver.query(MediaStore.Files.getContentUri("external"), cols, "$markCol > ? AND $CAMERA", arrayOf(last.toString()),
             "$markCol ASC")?.use { c ->
             while (c.moveToNext()) out += Item(c.getLong(0), c.getLong(1), c.getInt(2) == 3, c.getString(3) ?: "photo",
                 if (c.isNull(4)) c.getLong(5) * 1000 else c.getLong(4))
+        }
+        return out
+    }
+
+    /** The camera's finished photos and videos: what the backup copies. */
+    private const val CAMERA = "${MediaStore.Files.FileColumns.MEDIA_TYPE} IN (1, 3) " +
+        "AND ${MediaStore.Files.FileColumns.RELATIVE_PATH} LIKE 'DCIM/%' AND ${MediaStore.Files.FileColumns.IS_PENDING} = 0"
+
+    /** Photos and videos already on a computer and still on this phone, with their sizes. There's no list of each one:
+     *  everything up to the mark was copied, except what was too big. Changed since (edited): above the mark again. */
+    fun sent(): List<Pair<android.net.Uri, Long>> {
+        val last = if (::app.isInitialized) prefs().getLong(markKey, 0) else 0
+        if (last <= 0) return emptyList()  // never backed up
+        val out = ArrayList<Pair<android.net.Uri, Long>>()
+        app.contentResolver.query(MediaStore.Files.getContentUri("external"), arrayOf(MediaStore.Files.FileColumns._ID,
+            MediaStore.Files.FileColumns.MEDIA_TYPE, MediaStore.Files.FileColumns.SIZE),
+            "$markCol <= ? AND $CAMERA AND ${MediaStore.Files.FileColumns.SIZE} <= $MAX", arrayOf(last.toString()), null)?.use { c ->
+            while (c.moveToNext()) out += ContentUris.withAppendedId(if (c.getInt(1) == 3) MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+                else MediaStore.Images.Media.EXTERNAL_CONTENT_URI, c.getLong(0)) to c.getLong(2)
         }
         return out
     }
