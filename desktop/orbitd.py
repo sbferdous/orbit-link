@@ -1046,9 +1046,9 @@ class Laptop:
                         "artist": ", ".join(md.get("xesam:artist", []) or []), "album": md.get("xesam:album", "") or "",
                         "pos": int(props.get("Position", 0) or 0) // 1000, "len": int(md.get("mpris:length", 0) or 0) // 1000,
                         # Spotify gives a web address, browsers a file
-                        "art": hashlib.sha256(art.encode()).hexdigest()[:12] if art.startswith(("file://", "https://", "http://")) else "",
+                        "art": hashlib.sha256(f"{art} {cover_stamp(art)}".encode()).hexdigest()[:12] if art.startswith(("file://", "https://", "http://")) else "",
                         "seek": bool(props.get("CanSeek")) and bool(md.get("mpris:trackid"))}
-                self.art_urls[item["art"]] = art
+                self.art_urls[item["art"]] = (art, cover_stamp(art))
                 found.append(item)
                 if item["status"] == "Playing":
                     break
@@ -1063,7 +1063,7 @@ class Laptop:
     async def media_art(self, aid):
         """The laptop player's cover (by the id in stats media.art) as a small base64 JPEG."""
         try:
-            data = await asyncio.to_thread(cover_jpeg, self.art_urls.get(str(aid or ""), ""))
+            data = await asyncio.to_thread(cover_jpeg, *self.art_urls.get(str(aid or ""), ("",)))
         except Exception:  # noqa: BLE001 -- a missing or odd cover just shows the note icon
             data = ""
         return {"id": aid, "data": data}
@@ -1258,8 +1258,17 @@ class Laptop:
                 "media": media, "screen": screen}
 
 
+def cover_stamp(url):
+    """When a cover that is a file last changed: some players write every song's cover over the same one."""
+    u = urllib.parse.urlsplit(url)
+    try:
+        return os.stat(urllib.parse.unquote(u.path)).st_mtime_ns if u.scheme == "file" else 0
+    except OSError:
+        return 0
+
+
 @functools.lru_cache(maxsize=8)
-def cover_jpeg(url):
+def cover_jpeg(url, stamp=0):  # stamp: only so a rewritten file isn't answered from the cache
     """A player's cover (a file or web address) -> base64 JPEG, at most 320 px. Raises when it can't (not cached)."""
     import gi
     gi.require_version("GdkPixbuf", "2.0")

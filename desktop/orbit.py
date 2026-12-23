@@ -4091,7 +4091,7 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
 
     def mirror(self):
         if self.mirror_proc:
-            return self.toast("The mirror window is already open")
+            return self.toast("The phone's window is already open: look in your taskbar or other workspaces")
         if not self.settings["mirror_adb"]:  # Orbit Link's own link: nothing to set up
             if not self.ph["online"]:
                 return self.toast("Open Orbit Link on the phone first")

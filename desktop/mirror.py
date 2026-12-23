@@ -165,7 +165,8 @@ class Window(Adw.ApplicationWindow):
 
     def greeted(self, stream, res):  # every connection starts with a snapshot line; the window's name is in it
         try:
-            self.set_title(json.loads(stream.read_line_finish_utf8(res)[0]).get("name") or "Phone")
+            w = str(json.loads(stream.read_line_finish_utf8(res)[0]).get("name") or "Phone").split()
+            self.set_title(" ".join(w[:1] + w[2:] if len(w) > 1 and w[0].lower() == w[1].lower() else w))  # maker said twice
         except (GLib.Error, ValueError, TypeError):
             return self.stopped("Orbit Link's background service stopped")
         self.read(5, self.header)
