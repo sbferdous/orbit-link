@@ -13,6 +13,8 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.wrapContentWidth
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -91,7 +93,7 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -154,10 +156,8 @@ fun DashboardScreen(openMonitor: () -> Unit, openScreen: () -> Unit) {
                 "% · ${st.optJSONObject("mem")?.optInt("pct") ?: 0}% RAM", st.optInt("cpu") / 100f, false, openMonitor)
         }
         Media(st.optJSONObject("media"))
-        Row(Modifier.fillMaxWidth().weight(1f), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Controls(st)
-            QuickActions(Modifier.weight(1.3f).fillMaxHeight(), st)
-        }
+        Controls(st)
+        QuickActions(Modifier.fillMaxWidth().weight(1f), st)
         OtherPhones(compact = true)
     }
 }
@@ -502,7 +502,7 @@ fun Pill(modifier: Modifier, icon: ImageVector, label: String, primary: Boolean 
     }
 }
 
-/** Two by two; each lights up only while the laptop is actually in that state. */
+/** In one row; each lights up only while the laptop is actually in that state. */
 @Composable
 private fun QuickActions(modifier: Modifier, st: JSONObject) {
     var sleep by remember { mutableStateOf(false) }
@@ -522,7 +522,7 @@ private fun QuickActions(modifier: Modifier, st: JSONObject) {
     )
     val shape = RoundedCornerShape(Orbit.Radius)
     Column(modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        for (pair in actions.chunked(2)) Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        for (pair in actions.chunked(4)) Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             for ((icon, lab, act) in pair) {
                 val (label, on) = lab
                 Column(
@@ -551,74 +551,81 @@ private fun QuickActions(modifier: Modifier, st: JSONObject) {
     )
 }
 
-/** Volume, and brightness when the laptop has a screen it can dim: Volume takes the room when it hasn't. */
+/** Volume, and brightness when the laptop has a screen it can dim: wide bars, as in the phone's quick settings. */
 @Composable
-private fun RowScope.Controls(st: JSONObject) {
+private fun Controls(st: JSONObject) {
     val vol = st.optJSONObject("volume")
     val muted = vol?.optBoolean("muted") == true
-    val bright = !st.isNull("brightness")
-    Level(Modifier.weight(if (bright) .5f else 1f).fillMaxHeight(),
-        if (muted) Icons.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp, "Volume", vol?.optInt("pct", 0) ?: 0, muted,
+    Level(if (muted) Icons.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp, "Volume", vol?.optInt("pct", 0) ?: 0, muted,
         if (muted) "Unmute" else "Mute", { OrbitLink.act(JSONObject().put("t", "run").put("cmd", "mute"), "Sound toggled") }) {
         OrbitLink.send(JSONObject().put("t", "volume").put("v", it))
     }
-    if (bright) Level(Modifier.weight(.5f).fillMaxHeight(), Icons.Rounded.BrightnessMedium, "Brightness", st.optInt("brightness")) {
+    if (!st.isNull("brightness")) Level(Icons.Rounded.BrightnessMedium, "Brightness", st.optInt("brightness")) {
         OrbitLink.send(JSONObject().put("t", "brightness").put("v", it.coerceAtLeast(1)))
     }
 }
 
 /**
- * A level you drag up or down, as in the phone's own control centre: the fill is the level. Like a slider, it ignores
- * the laptop's 2-second stats while the finger is on it. A tap does `onTap`, or without one sets the level where it lands.
+ * A level you slide sideways: the light fill is the level. Like a slider, it ignores the laptop's 2-second stats while
+ * the finger is on it. Tapping the icon does `onIcon` (mute); tapping elsewhere sets the level where it lands.
  */
 @Composable
-private fun Level(modifier: Modifier, icon: ImageVector, label: String, value: Int, dim: Boolean = false,
-                  tapLabel: String? = null, onTap: (() -> Unit)? = null, onChange: (Int) -> Unit) {
+private fun Level(icon: ImageVector, label: String, value: Int, dim: Boolean = false,
+                  iconLabel: String? = null, onIcon: (() -> Unit)? = null, onChange: (Int) -> Unit) {
     var dragging by remember { mutableStateOf(false) }
     var local by remember { mutableFloatStateOf(value.toFloat()) }
     if (!dragging) local = value.toFloat()
     var lastSent by remember { mutableIntStateOf(-1) }
-    var h by remember { mutableIntStateOf(1) }
+    var w by remember { mutableIntStateOf(1) }
     val haptic = LocalHapticFeedback.current
     // the gesture handlers outlive recompositions (stats every 2 s): they read the newest callbacks
     val change by rememberUpdatedState(onChange)
-    val tapped by rememberUpdatedState(onTap)
+    val iconTap by rememberUpdatedState(onIcon)
     fun set(v: Float, final: Boolean = false) {
         local = v.coerceIn(0f, 100f)
         val i = local.toInt()
         if (final || kotlin.math.abs(i - lastSent) >= 2) { lastSent = i; change(i) }
     }
-    fun tap(y: Float) {
-        haptic.performHapticFeedback(HapticFeedbackType.VirtualKey)
-        val t = tapped
-        if (t != null) t() else set((1f - y / h) * 100f, final = true)
-    }
+    val iconEnd = with(androidx.compose.ui.platform.LocalDensity.current) { 52.dp.toPx() }
     val frac = local / 100f
-    val fill = if (dim) Orbit.Dim else Orbit.Text
     val shape = RoundedCornerShape(Orbit.Radius)
     Box(
-        modifier.clip(shape).background(Orbit.Surface).border(1.dp, Orbit.Line, shape)
-            .onSizeChanged { h = it.height.coerceAtLeast(1) }
+        Modifier.fillMaxWidth().height(54.dp).clip(shape).background(Orbit.Surface).border(1.dp, Orbit.Line, shape)
+            .onSizeChanged { w = it.width.coerceAtLeast(1) }
             .pointerInput(Unit) {
-                detectVerticalDragGestures(
+                detectHorizontalDragGestures(
                     onDragStart = { dragging = true },
                     onDragEnd = { dragging = false; set(local, final = true) },
                     onDragCancel = { dragging = false; set(local, final = true) },
-                ) { change, dy -> change.consume(); set(local - dy / h * 100f) }
+                ) { ch, dx -> ch.consume(); set(local + dx / w * 100f) }
             }
-            .pointerInput(Unit) { detectTapGestures { tap(it.y) } }
+            .pointerInput(Unit) {
+                detectTapGestures { o ->
+                    haptic.performHapticFeedback(HapticFeedbackType.VirtualKey)
+                    val t = iconTap
+                    if (t != null && o.x < iconEnd) t() else set(o.x / w * 100f, final = true)
+                }
+            }
             .semantics(mergeDescendants = true) {
                 contentDescription = label
                 progressBarRangeInfo = ProgressBarRangeInfo(local, 0f..100f)
                 setProgress { set(it, final = true); true }
-                if (onTap != null) onClick(tapLabel) { onTap(); true }
+                if (onIcon != null) onClick(iconLabel) { onIcon(); true }
             },
     ) {
-        Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().fillMaxHeight(frac).background(fill))
-        Text("${local.toInt()}%", Modifier.align(Alignment.TopCenter).padding(top = 10.dp), fontFamily = Orbit.Mono,
-            color = if (frac > .85f) Orbit.Navy else Orbit.Dim, style = MaterialTheme.typography.labelMedium, maxLines = 1)
-        Icon(icon, null, Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp).size(22.dp),
-            tint = if (frac > .12f) Orbit.Navy else Orbit.Text)
+        @Composable
+        fun ink(m: Modifier, on: Color, off: Color) = Row(m.fillMaxHeight().padding(horizontal = 16.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Icon(icon, null, Modifier.size(22.dp), tint = on)
+            Text(label, Modifier.padding(start = 12.dp).weight(1f), color = on, style = MaterialTheme.typography.titleSmall, maxLines = 1)
+            Text("${local.toInt()}%", fontFamily = Orbit.Mono, color = off, style = MaterialTheme.typography.labelMedium, maxLines = 1)
+        }
+        val full = with(androidx.compose.ui.platform.LocalDensity.current) { w.toDp() }
+        ink(Modifier.fillMaxWidth(), Orbit.Text, Orbit.Dim)
+        // the same words in dark ink, cut to the light fill: the colour flips exactly at the fill's edge
+        Box(Modifier.fillMaxHeight().fillMaxWidth(frac).clipToBounds().background(if (dim) Orbit.Dim else Orbit.Text)) {
+            ink(Modifier.wrapContentWidth(Alignment.Start, unbounded = true).width(full), Orbit.Navy, Orbit.Navy)
+        }
     }
 }
 

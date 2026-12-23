@@ -251,6 +251,7 @@ object OrbitLink {
         laptopName.value = "ThinkPad"
         stats.value = JSONObject().put("model", "ThinkPad T480").put("cpu", 7)
             .put("battery", JSONObject().put("pct", 81).put("status", "Discharging"))
+            .put("volume", JSONObject().put("pct", 62).put("muted", false)).put("brightness", 70)
             .put("mem", JSONObject().put("pct", 41))
             .put("media", JSONObject().put("player", "demo").put("title", "Half Past Ten").put("artist", "The Sample Band")
                 .put("album", "Made Up").put("status", "Playing").put("len", 201000).put("pos", 13000))
