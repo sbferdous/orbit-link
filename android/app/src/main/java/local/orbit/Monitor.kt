@@ -87,7 +87,7 @@ fun MonitorScreen() {
                 Text("Monitor", style = MaterialTheme.typography.titleLarge)
                 if (s != null) {
                     val up = s.optLong("uptime")
-                    Text("${s.optString("host")} · up ${up / 3600}h ${up % 3600 / 60}m · ${s.optInt("tasks")} tasks",
+                    Text(listOf(s.optString("host"), "up ${up / 3600}h ${up % 3600 / 60}m", "${s.optInt("tasks")} tasks").filter { it.isNotEmpty() }.joinToString(" · "),
                         color = Orbit.Dim, style = MaterialTheme.typography.labelMedium)
                 }
             }
