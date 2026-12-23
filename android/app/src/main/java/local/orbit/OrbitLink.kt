@@ -603,7 +603,9 @@ object OrbitLink {
     }
 
     // ---------- wallpaper ----------
-    fun canReadWallpaper() = Build.VERSION.SDK_INT < 30 || Environment.isExternalStorageManager()
+    fun canReadWallpaper() = Build.VERSION.SDK_INT < 30 || Environment.isExternalStorageManager() &&
+        // from Android 14 the picture also counts as a photo: with all files but not all photos, reading it throws
+        (Build.VERSION.SDK_INT < 34 || app.checkSelfPermission("android.permission.READ_MEDIA_IMAGES") == android.content.pm.PackageManager.PERMISSION_GRANTED)
 
     @Suppress("MissingPermission")
     private fun wallpaper(): Bitmap? {

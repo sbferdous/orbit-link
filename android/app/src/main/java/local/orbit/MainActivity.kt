@@ -1,5 +1,6 @@
 package local.orbit
 
+import android.os.Build
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
@@ -375,12 +376,14 @@ private fun SettingsSheet(openTour: () -> Unit, onDismiss: () -> Unit) {
             } else {
                 ListItem(
                     headlineContent = { Text("Allow wallpaper access") },
-                    supportingContent = { Text("Android only shares the wallpaper with apps that have file access") },
+                    supportingContent = { Text(if (Build.VERSION.SDK_INT >= 30 && android.os.Environment.isExternalStorageManager())
+                        "Also needs your photos: tap, then Permissions → Photos and videos → Allow all"
+                        else "Android only shares the wallpaper with apps that have file access") },
                     leadingContent = { BadgeIcon(Icons.Rounded.Wallpaper) }, colors = colors,
                     modifier = Modifier.clip(RoundedCornerShape(16.dp)).clickableRow {
-                        ctx.startActivity(
-                            Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:${ctx.packageName}"))
-                        )
+                        ctx.startActivity(Intent(
+                            if (Build.VERSION.SDK_INT >= 30 && android.os.Environment.isExternalStorageManager()) Settings.ACTION_APPLICATION_DETAILS_SETTINGS
+                            else Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:${ctx.packageName}")))
                     },
                 )
             }
