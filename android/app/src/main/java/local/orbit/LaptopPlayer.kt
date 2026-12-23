@@ -173,7 +173,13 @@ private fun arrived(m: JSONObject) = seen.getOrPut(m) { System.currentTimeMillis
  *  graph doesn't count the reading twice. */
 internal fun assume(change: (JSONObject) -> Unit) {
     if (Demo.on) return  // the made-up laptop answers at once by itself
-    OrbitLink.stats.value = OrbitLink.stats.value?.let { JSONObject(it.toString()).also(change).put("assumed", true) }
+    OrbitLink.stats.value = OrbitLink.stats.value?.let { old ->
+        JSONObject(old.toString()).also(change).put("assumed", true).also { new ->
+            val m = old.optJSONObject("media")
+            val n = new.optJSONObject("media")
+            if (m != null && n != null && m.toString() == n.toString()) seen[n] = arrived(m)  // the same song, the same moment
+        }
+    }
 }
 
 /** A button for the computer's player: sent, and shown without waiting. */

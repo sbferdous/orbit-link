@@ -180,7 +180,14 @@ object OrbitLink {
     }
 
     fun pair(info: PairInfo, done: (Boolean, String) -> Unit) {
+        val was = state.value
         state.value = LinkState.Connecting
+        /** It didn't work: back to the computer paired before, if there is one. */
+        fun failed() {
+            if (prefs().getString("token", null) == null) state.value = LinkState.Unpaired
+            else if (ws != null) state.value = was
+            else { state.value = LinkState.Offline; connect() }
+        }
         val req = Request.Builder().url("wss://${info.host}:${info.port}/").build()
         var viaCore: String? = null  // the computer's core id, when pairing went through a tunnel
         fun ask(socket: WebSocket) {
@@ -207,14 +214,14 @@ object OrbitLink {
                     connect()
                     LinkService.start(app)
                 } else {
-                    state.value = LinkState.Unpaired
+                    failed()
                     done(false, "The code was wrong or expired. Make a new one on the computer.")
                 }
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                if (viaCore == null && info.join.isNotEmpty()) return pairOverCore(info, this, { viaCore = it }, ::ask, done)
-                state.value = LinkState.Unpaired
+                if (viaCore == null && info.join.isNotEmpty()) return pairOverCore(info, this, { viaCore = it }, ::ask, ::failed, done)
+                failed()
                 done(false, "Couldn't reach the computer: ${t.message ?: "network error"}")
             }
         }
@@ -226,18 +233,18 @@ object OrbitLink {
      * then pair the usual way, with the QR's code, inside a tunnel. Works wherever both have internet.
      */
     private fun pairOverCore(info: PairInfo, listener: WebSocketListener, via: (String) -> Unit, ask: (WebSocket) -> Unit,
-                             done: (Boolean, String) -> Unit) {
+                             failed: () -> Unit, done: (Boolean, String) -> Unit) {
         val id = Uri.parse(info.join).getQueryParameter("i") ?: ""
         Core.join(info.join) { ok, msg ->
             if (!ok) {
-                state.value = LinkState.Unpaired
+                failed()
                 return@join done(false, msg)
             }
             scope.launch {
                 val s = CoreSocket(listener)
                 val t = runCatching { Core.node!!.openTunnel(id, s) }.getOrNull()
                 if (t == null) {
-                    state.value = LinkState.Unpaired
+                    failed()
                     return@launch done(false, "Couldn't reach the computer")
                 }
                 via(id)

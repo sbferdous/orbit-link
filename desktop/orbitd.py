@@ -1568,6 +1568,8 @@ TO_PHONE = {"sms_threads", "sms_thread", "sms_send", "ring", "ring_stop", "notif
             "adb_wifi", "gallery", "photo", "calls", "call", "albums", "app_icons", "contact_photos", "files", "pull",
             "backup", "timer", "alarm", "stream_vol", "storage_detail", "storage_settings", "cleanup", "cleanup_free",
             "saver", "wifi_scan", "wifi_allow", "wifi_pick", "net_panel"}
+PHONE_READS = {"sms_threads", "sms_thread", "calls", "gallery", "albums", "photo", "app_icons", "contact_photos", "files",
+               "phone_stats", "storage_detail", "cleanup", "wifi_scan"}  # their answers belong to the phone asked
 
 
 def art_path(art_id):
@@ -2455,7 +2457,11 @@ class Hub:
         if t == "battery_log":  # the shown phone's charge: [[unix time, percent, charging], ...]
             return {"ok": True, "log": read_json(BATLOG, {}).get(self.cur or "", [])}
         if t in TO_PHONE:
-            return await self.ask({k: v for k, v in m.items() if k != "id"})
+            was = self.cur
+            r = await self.ask({k: v for k, v in m.items() if k != "id"})
+            if t in PHONE_READS and self.cur != was:  # it's the other phone's: a reply to it would go to this one
+                return {"ok": False, "msg": "Switched to another phone"}
+            return r
         if t in ("notes", "note_save", "note_delete"):
             return await self.notes_op(m, False)
         if t in BOARD_OPS:

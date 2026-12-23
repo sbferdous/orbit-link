@@ -1124,6 +1124,7 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
             if m.get("cur") != getattr(self, "cur_phone", m.get("cur")):
                 GLib.idle_add(lambda: self.switched_phone() and False)
             self.cur_phone = m.get("cur")
+            was = (ph.get("online"), ph.get("name"))
             ph.update(online=m.get("online"), name=m.get("name", ""), ip=m.get("ip", ""), info=m.get("info") or {},
                       media=m.get("media"), awake=m.get("awake", False),
                       notifs={n["key"]: n for n in m.get("notifs") or []},
@@ -1135,7 +1136,7 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
             if ph["online"] and self.apps:
                 self.later("icons", self.fetch_app_icons, 1500)
             self.poll_phone(force=True)
-            if ph["online"]:  # ahead of time, so the page opens with them in it
+            if ph["online"] and was != (ph["online"], ph["name"]):  # it just came: ahead of time, so the page opens full
                 self.later("sms", self.load_threads, 0 if self.stack.get_visible_child_name() == "messages" else 1500)
                 self.later("calls", self.load_calls, 1500)
         elif t == "phones":
@@ -2930,7 +2931,10 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
     def load_apps(self):
         """The page answers at once: last time's list, or what is missing. The phone is looked for meanwhile (that
         takes seconds when wireless debugging is off) and the page follows what turns up."""
-        cached = self.settings.get("apps_cache") or []
+        mine_phone = not self.ph["name"] or self.settings.get("apps_phone") in (None, self.ph["name"])
+        cached = (self.settings.get("apps_cache") or []) if mine_phone else []
+        if not mine_phone:
+            self.apps = []
         if cached:
             self.apps = cached
             self.render_apps()
@@ -2962,6 +2966,7 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
                 return
             self.apps = apps
             self.save("apps_cache", apps)
+            self.save("apps_phone", self.ph["name"])
             self.save("apps_seen", True)
             self.render_apps()
             self.apps_stack.set_visible_child_name("grid")

@@ -13,6 +13,7 @@ import android.os.Build
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 import android.widget.Toast
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
@@ -71,6 +72,8 @@ class ClipSendActivity : Activity() {
             if (up) PhoneSide.sendClip(text)
             say(if (up) "Copied to the computer's clipboard" else "Couldn't reach the computer")
             finish()
+            delay(500)  // it has to go out first
+            if (!OrbitLink.foreground) OrbitLink.onForeground(false)
         }
     }
 }

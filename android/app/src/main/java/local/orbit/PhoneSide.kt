@@ -522,7 +522,7 @@ object PhoneSide {
         val n = data.size - off
         f.got += n
         if (f.got > f.size) { drop(fid); return }
-        f.out.write(data, off, n)
+        if (runCatching { f.out.write(data, off, n) }.isFailure) { drop(fid); return }  // full storage
         Transfers.progress(fid, f.got)
     }
 
@@ -595,7 +595,10 @@ object PhoneSide {
                 JSONObject().put("ok", listener != null)
             }
             "notif_action" -> JSONObject().put("ok", runAction(m.optString("key"), m.optInt("index")))
-            "media_ctl" -> JSONObject().put("ok", media(m.optString("a")))
+            "media_ctl" -> JSONObject().put("ok", media(m.optString("a"))).also {
+                // the window already shows the change: tell it again what is true, in case the player ignored it
+                worker.postDelayed({ lastMedia = ""; runCatching { sendMedia() } }, 500)
+            }
             "clip_set" -> { setClip(m.optString("text")); JSONObject().put("ok", true) }
             "phone_stats" -> PhoneControls.stats()
             "ringer" -> PhoneControls.ringer(m.optString("mode"))
