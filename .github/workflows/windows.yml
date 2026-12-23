@@ -45,7 +45,6 @@ jobs:
             $p = Start-Process dist\windows\bin\OrbitLink.exe -ArgumentList '-I',"dist\windows\desktop\$f.py",'--selftest' -Wait -PassThru
             "$f $($p.ExitCode)"; if ($p.ExitCode -ne 0) { exit 1 }
           }
-          Get-ChildItem dist\windows -Recurse -Filter __pycache__ | Remove-Item -Recurse -Force
       - name: Installer
         shell: pwsh
         run: |

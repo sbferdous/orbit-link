@@ -142,6 +142,10 @@ def main(root, engine, core, out):
     for h in ("gspawn-win64-helper.exe", "gspawn-win64-helper-console.exe"):
         if os.path.exists(os.path.join(root, "bin", h)):
             cp(os.path.join(root, "bin", h), os.path.join(b, h))
+    # Program Files is read-only, so Python could never keep its translated files: ship them, or every start does it again
+    if sys.version_info[:2] != tuple(map(int, ver.removeprefix("python").split("."))):
+        sys.exit(f"run this with {ver}, the version in the bundle")
+    subprocess.run([sys.executable, "-m", "compileall", "-q", "-j0", "--invalidation-mode", "unchecked-hash", os.path.join(out, "lib"), os.path.join(out, "desktop")])
     size = sum(os.path.getsize(os.path.join(d, f)) for d, _s, fs in os.walk(out) for f in fs)
     print(f"{out}: {size // 2 ** 20} MB, {len(os.listdir(b))} files in bin")
 

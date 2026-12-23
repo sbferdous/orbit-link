@@ -270,24 +270,35 @@ fun DashboardScreen(openMonitor: () -> Unit, openScreen: () -> Unit) {
     val wash = homeWash()
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val short = maxHeight < 560.dp  // a small phone: a smaller laptop, and the volume stays in Controls
-        Column(Modifier.fillMaxSize().padding(horizontal = 16.dp).padding(bottom = PEEK + 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp),
-            horizontalAlignment = Alignment.CenterHorizontally) {
-            Box(Modifier.fillMaxWidth(if (short) .45f else 1f)) { LaptopDrawing(st.optString("model"), st.optBoolean("screen"), openScreen) }
-            Dock(dock, panel) { chosen = it }
-            PanelHost(panel, dock.size, bare = panel == MUSIC && Orbit.wash == "music" && wash != null, { chosen = it }, Modifier.weight(1f)) { p ->
+        val wide = maxWidth > maxHeight  // held sideways, or a tablet: the computer beside the panel
+        val peek = if (wide && maxHeight < 480.dp) 30.dp else PEEK
+        val panels: @Composable (Modifier) -> Unit = { size ->
+            PanelHost(panel, dock.size, bare = panel == MUSIC && Orbit.wash == "music" && wash != null, { chosen = it }, size) { p ->
                 when (p) {
                     BATTERY -> BatteryPanel(bat)
                     1 -> SystemPanel(openMonitor)
                     MUSIC -> MusicPanel(media)
-                    3 -> ControlsPanel(st, !loud || short, short)
+                    3 -> ControlsPanel(st, !loud || short || wide, short)
                     else -> NotesPanel()
                 }
             }
+        }
+        if (wide) Row(Modifier.fillMaxSize().padding(horizontal = 16.dp).padding(bottom = peek + 8.dp), horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.weight(.42f)) { LaptopDrawing(st.optString("model"), st.optBoolean("screen"), openScreen) }
+            Column(Modifier.weight(.58f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Dock(dock, panel) { chosen = it }
+                panels(Modifier.weight(1f))
+            }
+        } else Column(Modifier.fillMaxSize().padding(horizontal = 16.dp).padding(bottom = PEEK + 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally) {
+            Box(Modifier.fillMaxWidth(if (short) .45f else 1f)) { LaptopDrawing(st.optString("model"), st.optBoolean("screen"), openScreen) }
+            Dock(dock, panel) { chosen = it }
+            panels(Modifier.weight(1f))
             AnimatedVisibility(loud && !short, enter = expandVertically(spring(.85f, 300f)) + fadeIn(tween(260, 90)), exit = shrinkVertically(spring(1f, 300f)) + fadeOut(tween(140))) {
                 VolumeBar(st, playing)
             }
         }
-        Drawer(st, openMonitor, openScreen)
+        Drawer(st, peek, openMonitor, openScreen)
     }
 }
 
@@ -841,7 +852,7 @@ internal fun shortcuts(st: JSONObject, openMonitor: () -> Unit, openScreen: () -
 private fun shadeAlpha() = if (Orbit.dark) .72f else .4f
 
 @Composable
-private fun Drawer(st: JSONObject, openMonitor: () -> Unit, openScreen: () -> Unit) {
+private fun Drawer(st: JSONObject, peek: androidx.compose.ui.unit.Dp, openMonitor: () -> Unit, openScreen: () -> Unit) {
     var ask by remember { mutableStateOf<Triple<String, String, () -> Unit>?>(null) }
     val all = shortcuts(st, openMonitor, openScreen) { q, yes, act -> ask = Triple(q, yes, act) }
     ask?.let { (q, yes, act) ->
@@ -861,7 +872,7 @@ private fun Drawer(st: JSONObject, openMonitor: () -> Unit, openScreen: () -> Un
         val rows = (shown.size + 3) / 4
         val cellH = 84.dp
         val tall = minOf(maxHeight - 40.dp, 30.dp + cellH * maxOf(rows, 1) + 60.dp + if (edit && spare.isNotEmpty()) 86.dp else 0.dp)
-        val travel = with(LocalDensity.current) { (tall - PEEK).toPx() }
+        val travel = with(LocalDensity.current) { (tall - peek).toPx() }
         val up = remember { Animatable(0f) }  // 0: only the first row peeks out, 1: open
         fun go(open: Boolean, v: Float = 0f) {
             if (!open) edit = false

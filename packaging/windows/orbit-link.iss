@@ -66,6 +66,8 @@ Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""O
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""Orbit Link"" dir=in action=allow program=""{app}\bin\orbit-engine.exe"" profile=private,domain enable=yes"; Flags: runhidden
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""Orbit Link"" dir=in action=block program=""{app}\bin\OrbitLink.exe"" profile=public enable=yes"; Flags: runhidden
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""Orbit Link"" dir=in action=block program=""{app}\bin\orbit-engine.exe"" profile=public enable=yes"; Flags: runhidden
+; a first run nobody sees: Windows' virus scan of the new files happens here, not while someone waits for the window
+Filename: "{app}\bin\OrbitLink.exe"; Parameters: "-I ""{app}\desktop\orbit.py"" --selftest"; StatusMsg: "Getting ready for the first start…"; Flags: runhidden
 Filename: "{app}\bin\OrbitLink.exe"; Description: "Start Orbit Link"; Flags: nowait postinstall skipifsilent runasoriginaluser
 
 [UninstallRun]

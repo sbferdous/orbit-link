@@ -63,10 +63,13 @@ fn main() {
         let r = second::install(&std::env::args().nth(2).unwrap_or_default());
         std::process::exit(match r { Ok(_) => 0, Err(e) => { eprintln!("{e}"); 1 } });
     }
+    if std::env::args().nth(1).as_deref() == Some("--second-off") { let _ = second::off(); return }
     if std::env::args().nth(1).as_deref() == Some("--restore") {
+        let _ = second::off();
         return awake::recover(); // the uninstaller: put the lid setting back
     }
     awake::recover();
+    let _ = second::off(); // left on when the PC or Orbit Link stopped: windows would open where nobody sees them
     // quick things (mouse, pen, volume) keep their order on one thread; slow ones (app list, covers) get another
     let lane = |name: &str| {
         let (tx, rx) = mpsc::channel::<Value>();

@@ -429,7 +429,7 @@ SIZES = ((2400, 1080), (2340, 1080), (2220, 1080), (3120, 1440), (2560, 1440), (
 
 def second_there():
     """Windows: is the pretend screen set up?"""
-    out = out_run("powershell", "-NoProfile", "-Command", "(Get-PnpDevice -Class Display -PresentOnly | ? FriendlyName -like 'Virtual Display Driver*').Count")
+    out = out_run("powershell", "-NoProfile", "-Command", "@(Get-PnpDevice -Class Display -PresentOnly | ? FriendlyName -like 'Virtual Display Driver*').Count")
     return out.strip() not in ("", "0")
 
 

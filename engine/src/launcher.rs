@@ -44,7 +44,10 @@ fn main() {
         }
         Some("-I") => {}
         _ => {
-            { let (m, taken) = mutex(); if !taken { drop(m.map(|h| unsafe { let _ = windows::Win32::Foundation::CloseHandle(h); })); let _ = run(&["--service"]); } }
+            if front(&exe) { return }
+            { let (m, taken) = mutex(); if !taken { // a fresh start: no window may open on a phone screen left over from before
+                let _ = std::process::Command::new(bin.join("orbit-engine.exe")).arg("--second-off").creation_flags(0x0800_0000).status(); }
+              if !taken { drop(m.map(|h| unsafe { let _ = windows::Win32::Foundation::CloseHandle(h); })); let _ = run(&["--service"]); } }
             let mut v = vec!["-I".to_string(), code.join("orbit.py").to_string_lossy().into_owned()];
             v.append(&mut args);
             args = v;
@@ -65,4 +68,33 @@ fn main() {
         Some(c) => std::process::exit(c),
         None => unsafe { MessageBoxW(None, w!("Some of Orbit Link's files are missing. Install it again to repair it."), PCWSTR(w!("Orbit Link").as_ptr()), MB_ICONERROR); },
     }
+}
+
+/// Already open? Then that window comes forward instead of a second one (Linux does this by itself).
+#[cfg(windows)]
+fn front(exe: &std::path::Path) -> bool {
+    use windows::core::{w, PWSTR};
+    use windows::Win32::Foundation::{CloseHandle, HWND};
+    use windows::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION};
+    use windows::Win32::UI::WindowsAndMessaging::{FindWindowExW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, SetForegroundWindow, ShowWindow, SW_RESTORE};
+    let mut at: Option<HWND> = None;
+    unsafe {
+        while let Ok(h) = FindWindowExW(None, at, None, w!("Orbit Link")) {
+            if h.is_invalid() { break }
+            at = Some(h);
+            let mut pid = 0;
+            GetWindowThreadProcessId(h, Some(&mut pid));
+            let Ok(p) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { continue };
+            let (mut path, mut n) = ([0u16; 1024], 1024u32);
+            let ours = QueryFullProcessImageNameW(p, PROCESS_NAME_WIN32, PWSTR(path.as_mut_ptr()), &mut n).is_ok()
+                && String::from_utf16_lossy(&path[..n as usize]).eq_ignore_ascii_case(&exe.to_string_lossy());
+            let _ = CloseHandle(p);
+            if ours && IsWindowVisible(h).as_bool() {
+                if IsIconic(h).as_bool() { let _ = ShowWindow(h, SW_RESTORE); }
+                let _ = SetForegroundWindow(h);
+                return true;
+            }
+        }
+    }
+    false
 }
