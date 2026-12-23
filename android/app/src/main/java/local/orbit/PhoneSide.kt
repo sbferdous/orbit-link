@@ -191,7 +191,9 @@ object PhoneSide {
         OrbitLink.send(JSONObject().put("t", "notifs").put("items", items))
     }
 
-    private fun reply(key: String, text: String): Boolean {
+    fun dismiss(key: String) { listener?.cancelNotification(key) }
+
+    fun reply(key: String, text: String): Boolean {
         val sbn = active[key] ?: return false
         val action = sbn.notification.actions?.firstOrNull { !it.remoteInputs.isNullOrEmpty() } ?: return false
         val intent = Intent()

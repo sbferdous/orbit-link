@@ -70,7 +70,8 @@ val WASHES = listOf("music", "wallpaper", "plain")
 object Orbit {
     var mode by mutableStateOf("system")
     var sysDark by mutableStateOf(true)
-    val dark get() = mode == "dark" || (mode == "system" && sysDark)
+    var desk by mutableStateOf(false)  // Desk mode is in front: always dark, whatever the rest of the app wears
+    val dark get() = desk || mode == "dark" || (mode == "system" && sysDark)
     val look get() = if (dark) DARK else LIGHT
 
     private fun prefs(ctx: Context) = ctx.getSharedPreferences("orbit", Context.MODE_PRIVATE)

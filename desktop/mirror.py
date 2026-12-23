@@ -43,13 +43,55 @@ import gi  # noqa: E402
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-gi.require_version("Gst", "1.0")
-from gi.repository import Adw, Gdk, Gio, GLib, Gst, Gtk  # noqa: E402
+from gi.repository import Adw, Gdk, Gio, GLib, Gtk  # noqa: E402
 
-SOCK = os.path.join(GLib.get_user_runtime_dir(), "orbit", "orbitd.sock")
+try:
+    gi.require_version("Gst", "1.0")
+    from gi.repository import Gst
+except (ImportError, ValueError):  # Windows: h264.py decodes instead
+    Gst = None
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))  # python -I leaves the script's folder out
+import place  # noqa: E402
 KEYS = {"Return": "enter", "KP_Enter": "enter", "BackSpace": "backspace", "Delete": "delete", "Tab": "tab", "Left": "left",
         "Right": "right", "Up": "up", "Down": "down", "Home": "linestart", "End": "lineend"}
 DECODERS = ("avdec_h264", "openh264dec", "vah264dec", "vaapih264dec")
+
+
+class Pictures:
+    """Where the phone's pictures go: GStreamer when it has a GTK sink, else openh264 (h264.py)."""
+
+    def __init__(self, win):
+        self.win, self.pipe, self.dec = win, None, None
+        if Gst:
+            Gst.init(None)
+            self.pipe = pipeline()
+        if self.pipe:
+            sink = self.pipe.get_by_name("sink")
+            self.src = self.pipe.get_by_name("src")
+            win.pic.set_paintable(sink.get_property("paintable"))
+            sink.get_static_pad("sink").add_probe(Gst.PadProbeType.BUFFER, lambda *_: win.decoded() or Gst.PadProbeReturn.OK)
+            bus = self.pipe.get_bus()
+            bus.add_signal_watch()
+            bus.connect("message::error", lambda _b, m: win.stopped(m.parse_error()[0].message))
+            self.pipe.set_state(Gst.State.PLAYING)
+            return
+        import h264
+        self.h264, self.dec = h264, h264.Decoder()  # OSError or TypeError when there is no openh264 either
+
+    def push(self, data):
+        if self.pipe:
+            return self.src.emit("push-buffer", Gst.Buffer.new_wrapped(data))
+        pic = self.dec and self.dec.decode(data)
+        if pic:
+            self.win.pic.set_paintable(self.h264.texture(pic))
+            self.win.decoded()
+
+    def stop(self):
+        if self.pipe:
+            self.pipe.set_state(Gst.State.NULL)
+        if self.dec:
+            self.dec = self.dec.close()
 
 
 def pipeline():
@@ -94,27 +136,19 @@ class Window(Adw.ApplicationWindow):
         self.set_content(view)
         self.controls()
 
-        Gst.init(None)
-        self.pipe = pipeline()
-        if not self.pipe:
+        self.show = None
+        try:
+            self.show = Pictures(self)
+        except (OSError, TypeError):
             return self.stopped("Needs GStreamer's GTK 4 and H.264 plugins. Orbit Link → Settings can install them")
-        sink = self.pipe.get_by_name("sink")
-        self.src = self.pipe.get_by_name("src")
-        self.pic.set_paintable(sink.get_property("paintable"))
-        sink.get_static_pad("sink").add_probe(Gst.PadProbeType.BUFFER, self.decoded)
-        bus = self.pipe.get_bus()
-        bus.add_signal_watch()
-        bus.connect("message::error", lambda _b, m: self.stopped(m.parse_error()[0].message))
-        self.pipe.set_state(Gst.State.PLAYING)
         if args.stats:
             GLib.timeout_add_seconds(1, self.stats)
-        Gio.SocketClient().connect_async(Gio.UnixSocketAddress.new(SOCK), None, self.connected)
+        place.connect(self.connected)
 
     # ---------------- the service's socket
-    def connected(self, client, res):
-        try:
-            self.conn = client.connect_finish(res)
-        except GLib.Error:
+    def connected(self, conn):
+        self.conn = conn
+        if not conn:
             return self.stopped("Orbit Link's background service isn't running")
         self.inp = Gio.DataInputStream.new(self.conn.get_input_stream())
         self.out = self.conn.get_output_stream()
@@ -154,7 +188,7 @@ class Window(Adw.ApplicationWindow):
         self.ages.append(age)
         if self.sent_at and not self.answer and time.monotonic() - age / 1000 > self.sent_at:
             self.answer = self.pushed  # the first picture taken after the press
-        self.src.emit("push-buffer", Gst.Buffer.new_wrapped(data[2:]))
+        self.show.push(data[2:])
         self.read(5, self.header)
 
     def event(self, data):
@@ -182,8 +216,8 @@ class Window(Adw.ApplicationWindow):
         if self.out:
             self.out = None
             self.conn.close_async(GLib.PRIORITY_DEFAULT, None, None)
-        if self.pipe:
-            self.pipe.set_state(Gst.State.NULL)
+        if self.show:
+            self.show.stop()
         self.banner.set_revealed(False)
         self.page.set_title("Not showing the phone")
         self.page.set_description(why)
@@ -195,8 +229,8 @@ class Window(Adw.ApplicationWindow):
         if self.out:
             self.out = None
             self.conn.close(None)  # this is what stops the capture on the phone
-        if self.pipe:
-            self.pipe.set_state(Gst.State.NULL)
+        if self.show:
+            self.show.stop()
         return False
 
     # ---------------- mouse and keyboard
@@ -298,12 +332,11 @@ class Window(Adw.ApplicationWindow):
             self.send({"t": "type", "s": text[:5000]})
 
     # ---------------- --stats
-    def decoded(self, _pad, _info):
+    def decoded(self):
         self.shown += 1
         if self.answer and self.shown >= self.answer:  # mouse → phone → app redraws → encoded → here, decoded
             self.delays.append((time.monotonic() - self.sent_at) * 1000)
             self.sent_at = self.answer = 0
-        return Gst.PadProbeReturn.OK
 
     def stats(self):
         if self.n:

@@ -15,13 +15,14 @@ import os
 import socket
 import sys
 
-SOCK = os.path.join(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}"), "orbit", "orbitd.sock")
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))  # python -I leaves the script's folder out
+import place  # noqa: E402
+SOCK = place.SOCK
 
 
 class Link:
     def __init__(self, path=SOCK):
-        self.s = socket.socket(socket.AF_UNIX)
-        self.s.connect(path)
+        self.s = place.dial(path)
         self.f = self.s.makefile("rw")
         self.snapshot = json.loads(self.f.readline())  # the service greets with its current state
         self.n = 0
@@ -94,14 +95,20 @@ def selftest():
     import tempfile
     import threading
     path = os.path.join(tempfile.mkdtemp(), "s")
-    srv = socket.socket(socket.AF_UNIX)
-    srv.bind(path)
-    srv.listen(1)
+    if place.WIN:
+        srv = socket.create_server(("127.0.0.1", 0))
+        with open(path, "w") as f:
+            f.write(f"{srv.getsockname()[1]} hush")
+    else:
+        srv = socket.socket(socket.AF_UNIX)
+        srv.bind(path)
+        srv.listen(1)
     seen = []
 
     def service():
         c, _ = srv.accept()
         f = c.makefile("rw")
+        assert not place.WIN or f.readline() == "hush\n"  # the secret comes first there
         f.write(json.dumps({"t": "snapshot", "online": True, "name": "Pixel", "ip": "", "info": {"battery": 50},
                             "awake": False}) + "\n")
         f.flush()

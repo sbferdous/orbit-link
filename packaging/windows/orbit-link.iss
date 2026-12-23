@@ -1,12 +1,12 @@
-; Orbit Link for Windows: the Inno Setup installer. Built by CI (service.yml, release.yml):
-;   iscc /DVersion=0.1.7 /DExe=path\to\orbit-link-service.exe packaging\windows\orbit-link.iss
-; Installs for everyone (Program Files), starts at sign-in, lets the phone in on private networks only,
+; Orbit Link for Windows 10 and 11: the Inno Setup installer. Built by CI (windows.yml, release.yml):
+;   iscc /DVersion=0.1.7 /DApp=path\to\the\folder\bundle.py\made packaging\windows\orbit-link.iss
+; Installs for everyone (Program Files), starts quietly at sign-in, lets the phone in on private networks only,
 ; and on uninstall stops the app and puts the lid setting back if Caffeine Mode had changed it.
 #ifndef Version
   #define Version "0.0.0"
 #endif
-#ifndef Exe
-  #define Exe "..\..\service\target\release\orbit-link-service.exe"
+#ifndef App
+  #define App "..\..\dist\windows"
 #endif
 
 [Setup]
@@ -18,39 +18,60 @@ AppPublisherURL=https://github.com/sbferdous/orbit-link
 DefaultDirName={autopf}\Orbit Link
 DefaultGroupName=Orbit Link
 DisableProgramGroupPage=yes
-UninstallDisplayIcon={app}\OrbitLink.exe
+UninstallDisplayIcon={app}\bin\OrbitLink.exe
 OutputDir=..\..\dist
 OutputBaseFilename=OrbitLink-Setup-{#Version}
-SetupIconFile=..\..\service\assets\app.ico
+SetupIconFile=..\..\engine\assets\app.ico
 LicenseFile=..\..\LICENSE
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
 PrivilegesRequired=admin
+MinVersion=10.0.17763
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 CloseApplications=yes
 RestartApplications=no
 
 [Files]
-Source: "{#Exe}"; DestDir: "{app}"; DestName: "OrbitLink.exe"; Flags: ignoreversion
-; the licence of the font built into the app
-Source: "..\..\assets\fonts\OFL-manrope.txt"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#App}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+
+[InstallDelete]
+; what an older version left behind: files that are gone in this one must not linger
+Type: files; Name: "{app}\OrbitLink.exe"
+Type: filesandordirs; Name: "{app}\desktop"
+Type: filesandordirs; Name: "{app}\lib"
+Type: filesandordirs; Name: "{app}\bin"
+
+[UninstallDelete]
+; Python's own cache files
+Type: filesandordirs; Name: "{app}\desktop"
+Type: filesandordirs; Name: "{app}\lib"
 
 [Icons]
 ; the app id lets Windows show Orbit Link's notifications under its own name
-Name: "{group}\Orbit Link"; Filename: "{app}\OrbitLink.exe"; AppUserModelID: "io.github.sbferdous.OrbitLink"
+Name: "{group}\Orbit Link"; Filename: "{app}\bin\OrbitLink.exe"; AppUserModelID: "io.github.sbferdous.OrbitLink"
 
 [Registry]
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "Orbit Link"; \
-  ValueData: """{app}\OrbitLink.exe"""; Flags: uninsdeletevalue
+  ValueData: """{app}\bin\OrbitLink.exe"" --service"; Flags: uninsdeletevalue
 
 [Run]
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""Orbit Link"""; Flags: runhidden
-Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""Orbit Link"" dir=in action=allow program=""{app}\OrbitLink.exe"" profile=private,domain enable=yes"; Flags: runhidden
-Filename: "{app}\OrbitLink.exe"; Description: "Start Orbit Link"; Flags: nowait postinstall skipifsilent runasoriginaluser
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""Orbit Link"" dir=in action=allow program=""{app}\bin\OrbitLink.exe"" profile=private,domain enable=yes"; Flags: runhidden
+Filename: "{app}\bin\OrbitLink.exe"; Description: "Start Orbit Link"; Flags: nowait postinstall skipifsilent runasoriginaluser
 
 [UninstallRun]
-Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM OrbitLink.exe"; Flags: runhidden; RunOnceId: "stop"
-Filename: "{app}\OrbitLink.exe"; Parameters: "--restore"; Flags: runhidden waituntilterminated; RunOnceId: "restore"
+Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM OrbitLink.exe /IM orbit-engine.exe"; Flags: runhidden; RunOnceId: "stop"
+Filename: "{app}\bin\orbit-engine.exe"; Parameters: "--restore"; Flags: runhidden waituntilterminated; RunOnceId: "restore"
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""Orbit Link"""; Flags: runhidden; RunOnceId: "firewall"
+
+[Code]
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  R: Integer;
+begin
+  { an update: stop the running one, so its files can be replaced }
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM OrbitLink.exe /IM orbit-engine.exe', '', SW_HIDE, ewWaitUntilTerminated, R);
+  Result := '';
+end;

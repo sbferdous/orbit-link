@@ -18,7 +18,10 @@ gi.require_version("Adw", "1")
 gi.require_version("GdkPixbuf", "2.0")
 from gi.repository import Adw, Gdk, GdkPixbuf, Gio, GLib, Graphene, Gtk, Pango  # noqa: E402
 
-IMAGES = os.path.join(GLib.get_user_config_dir(), "orbit", "note-images")  # orbitd's NOTE_IMAGES: <sha256>.jpg
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))  # python -I leaves this folder out
+import place  # noqa: E402
+
+IMAGES = os.path.join(place.CONF_DIR, "note-images")  # orbitd's NOTE_IMAGES: <sha256>.jpg
 SAVE_MS = 700  # typing stops this long, then the note saves
 TIMERS = (1, 5, 10, 15, 25)
 

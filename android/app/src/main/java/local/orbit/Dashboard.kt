@@ -135,15 +135,14 @@ private fun OrbitLaptop(width: androidx.compose.ui.unit.Dp, wall: android.graphi
     val others by OrbitLink.computers.collectAsState()
     val haptic = LocalHapticFeedback.current
     LaunchedEffect(Unit) { if (OrbitLink.ownWall.value == null) OrbitLink.loadOwnWall() }
-    Laptop(width, wall, Modifier
+    Laptop(width, wall, isPc(stats), Modifier
         .onGloballyPositioned { bounds = it.boundsInRoot() }
         .graphicsLayer { alpha = if (OrbitMenu.visible) 0f else 1f }  // the menu draws it while open
         .clickable(onClickLabel = "Show your devices") {
             haptic.performHapticFeedback(HapticFeedbackType.ContextClick)
             val online = state == LinkState.Online
             val cpu = stats?.optInt("cpu") ?: 0
-            // shortcut: no battery means a desktop; a chassis field from the laptop would be exact
-            val kind = if (stats?.optJSONObject("battery") == null) "desktop" else "laptop"
+            val kind = if (isPc(stats)) "desktop" else "laptop"
             val me = "${android.os.Build.MANUFACTURER.replaceFirstChar { it.uppercase() }} ${android.os.Build.MODEL}"
             OrbitMenu.show(
                 OrbitDevice(me, "phone", true, "this phone", own?.asImageBitmap(),
@@ -169,10 +168,11 @@ private fun OrbitLaptop(width: androidx.compose.ui.unit.Dp, wall: android.graphi
 }
 
 @Composable
-private fun Laptop(width: androidx.compose.ui.unit.Dp, wall: android.graphics.Bitmap?, modifier: Modifier = Modifier) {
+private fun Laptop(width: androidx.compose.ui.unit.Dp, wall: android.graphics.Bitmap?, pc: Boolean, modifier: Modifier = Modifier) {
+    val metal = Brush.verticalGradient(listOf(Color(0xFFC9CCD1), Color(0xFF9A9EA5)))
     Column(modifier.width(width / .86f), horizontalAlignment = Alignment.CenterHorizontally) {
         Box(
-            Modifier.width(width).aspectRatio(16f / 10f).clip(LID).background(Color(0xFF0B0C0D))
+            Modifier.width(if (pc) width * .93f else width).aspectRatio(if (pc) 16f / 9.4f else 16f / 10f).clip(LID).background(Color(0xFF0B0C0D))
                 .border(1.dp, Color(0xFF3A3D42), LID).padding(6.dp),
         ) {
             val shape = RoundedCornerShape(4.dp)
@@ -180,10 +180,13 @@ private fun Laptop(width: androidx.compose.ui.unit.Dp, wall: android.graphics.Bi
                 contentScale = ContentScale.Crop)
             else Box(Modifier.fillMaxSize().clip(shape).background(Orbit.SurfaceHigh))
         }
-        Box(
+        if (pc) {  // a monitor on its stand
+            Box(Modifier.width(width * .16f).height(width * .052f).background(Brush.verticalGradient(listOf(Color(0xFF6C7077), Color(0xFFA9ADB3)))))
+            Box(Modifier.width(width * .36f).height(6.dp).clip(RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp, bottomStart = 2.dp, bottomEnd = 2.dp)).background(metal))
+        } else Box(
             Modifier.fillMaxWidth().height(9.dp)
                 .clip(RoundedCornerShape(topStart = 2.dp, topEnd = 2.dp, bottomStart = 9.dp, bottomEnd = 9.dp))
-                .background(Brush.verticalGradient(listOf(Color(0xFFC9CCD1), Color(0xFF9A9EA5)))),
+                .background(metal),
             contentAlignment = Alignment.TopCenter,
         ) {
             Box(Modifier.width(44.dp).height(4.dp).clip(RoundedCornerShape(bottomStart = 5.dp, bottomEnd = 5.dp))
@@ -191,6 +194,9 @@ private fun Laptop(width: androidx.compose.ui.unit.Dp, wall: android.graphics.Bi
         }
     }
 }
+
+/** A desktop computer rather than a laptop? The computer says; an older one is guessed by its battery. */
+fun isPc(st: org.json.JSONObject?) = st != null && if (st.has("kind")) st.optString("kind") == "desktop" else st.isNull("battery")
 
 @Composable
 fun Bar(frac: Float, color: Color) = Box(Modifier.fillMaxWidth().height(4.dp).clip(CircleShape).background(Orbit.Line)) {

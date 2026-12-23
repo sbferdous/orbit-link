@@ -26,7 +26,12 @@ import sys
 import threading
 import time
 
-CONF_DIR = os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")), "orbit")
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))  # python -I leaves this folder out
+import place  # noqa: E402
+
+WIN = sys.platform == "win32"  # winhost.py then stands in for everything here that is Linux's own
+CONF_DIR = os.environ.get("ORBIT_CONFIG") or (os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "Orbit Link") if WIN else
+                                              os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")), "orbit"))
 TLS_DIR = os.path.join(CONF_DIR, "tls")
 DEVICES = os.path.join(CONF_DIR, "devices.json")
 PAIRING = os.path.join(CONF_DIR, "pairing.json")
@@ -36,6 +41,7 @@ BOARD = os.path.join(CONF_DIR, "board.json")  # the whiteboard everyone draws on
 BOARD_MAX, INK_MAX = 4000, 6000
 BOARD_OPS = ("board", "board_ink", "board_erase", "board_undo", "board_clear")  # strokes kept (the oldest go first); points in one stroke
 BATLOG = os.path.join(CONF_DIR, "battery.json")  # each phone's charge over the last two days, for the battery page
+BUSYLOG = os.path.join(CONF_DIR, "busy.json")  # how busy a computer without a battery was, hour by hour, for the phone's Power panel
 WALLPAPER = os.path.join(CONF_DIR, "wallpaper")
 SCREEN = os.path.join(os.path.dirname(os.path.realpath(__file__)), "screen.py")
 PORT = 47391
@@ -438,7 +444,7 @@ def selftest():
         pb.savev(os.path.join(d, "big.png"), "png", [], [])
         r = store_note_image(os.path.join(d, "big.png"))
         f = os.path.join(NOTE_IMAGES, r["sha"] + ".jpg")
-        assert r["ok"] and GdkPixbuf.Pixbuf.get_file_info(f)[1:] == (1600, 800) and os.stat(f).st_mode & 0o777 == 0o600
+        assert r["ok"] and GdkPixbuf.Pixbuf.get_file_info(f)[1:] == (1600, 800) and (WIN or os.stat(f).st_mode & 0o777 == 0o600)
         assert not store_note_image(os.path.join(d, "notes.json"))["ok"] and not store_note_image(d + "/nope")["ok"]
         assert read_note_image(r["sha"])["jpeg"] and not read_note_image("../notes")["ok"] and not read_note_image("f" * 64)["ok"]
         await hub.notes_op({"t": "note_save", "note": {"id": nid, "images": [r["sha"]]}}, False)
@@ -561,6 +567,7 @@ def selftest():
         ("Web Content (x)", "S", 23, 99)
     hrs = battery_hours([(1000, 50.4, 2), (4000, 60, 1), (9000, 80, 2), (9100, 0, 0)], 10800, 4)
     assert hrs == [None, [50, False], [60, True], [80, False]], hrs
+    assert busy_hours({"1": [90, 3], "3": [10, 1]}, 3 * 3600 + 5, 4) == [None, [30, False], None, [10, False]]
     sinks = parse_sinks("Audio\n ├─ Sinks:\n │      51. Cannon HD Audio HDMI 3 Output [vol: 1.00]\n │  *   54. Cannon HD Audio Speaker [vol: 1.25 MUTED]\n"
                         " │  \n ├─ Sources:\n │  *   56. Cannon HD Audio Mic [vol: 1.00]\n")
     assert sinks == [{"id": 51, "name": "HDMI 3 Output", "on": False}, {"id": 54, "name": "Speaker", "on": True}], sinks
@@ -649,6 +656,8 @@ def lan_ip():
 def session_env():
     """systemd's copy of WAYLAND_DISPLAY can be stale here; use the socket that actually exists."""
     env = dict(os.environ)
+    if WIN:
+        return env
     rt = env.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
     socks = sorted(p for p in glob.glob(os.path.join(rt, "wayland-*")) if not p.endswith(".lock"))
     if socks and not os.path.exists(os.path.join(rt, env.get("WAYLAND_DISPLAY", "") or "-")):
@@ -704,6 +713,11 @@ async def launch(*argv):
         return await asyncio.wait_for(p.wait(), 20) == 0
     except asyncio.TimeoutError:
         return False
+
+
+async def put_clipboard(text):
+    p = await asyncio.create_subprocess_exec("wl-copy", stdin=asyncio.subprocess.PIPE, env=ENV)
+    await p.communicate(text.encode())
 
 
 # ---------------- input ----------------
@@ -822,8 +836,7 @@ class Input:
     async def text(self, s):
         strokes = keystrokes(s)
         if strokes is None:  # non-US characters (e.g. Bangla): paste instead of typing
-            p = await asyncio.create_subprocess_exec("wl-copy", stdin=asyncio.subprocess.PIPE, env=ENV)
-            await p.communicate(s.encode())
+            await put_clipboard(s)
             await asyncio.sleep(0.05)
             return self.key("KEY_V", ["ctrl"])
         for name, shift in strokes:
@@ -838,10 +851,15 @@ class Laptop:
         self.icon_cache = {}
         self.art_urls = {}  # cover id -> file:// URL of the playing track
 
-    def cpu(self):
+    @staticmethod
+    def cpu_ticks():
+        """(idle, all) since the computer started; two of these tell how busy it was in between."""
         with open("/proc/stat") as f:
             vals = list(map(int, f.readline().split()[1:]))
-        idle, total = vals[3] + vals[4], sum(vals)
+        return vals[3] + vals[4], sum(vals)
+
+    def cpu(self):
+        idle, total = self.cpu_ticks()
         pct = 0
         if self.prev_cpu:
             di, dt = idle - self.prev_cpu[0], total - self.prev_cpu[1]
@@ -931,7 +949,7 @@ class Laptop:
         except Exception:  # noqa: BLE001 -- a misbehaving player must not break the dashboard
             return None
 
-    def media_art(self, aid):
+    async def media_art(self, aid):
         """The laptop player's cover (by the id in stats media.art) as a small base64 JPEG."""
         url = self.art_urls.get(str(aid or ""), "")
         try:
@@ -945,8 +963,9 @@ class Laptop:
         except Exception:  # noqa: BLE001 -- a missing or odd cover just shows the note icon
             return {"id": aid, "data": ""}
 
-    @staticmethod
-    def media_seek(player, ms):
+    async def media_seek(self, player, ms):
+        if not player.startswith("org.mpris.MediaPlayer2."):
+            return False
         from gi.repository import Gio, GLib
         bus = Gio.bus_get_sync(Gio.BusType.SESSION)
         md = bus.call_sync(player, "/org/mpris/MediaPlayer2", "org.freedesktop.DBus.Properties", "Get",
@@ -956,8 +975,7 @@ class Laptop:
                       GLib.Variant("(ox)", (md["mpris:trackid"], int(ms) * 1000)), None, Gio.DBusCallFlags.NONE, 2000, None)
         return True
 
-    @staticmethod
-    def media_action(player, action):
+    async def media_action(self, player, action):
         from gi.repository import Gio
         if action not in ("PlayPause", "Next", "Previous") or not player.startswith("org.mpris.MediaPlayer2."):
             return False
@@ -966,8 +984,61 @@ class Laptop:
                                                         Gio.DBusCallFlags.NONE, 2000, None)
         return True
 
+    async def set_volume(self, v):
+        return (await exe("wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", f"{v}%"))[0]
+
+    async def set_mic(self, v=None, mute=None):
+        if mute is not None:
+            return (await exe("wpctl", "set-mute", "@DEFAULT_AUDIO_SOURCE@", "1" if mute else "0"))[0]
+        return (await exe("wpctl", "set-volume", "@DEFAULT_AUDIO_SOURCE@", f"{v}%"))[0]
+
+    async def set_output(self, sink):
+        return (await exe("wpctl", "set-default", str(sink)))[0]
+
+    async def set_brightness(self, v):
+        return (await exe("brightnessctl", "set", f"{v}%"))[0]
+
+    async def set_monitor(self, name, on):
+        return await exe("wlr-randr", "--output", name, "--on" if on else "--off")
+
+    async def power_info(self):
+        return await asyncio.to_thread(power_info, time.time())
+
+    async def set_power_mode(self, mode):
+        return await asyncio.to_thread(set_power_mode, mode)
+
+    async def screen(self, args):
+        """The second screen, this screen on the phone, an app on the phone (screen.py) -> (ok, answer)."""
+        ok, out = await exe(sys.executable, "-I", SCREEN, *args, timeout=25)
+        try:
+            return ok, json.loads(out.splitlines()[-1])
+        except (ValueError, IndexError):
+            return ok, {"error": out}
+
+    async def screen_on(self):
+        return (await exe("systemctl", "--user", "is-active", "--quiet", "orbit-screen"))[0]
+
+    async def open_app(self, app_id):
+        return await launch("gtk-launch", app_id)
+
+    async def run(self, cmd):
+        """One of the saved commands -> (ok, what it said)."""
+        term = os.environ.get("TERMINAL") or next((shutil.which(x) for x in TERMS if shutil.which(x)), "")
+        run = command_argv(cmd, term)
+        if isinstance(run, str):
+            return await sh(run, timeout=30)
+        if not run[0]:
+            return False, "No terminal app found on the laptop"
+        if cmd.get("kind") in ("url", "app"):  # launchers that hand off and exit
+            return await launch(*run), ""
+        ok, out = await exe("systemd-run", "--user", "--collect", "--quiet", *run)
+        return ok, "" if ok else out
+
     @staticmethod
-    def apps():
+    def uptime():
+        return int(float(open("/proc/uptime").read().split()[0]))
+
+    async def apps(self):
         from gi.repository import Gio
         out = []
         for a in Gio.AppInfo.get_all():
@@ -977,7 +1048,7 @@ class Laptop:
                         "icon": a.get_icon().to_string() if a.get_icon() else ""})
         return sorted(out, key=lambda x: x["name"].lower())
 
-    def icon_png(self, icon, size=96):
+    async def icon_png(self, icon, size=96):
         """Icon name or path -> base64 PNG (cached). Phones can't draw SVG themes, so render here."""
         if icon in self.icon_cache:
             return self.icon_cache[icon]
@@ -1066,11 +1137,11 @@ class Laptop:
         # all at once: on a machine where some tool is slow or missing, the wait is the slowest, not the sum
         insomnia, volume, locked, brightness, monitors, media, screen = await asyncio.gather(
             self.insomnia(), self.volume(), self.locked(), self.brightness(), self.monitors(), self.media(),
-            exe("systemctl", "--user", "is-active", "--quiet", "orbit-screen"))
+            self.screen_on())
         return {"t": "stats", "host": socket.gethostname(), "model": self.model(), "wall": self.wallpaper()[0], "cpu": self.cpu(), "mem": self.memory(),
-                "battery": self.battery(), "uptime": int(float(open("/proc/uptime").read().split()[0])),
+                "battery": self.battery(), "uptime": self.uptime(), "kind": "laptop" if self.battery() or place.is_laptop() else "desktop",
                 "insomnia": insomnia, "volume": volume, "locked": locked, "brightness": brightness, "monitors": monitors,
-                "media": media, "screen": screen[0]}
+                "media": media, "screen": screen}
 
 
 # ---------------- the phone's Battery and Controls panels ----------------
@@ -1083,6 +1154,41 @@ def battery_hours(hist, now, n=24):
         past = [h for h in hist if h[0] <= end]
         out.append([round(past[-1][1]), past[-1][2] == 1 or any(h[2] == 1 for h in past if h[0] > end - 3600)] if past else None)
     return out
+
+
+def busy_hours(log, now, n=24):
+    """{"hour since 1970": [sum of percents, how many]} -> n hourly bars, oldest first: [percent, false], or None while it was off."""
+    hour, out = int(now // 3600), []
+    for i in range(n):
+        s = log.get(str(hour - n + 1 + i))
+        out.append([round(s[0] / s[1]), False] if s and s[1] else None)
+    return out
+
+
+async def watch_busy(laptop, every=60):
+    """A computer without a battery: how busy it is, a sample a minute, kept two days (written every ten minutes)."""
+    if laptop.battery():
+        return
+    log, was, n = read_json(BUSYLOG, {}), laptop.cpu_ticks(), 0
+    while True:
+        await asyncio.sleep(every)
+        idle, total = laptop.cpu_ticks()
+        if total > was[1]:
+            s = log.setdefault(str(int(time.time() // 3600)), [0, 0])
+            s[0], s[1] = round(s[0] + 100 * (1 - (idle - was[0]) / (total - was[1])), 1), s[1] + 1
+        was, n = (idle, total), n + 1
+        laptop.busy = log
+        if n % 10 == 1:
+            old = int(time.time() // 3600) - 48
+            for k in [k for k in log if int(k) < old]:
+                del log[k]
+            write_json(BUSYLOG, log)
+
+
+def pc_info(laptop, now):
+    """What fills the phone's Power panel on a computer without a battery."""
+    d = shutil.disk_usage(os.path.expanduser("~"))
+    return {"uptime": laptop.uptime(), "disk": {"free": d.free, "total": d.total}, "hours": busy_hours(getattr(laptop, "busy", None) or read_json(BUSYLOG, {}), now)}
 
 
 def parse_sinks(text):
@@ -1144,7 +1250,7 @@ def set_power_mode(mode):
 
 
 # ---------------- system monitor: what btop shows, read from /proc and /sys ----------------
-CLK = os.sysconf("SC_CLK_TCK")
+CLK = 100 if WIN else os.sysconf("SC_CLK_TCK")
 
 
 def parse_cpu_lines(text):
@@ -1284,6 +1390,15 @@ class Monitor:
                 "tasks": len(procs), "procs": top}
 
 
+def end_program(pid, force):
+    """-> what went wrong, or nothing."""
+    try:
+        os.kill(pid, 9 if force else 15)
+        return ""
+    except OSError as e:
+        return e.strerror
+
+
 def kill_ok(pid, me=None):
     """Only this user's own processes, never init or Orbit Link's own service."""
     me = me or os.getpid()
@@ -1296,7 +1411,7 @@ def kill_ok(pid, me=None):
 
 
 # ---------------- hub: the phone's live state, Caffeine Mode, and the local socket for the Orbit window ----------------
-RUN_DIR = os.path.join(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}"), "orbit")
+RUN_DIR = os.path.join(CONF_DIR, "run") if WIN else os.path.join(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}"), "orbit")
 SOCK = os.path.join(RUN_DIR, "orbitd.sock")
 AWAKE = os.path.join(CONF_DIR, "awake.json")
 CHUNK = 256 * 1024
@@ -1332,6 +1447,19 @@ def battery_alert(pct, charging, hi, lo, said):
     return "" if not msg or said.split(" ")[0:2] == msg.split(" ")[0:2] else msg
 
 
+async def wifi_near(ssid):
+    ok, out = await exe("nmcli", "-t", "-f", "SSID", "device", "wifi", "list", "--rescan", "yes", timeout=20)
+    return ok and wifi_seen(out, ssid)
+
+
+async def wifi_join(ssid):
+    return await exe("nmcli", "connection", "up", "id", ssid, timeout=40)
+
+
+async def wifi_leave(ssid):
+    await exe("nmcli", "connection", "down", "id", ssid)
+
+
 def wifi_seen(nmcli_out, ssid):
     """nmcli -t -f SSID dev wifi list output -> is that network in range?"""
     return bool(ssid) and any(line.replace("\\:", ":") == ssid for line in nmcli_out.splitlines())
@@ -1355,6 +1483,13 @@ def pictures_dir():
     return d
 
 
+def inside(path, home):
+    try:
+        return os.path.commonpath([path, home]) == home
+    except ValueError:  # another drive (Windows)
+        return False
+
+
 def safe_name(name):
     """A file name from the phone, made safe to write: no folders, no hidden files, sane length."""
     name = os.path.basename(str(name).replace("\\", "/")).strip().lstrip(".")
@@ -1369,13 +1504,14 @@ def save_folder(to, rel):
     base = downloads_dir()
     if to:
         real = os.path.realpath(os.path.expanduser(str(to)))
-        hidden = any(x.startswith(".") for x in os.path.relpath(real, home).split(os.sep))  # .config/autostart runs things
-        if os.path.isdir(real) and os.path.commonpath([real, home]) == home and not hidden:
+        # .config/autostart runs things; so does the Startup folder inside AppData
+        if os.path.isdir(real) and inside(real, home) and not secret(real, home) and \
+                not any(x.startswith(".") for x in os.path.relpath(real, home).split(os.sep)):
             base = real
     parts = [safe_name(p) for p in str(rel or "").replace("\\", "/").split("/") if p.strip(" .")][:16]
     folder = os.path.join(base, *parts)
     os.makedirs(folder, exist_ok=True)
-    if os.path.commonpath([os.path.realpath(folder), home]) != home:  # a symlinked folder pointing out
+    if not inside(os.path.realpath(folder), home):  # a symlinked folder pointing out
         folder = downloads_dir()
         os.makedirs(folder, exist_ok=True)
     return folder
@@ -1386,8 +1522,10 @@ SECRETS = (".ssh", ".gnupg", ".password-store", ".pki", ".config/orbit", ".local
 
 def secret(path, home):
     """Keys and passwords the phone never pulls: ssh, gpg, password stores, keyrings and Orbit's own pairing."""
-    rel = os.path.relpath(path, home)
-    return any(rel == d or rel.startswith(d + os.sep) for d in SECRETS)
+    rel = os.path.relpath(path, home).replace(os.sep, "/")
+    if WIN:  # C:\\Users\\Me\\APPDATA is the same folder
+        rel = rel.lower()
+    return any(rel == d or rel.startswith(d + "/") for d in (x.lower() if WIN else x for x in SECRETS))
 
 
 def list_dir(path, hidden=False):
@@ -1396,7 +1534,7 @@ def list_dir(path, hidden=False):
     real = os.path.realpath(os.path.expanduser(str(path))) if path else downloads_dir()
     if not path:
         os.makedirs(real, exist_ok=True)
-    if not os.path.isdir(real) or os.path.commonpath([real, home]) != home:
+    if not os.path.isdir(real) or not inside(real, home):
         real = home
     items = []
     with os.scandir(real) as it:
@@ -1405,6 +1543,8 @@ def list_dir(path, hidden=False):
                 continue
             try:
                 st = e.stat()
+                if getattr(st, "st_file_attributes", 0) & 2 and not hidden:  # Windows' own way to hide a file
+                    continue
                 items.append({"name": e.name, "dir": e.is_dir(), "size": 0 if e.is_dir() else st.st_size,
                               "mtime": int(st.st_mtime)})
             except OSError:
@@ -1452,6 +1592,14 @@ def clean_notif(m):
 
 async def notify(title, body="", icon="io.github.sbferdous.OrbitLink"):
     await exe("notify-send", "-a", "Orbit Link", "-i", icon, "--", title, body, timeout=5)  # "--": a text starting with "-" isn't an option
+
+
+async def listen_local(client):
+    """The windows' door: a socket only this user can open."""
+    if os.path.exists(SOCK):
+        os.remove(SOCK)
+    await asyncio.start_unix_server(client, path=SOCK, limit=1024 * 1024)
+    os.chmod(SOCK, 0o600)
 
 
 class Awake:
@@ -1953,8 +2101,7 @@ class Hub:
                 await self.broadcast({"t": "media", "media": self.media})
         elif t == "clip":
             text = clip(m.get("text"), 100_000)
-            cp = await asyncio.create_subprocess_exec("wl-copy", env=ENV, stdin=asyncio.subprocess.PIPE)
-            await cp.communicate(text.encode())
+            await put_clipboard(text)
             await self.clipped(text, "phone")
             await self.broadcast({"t": "toast", "text": f"{p.name}'s clipboard copied to this laptop"})
             for other in list(self.phones.values()):  # one clipboard: the other phones get it too
@@ -2137,7 +2284,7 @@ class Hub:
         if t == "note_image_put":  # a picture the window picked, for a note
             return await asyncio.to_thread(store_note_image, str(m.get("path", "")))
         if t == "lapart":
-            return {"ok": True, **self.server.laptop.media_art(m.get("id"))}
+            return {"ok": True, **await self.server.laptop.media_art(m.get("id"))}
         if t == "use_phone":
             return await self.use(str(m.get("phone", "")))
         if t == "snapshot":
@@ -2168,7 +2315,7 @@ class Hub:
         if not ssid:
             return {"ok": False, "msg": "Pick the phone's hotspot in Orbit Link Settings first"}
         if not on:
-            ok, out = await exe("nmcli", "connection", "down", "id", ssid)
+            await wifi_leave(ssid)
             return {"ok": True}
         if ask_phone:  # from the laptop window; the phone's own card shows its prompt itself
             r = await self.ask({"t": "hotspot"})
@@ -2180,9 +2327,8 @@ class Hub:
     async def join_hotspot(self, ssid):
         for _ in range(24):  # two minutes for the user to tap
             await asyncio.sleep(5)
-            ok, out = await exe("nmcli", "-t", "-f", "SSID", "device", "wifi", "list", "--rescan", "yes", timeout=20)
-            if ok and wifi_seen(out, ssid):
-                ok, out = await exe("nmcli", "connection", "up", "id", ssid, timeout=40)
+            if await wifi_near(ssid):
+                ok, out = await wifi_join(ssid)
                 await self.broadcast({"t": "toast", "text": f"Joined {ssid}" if ok else f"Couldn't join {ssid}"})
                 await self.alert("Hotspot", f"Laptop joined {ssid}" if ok else f"Couldn't join {ssid}: {out[-120:]}")
                 return
@@ -2191,10 +2337,7 @@ class Hub:
     async def serve_local(self):
         os.makedirs(RUN_DIR, mode=0o700, exist_ok=True)
         os.chmod(RUN_DIR, 0o700)
-        if os.path.exists(SOCK):
-            os.remove(SOCK)
-        await asyncio.start_unix_server(self.local_client, path=SOCK, limit=1024 * 1024)
-        os.chmod(SOCK, 0o600)
+        await listen_local(self.local_client)
         if read_json(AWAKE, {}).get("on"):
             await self.awake.set(True)  # survive a restart of the service
         await self.awake.tray()
@@ -2378,6 +2521,22 @@ class Server:
                     said = True
             await asyncio.sleep(2)
 
+    sleep_at, sleeper = 0, None
+
+    def sleep_in(self, minutes):
+        if self.sleeper:
+            self.sleeper.cancel()
+        self.sleeper, self.sleep_at = None, int(time.time()) + minutes * 60 if minutes else 0
+        if minutes:
+            self.sleeper = asyncio.create_task(self.sleep_then(minutes))
+
+    async def sleep_then(self, minutes):
+        await asyncio.sleep(minutes * 60 - 60)
+        await notify("Sleeping in one minute", "Your phone set a sleep timer. Cancel it there, on Home → Power")
+        await asyncio.sleep(60)
+        self.sleep_at = 0
+        await self.laptop.run(next(c for c in DEFAULT_COMMANDS if c["id"] == "sleep"))
+
     async def dispatch(self, t, m, ws):
         inp = self.get_input if t in ("move", "scroll", "button", "key", "text") else None
         if t == "pen":
@@ -2402,16 +2561,12 @@ class Server:
                 args = [do]
             elif do == "app":  # a laptop app on the phone, on a screen of its own
                 app_id = str(m.get("app", ""))
-                if not any(a["id"] == app_id for a in self.laptop.apps()):  # only real, visible apps
+                if not any(a["id"] == app_id for a in await self.laptop.apps()):  # only real, visible apps
                     return {"t": "screen", "ok": False, "error": "That app isn't on the laptop"}
                 args = ["app", str(m.get("size", ""))[:20], str(m.get("scale", ""))[:8], app_id]
             else:
                 args = ["on", str(m.get("size", ""))[:20]] if m.get("on") else ["off"]
-            ok, out = await exe(sys.executable, "-I", SCREEN, *args, timeout=25)
-            try:
-                res = json.loads(out.splitlines()[-1])
-            except (ValueError, IndexError):
-                res = {"error": out}
+            ok, res = await self.laptop.screen(args)
             if do == "view" and res.get("viewing"):  # never watched unseen
                 await notify("Your phone is viewing this screen", "It stops when you close it on the phone")
             if do == "app" and res.get("app"):
@@ -2426,35 +2581,33 @@ class Server:
             return {"t": "ack", "ok": ok, "msg": "" if ok else "Couldn't hold the sleep lock"}
         elif t == "volume":
             v = max(0, min(150, int(m.get("v", 0))))
-            ok, _ = await exe("wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", f"{v}%")
-            return {"t": "ack", "ok": ok}
+            return {"t": "ack", "ok": await self.laptop.set_volume(v)}
         elif t == "power_info":
-            return {"t": "power_info", "ok": True, **await asyncio.to_thread(power_info, time.time())}
+            info = await self.laptop.power_info()
+            return {"t": "power_info", "ok": True, **info, **({} if info.get("battery") else pc_info(self.laptop, time.time())), "sleep_at": self.sleep_at}
+        elif t == "sleep_in":  # {min}: puts the computer to sleep after that long; 0 forgets it
+            self.sleep_in(max(0, min(720, int(m.get("min") or 0))))
+            return {"t": "ack", "ok": True, "sleep_at": self.sleep_at}
         elif t == "power_mode":
-            ok = await asyncio.to_thread(set_power_mode, str(m.get("mode", "")))
+            ok = await self.laptop.set_power_mode(str(m.get("mode", "")))
             return {"t": "ack", "ok": ok, "msg": "" if ok else "The laptop couldn't change its power mode"}
         elif t == "sound":
             return {"t": "sound", "ok": True, **await self.laptop.sound()}
         elif t == "mic":  # {v} sets its level, {mute} silences it or not
-            if "mute" in m:
-                ok, _ = await exe("wpctl", "set-mute", "@DEFAULT_AUDIO_SOURCE@", "1" if m["mute"] else "0")
-            else:
-                ok, _ = await exe("wpctl", "set-volume", "@DEFAULT_AUDIO_SOURCE@", f"{max(0, min(100, int(m.get('v', 0))))}%")
+            ok = await (self.laptop.set_mic(mute=bool(m["mute"])) if "mute" in m else self.laptop.set_mic(max(0, min(100, int(m.get("v", 0))))))
             return {"t": "ack", "ok": ok}
         elif t == "output":  # only one of the outputs the laptop itself listed
             if m.get("sink") not in [x["id"] for x in (await self.laptop.sound())["outputs"]]:
                 return {"t": "ack", "ok": False, "msg": "That speaker isn't there any more"}
-            ok, _ = await exe("wpctl", "set-default", str(m["sink"]))
-            return {"t": "ack", "ok": ok}
+            return {"t": "ack", "ok": await self.laptop.set_output(m["sink"])}
         elif t == "brightness":
             v = max(1, min(100, int(m.get("v", 50))))
-            ok, _ = await exe("brightnessctl", "set", f"{v}%")
-            return {"t": "ack", "ok": ok}
+            return {"t": "ack", "ok": await self.laptop.set_brightness(v)}
         elif t == "monitor":
             name, on = str(m.get("name", "")), bool(m.get("on"))
             if not monitor_change_ok(await self.laptop.monitors(), name, on):
                 return {"t": "ack", "ok": False, "msg": "Can't turn off the only screen"}
-            ok, out = await exe("wlr-randr", "--output", name, "--on" if on else "--off")
+            ok, out = await self.laptop.set_monitor(name, on)
             return {"t": "ack", "ok": ok, "msg": "" if ok else out}
         elif t in ("notes", "note_save", "note_delete"):
             return {"t": "notes", **await self.hub.notes_op(m, True)}
@@ -2463,17 +2616,17 @@ class Server:
         elif t == "note_image":  # the phone has only the hash of a picture in a note
             return {"t": "note_image", **read_note_image(m.get("sha"))}
         elif t == "lapart":
-            return {"t": "lapart", **self.laptop.media_art(m.get("id"))}
+            return {"t": "lapart", **await self.laptop.media_art(m.get("id"))}
         elif t == "media" and m.get("a") == "seek":
             player = str(m.get("player", ""))
             try:
-                ok = player.startswith("org.mpris.MediaPlayer2.") and self.laptop.media_seek(player, int(m.get("ms") or 0))
+                ok = await self.laptop.media_seek(player, int(m.get("ms") or 0))
             except Exception:  # noqa: BLE001
                 ok = False
             return {"t": "ack", "ok": ok}
         elif t == "media":
             try:
-                ok = self.laptop.media_action(str(m.get("player", "")), str(m.get("a", "")))
+                ok = await self.laptop.media_action(str(m.get("player", "")), str(m.get("a", "")))
             except Exception:  # noqa: BLE001
                 ok = False
             return {"t": "ack", "ok": ok}
@@ -2488,13 +2641,10 @@ class Server:
             pid = int(m.get("pid") or 0)
             if not kill_ok(pid):
                 return {"t": "ack", "ok": False, "msg": "Orbit Link only ends your own programs"}
-            try:
-                os.kill(pid, 9 if m.get("force") else 15)
-                return {"t": "ack", "ok": True}
-            except OSError as e:
-                return {"t": "ack", "ok": False, "msg": e.strerror}
+            msg = end_program(pid, bool(m.get("force")))
+            return {"t": "ack", "ok": not msg, "msg": msg}
         elif t == "apps":
-            return {"t": "apps", "apps": self.laptop.apps()}
+            return {"t": "apps", "apps": await self.laptop.apps()}
         elif t == "lfiles":  # the phone's Files tab browsing this laptop's home
             try:
                 return {"t": "lfiles", "ok": True, **list_dir(m.get("path", ""), bool(m.get("hidden")))}
@@ -2503,7 +2653,7 @@ class Server:
         elif t == "lpull":
             home = os.path.realpath(os.path.expanduser("~"))
             paths = [os.path.realpath(str(p)) for p in (m.get("paths") or [])[:200]]
-            paths = [p for p in paths if os.path.exists(p) and os.path.commonpath([p, home]) == home and not secret(p, home)]
+            paths = [p for p in paths if os.path.exists(p) and inside(p, home) and not secret(p, home)]
             if not paths:
                 return {"t": "ack", "ok": False, "msg": "Nothing to send"}
 
@@ -2513,12 +2663,12 @@ class Server:
             asyncio.create_task(pull())  # the link keeps answering while the files stream
             return {"t": "ack", "ok": True, "n": sum(len(walk_files(p)) for p in paths)}
         elif t == "icon":
-            return {"t": "icon", "icon": m.get("icon", ""), "png": self.laptop.icon_png(str(m.get("icon", "")))}
+            return {"t": "icon", "icon": m.get("icon", ""), "png": await self.laptop.icon_png(str(m.get("icon", "")))}
         elif t == "launch":
             app_id = str(m.get("app", ""))
-            if not any(a["id"] == app_id for a in self.laptop.apps()):  # only real, visible apps
+            if not any(a["id"] == app_id for a in await self.laptop.apps()):  # only real, visible apps
                 return {"t": "ack", "ok": False}
-            ok = await launch("gtk-launch", app_id)
+            ok = await self.laptop.open_app(app_id)
             return {"t": "ack", "ok": ok, "msg": "" if ok else "The app wouldn't start"}
         elif t == "commands":
             return {"t": "commands", "commands": self.commands()}
@@ -2540,17 +2690,8 @@ class Server:
             cmd = next((c for c in self.commands() if c["id"] == m.get("cmd")), None)
             if not cmd:  # only commands from the laptop's own list ever run
                 return {"t": "ack", "ok": False}
-            term = os.environ.get("TERMINAL") or next((shutil.which(x) for x in TERMS if shutil.which(x)), "")
-            run = command_argv(cmd, term)
-            if isinstance(run, str):
-                ok, out = await sh(run, timeout=30)
-                return {"t": "ack", "ok": ok, "msg": out[-300:]}
-            if not run[0]:
-                return {"t": "ack", "ok": False, "msg": "No terminal app found on the laptop"}
-            if cmd.get("kind") in ("url", "app"):  # launchers that hand off and exit
-                return {"t": "ack", "ok": await launch(*run), "msg": ""}
-            ok, out = await exe("systemd-run", "--user", "--collect", "--quiet", *run)
-            return {"t": "ack", "ok": ok, "msg": "" if ok else out[-300:]}
+            ok, out = await self.laptop.run(cmd)
+            return {"t": "ack", "ok": ok, "msg": out[-300:]}
         elif t == "wallpaper":
             try:
                 data = base64.b64decode(m.get("data", ""), validate=True)
@@ -2615,7 +2756,7 @@ async def when_free(start):
         try:
             return await start()
         except OSError as e:
-            if e.errno != errno.EADDRINUSE:
+            if e.errno not in (errno.EADDRINUSE, 10048):  # 10048: Windows' own number for it
                 raise
             if not said:
                 print(f"port {PORT} or {DISCOVERY_PORT} is in use, probably by another user's Orbit Link; waiting for it", flush=True)
@@ -2634,8 +2775,8 @@ async def main():
     try:
         sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))  # python -I leaves this folder out
         import corelink
-        kind = "laptop" if glob.glob("/sys/class/power_supply/BAT*") else "computer"
-        server.core = await corelink.start(server, CONF_DIR, {"name": socket.gethostname(), "kind": kind, "os": "linux"},
+        kind = "laptop" if Laptop.battery() else "computer"
+        server.core = await corelink.start(server, CONF_DIR, {"name": socket.gethostname(), "kind": kind, "os": "windows" if WIN else "linux"},
                                            websockets.ConnectionClosed)
         if server.core:
             print(f"orbitd: core {server.core[0].id()[:16]}…", flush=True)
@@ -2643,6 +2784,7 @@ async def main():
         print(f"orbitd: no core: {e!r}", file=sys.stderr, flush=True)
     await when_free(lambda: loop.create_datagram_endpoint(lambda: Discovery(fp), local_addr=("0.0.0.0", DISCOVERY_PORT)))
     await server.hub.serve_local()
+    server.hub.busy = asyncio.create_task(watch_busy(server.laptop))
     server.hub.upgrader = asyncio.create_task(restart_on_upgrade(server.hub))  # kept: tasks need a reference
     # compression off: files and video are compressed already; zipping them again costs battery
     listener = await when_free(lambda: websockets.serve(server.handler, "0.0.0.0", PORT, ssl=ctx, max_size=MAX_WALLPAPER * 2,
@@ -2658,6 +2800,11 @@ try:
     import websockets
 except ImportError:  # only the daemon needs it; --selftest/--info work without
     websockets = None
+
+if WIN:
+    sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))  # python -I leaves this folder out
+    import winhost
+    winhost.take_over(sys.modules[__name__])
 
 if __name__ == "__main__":
     if sys.argv[1:] == ["--selftest"]:

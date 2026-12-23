@@ -1,0 +1,32 @@
+#!/usr/bin/env python3
+"""win [-t SECONDS] 'powershell…' : run it in the test PC; win shot OUT.png : its screen; win key ret / win type text / win click X Y"""
+import json, os, socket, subprocess, sys, time, urllib.request
+a = sys.argv[1:]
+def mon(*c):
+    s = socket.socket(socket.AF_UNIX); s.connect(os.path.expanduser("~/orbit-win/vm/qmp")); f = s.makefile("rw"); f.readline()
+    out = []
+    for m in [{"execute": "qmp_capabilities"}, *c]:
+        f.write(json.dumps(m) + "\n"); f.flush()
+        while True:
+            r = json.loads(f.readline())
+            if "event" not in r: break
+        out.append(r)
+    return out
+def ev(*e): return {"execute": "input-send-event", "arguments": {"events": list(e)}}
+if a[0] == "shot":
+    r = mon({"execute": "screendump", "arguments": {"filename": a[1], "format": "png"}}); time.sleep(.3)
+    if "error" in r[-1]: print(r[-1])
+elif a[0] == "key": print(mon({"execute": "send-key", "arguments": {"keys": [{"type": "qcode", "data": k} for k in a[1].split("-")]}})[-1])
+elif a[0] in ("click", "move", "rclick", "dbl"):
+    z = os.path.expanduser("~/orbit-win/vm/.sz")  # "WIDTH HEIGHT" when the screen isn't 1440x900
+    W, H = map(int, open(z).read().split()) if os.path.exists(z) else (1440, 900)
+    pos = [{"type": "abs", "data": {"axis": x, "value": int(v) * 32767 // d}} for x, v, d in (("x", a[1], W), ("y", a[2], H))]
+    mon(ev(*pos)); time.sleep(.15)
+    b = "right" if a[0] == "rclick" else "left"
+    for _ in range({"move": 0, "dbl": 2}.get(a[0], 1)):
+        mon(ev({"type": "btn", "data": {"down": True, "button": b}})); time.sleep(.06); mon(ev({"type": "btn", "data": {"down": False, "button": b}})); time.sleep(.08)
+else:
+    t = 60
+    if a[0] == "-t": t = int(a[1]); a = a[2:]
+    r = urllib.request.Request("http://127.0.0.1:8766/run", json.dumps({"cmd": a[0], "wait": t}).encode())
+    print(urllib.request.urlopen(r, timeout=t + 40).read().decode("utf-8-sig", "replace").replace("\r", "").strip())

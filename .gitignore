@@ -21,3 +21,5 @@ android/app/src/main/jniLibs/
 android/app/src/main/java/uniffi/
 desktop/orbit_core.py
 desktop/liborbit_core.so
+engine/target/
+desktop/orbit_core.dll

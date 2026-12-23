@@ -36,6 +36,9 @@ test: check
 	python3 -I desktop/details.py --selftest
 	python3 -I desktop/morph.py --selftest
 	python3 -I desktop/hover.py --selftest
+	python3 -I desktop/live.py --selftest
+	python3 -I desktop/place.py --selftest
+	python3 -I desktop/winhost.py --selftest
 	python3 -I desktop/board.py --selftest
 	python3 -I desktop/phones.py --selftest
 

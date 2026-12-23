@@ -79,6 +79,8 @@ import androidx.compose.material.icons.rounded.Eco
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Gesture
 import androidx.compose.material.icons.rounded.Headphones
+import androidx.compose.material.icons.rounded.DesktopWindows
+import androidx.compose.material.icons.rounded.Power
 import androidx.compose.material.icons.rounded.Laptop
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Memory
@@ -195,7 +197,8 @@ fun DeviceBar(state: LinkState, goHome: () -> Unit, onSettings: () -> Unit) {
         verticalAlignment = Alignment.CenterVertically) {
         Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalAlignment = Alignment.CenterVertically) {
-            DeviceChip(Icons.Rounded.Laptop, name.ifEmpty { "Computer" }, true, when (state) {
+            val st by OrbitLink.stats.collectAsState()
+            DeviceChip(if (isPc(st)) Icons.Rounded.DesktopWindows else Icons.Rounded.Laptop, name.ifEmpty { "Computer" }, true, when (state) {
                 LinkState.Online -> null
                 LinkState.Connecting -> "Connecting…"
                 else -> "Offline"
@@ -261,7 +264,7 @@ fun DashboardScreen(openMonitor: () -> Unit, openScreen: () -> Unit) {
     val panel = if (chosen >= 0) chosen else if (loud) MUSIC else BATTERY
     val bat = st.optJSONObject("battery")
     val open = OrbitLink.notes.collectAsState().value.count { !it.optBoolean("done") }
-    val dock = listOf(Panel(Icons.Rounded.BatteryStd, bat?.let { "${it.optInt("pct")}%" } ?: "Power"), Panel(Icons.Rounded.Memory, "System"),
+    val dock = listOf(Panel(if (bat == null) Icons.Rounded.Power else Icons.Rounded.BatteryStd, bat?.let { "${it.optInt("pct")}%" } ?: "Power"), Panel(Icons.Rounded.Memory, "System"),
         Panel(Icons.Rounded.MusicNote, "Music"), Panel(Icons.Rounded.Tune, "Controls"),
         Panel(Icons.AutoMirrored.Rounded.StickyNote2, if (open > 0) "Notes · $open" else "Notes"))
     val wash = homeWash()
@@ -356,36 +359,84 @@ private fun PanelHost(at: Int, n: Int, bare: Boolean, go: (Int) -> Unit, modifie
 
 internal fun hoursText(min: Int) = if (min >= 60) "${min / 60} h ${min % 60} min" else "$min min"
 
-private val POWER = mapOf("power-saver" to (Icons.Rounded.Eco to "Saver"), "balanced" to (Icons.Rounded.Balance to "Balanced"),
+internal val POWER = mapOf("power-saver" to (Icons.Rounded.Eco to "Saver"), "balanced" to (Icons.Rounded.Balance to "Balanced"),
     "performance" to (Icons.Rounded.Bolt to "Performance"))
 
+/** The laptop's power: what it last said, and switching its mode. */
+internal class Power(val info: JSONObject?, val mode: String, val set: (String) -> Unit) {
+    val modes = info?.optJSONArray("modes")?.let { a -> (0 until a.length()).map { a.optString(it) }.filter { it in POWER } }.orEmpty()
+
+    /** "2 h 40 min left", "full in 35 min", "Plugged in"… */
+    fun words(bat: JSONObject): String {
+        val left = info?.optInt("left") ?: 0
+        val status = bat.optString("status")
+        return when {
+            left > 0 && status == "Charging" -> "full in ${hoursText(left)}"
+            left > 0 && status == "Discharging" -> "${hoursText(left)} left"
+            status == "Discharging" -> "On battery"
+            status == "Charging" -> "Charging"
+            status == "Full" -> "Full"
+            else -> "Plugged in"
+        }
+    }
+}
+
 @Composable
-private fun BatteryPanel(bat: JSONObject?) {
+internal fun rememberPower(): Power {
     var info by remember { mutableStateOf<JSONObject?>(null) }
     var mode by remember { mutableStateOf("") }
     LaunchedEffect(Unit) {
-        while (true) {  // only while this panel is on screen
+        while (true) {  // only while something showing it is on screen
             OrbitLink.request(JSONObject().put("t", "power_info")) { r -> if (r.has("modes")) { info = r; mode = r.optString("mode") } }
             delay(30_000)
         }
     }
-    val modes = info?.optJSONArray("modes")?.let { a -> (0 until a.length()).map { a.optString(it) }.filter { it in POWER } }.orEmpty()
+    return Power(info, mode) { m ->
+        val was = mode
+        mode = m
+        OrbitLink.request(JSONObject().put("t", "power_mode").put("mode", m)) { r ->
+            if (!r.optBoolean("ok")) { mode = was; OrbitLink.toast.value = r.optString("msg").ifEmpty { "The laptop couldn't change its power mode" } }
+        }
+    }
+}
+
+/** The battery over the last 24 hours, an hour a bar: green while charging, the last one now. */
+@Composable
+internal fun HourBars(hours: org.json.JSONArray, modifier: Modifier, says: String = "Battery over the last 24 hours", top: Int = 100) {
+    // a computer is rarely busy for a whole hour: its bars are measured against its busiest one
+    val full = if (top > 0) top else maxOf(35, (0 until hours.length()).maxOf { hours.optJSONArray(it)?.optInt(0) ?: 0 } * 11 / 10)
+    var there by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { there = true }
+    val up by animateFloatAsState(if (there) 1f else 0f, spring(.8f, 120f), label = "bars")
+    val (ink, now, ok) = Triple(Orbit.Text.copy(alpha = .20f), Orbit.Indigo, Orbit.Ok.copy(alpha = .62f))
+    Canvas(modifier.semantics { contentDescription = says }) {
+        val n = hours.length(); val gap = minOf(4.dp.toPx(), size.width / n * .3f); val w = (size.width - gap * (n - 1)) / n
+        for (i in 0 until n) {
+            val h = hours.optJSONArray(i)
+            val top = ((h?.optInt(0) ?: 3) / full.toFloat() * up).coerceAtLeast(.03f) * size.height
+            drawRoundRect(if (i == n - 1) now else if (h?.optBoolean(1) == true) ok else ink, Offset(i * (w + gap), size.height - top),
+                androidx.compose.ui.geometry.Size(w, top), androidx.compose.ui.geometry.CornerRadius(minOf(3.dp.toPx(), w / 2)))
+        }
+    }
+}
+
+@Composable
+internal fun PowerSwitch(p: Power) {
+    if (p.modes.size > 1) SlideSwitch(p.modes.map { POWER.getValue(it) }, p.modes.indexOf(p.mode)) { p.set(p.modes[it]) }
+}
+
+@Composable
+private fun BatteryPanel(bat: JSONObject?) {
+    val power = rememberPower()
+    val info = power.info
+    if (bat == null) return PcPanel(power)
     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        if (bat == null) Text("This computer has no battery: it runs on power.", color = soft)
-        else Row(verticalAlignment = Alignment.Bottom) {
+        Row(verticalAlignment = Alignment.Bottom) {
             Text("${bat.optInt("pct")}", fontFamily = Orbit.Mono, fontSize = 54.sp, lineHeight = 54.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-3).sp)
             Text("%", Modifier.padding(start = 5.dp, bottom = 5.dp), color = soft, style = MaterialTheme.typography.titleMedium)
             Column(Modifier.weight(1f).padding(bottom = 4.dp), horizontalAlignment = Alignment.End) {
-                val left = info?.optInt("left") ?: 0
                 val status = bat.optString("status")
-                Text(when {
-                    left > 0 && status == "Charging" -> "full in ${hoursText(left)}"
-                    left > 0 && status == "Discharging" -> "${hoursText(left)} left"
-                    status == "Discharging" -> "On battery"
-                    status == "Charging" -> "Charging"
-                    status == "Full" -> "Full"
-                    else -> "Plugged in"
-                }, style = MaterialTheme.typography.titleSmall)
+                Text(power.words(bat), style = MaterialTheme.typography.titleSmall)
                 info?.optDouble("watts")?.takeIf { it > 0 }?.let {
                     Text((if (status == "Charging") "charging at " else "using ") + "%.1f W".format(it), color = soft, style = MaterialTheme.typography.labelMedium)
                 }
@@ -393,83 +444,149 @@ private fun BatteryPanel(bat: JSONObject?) {
         }
         val hours = info?.optJSONArray("hours")
         if (hours != null && hours.length() > 0) Column(Modifier.weight(1f)) {
-            val up by animateFloatAsState(if (info == null) 0f else 1f, spring(.8f, 120f), label = "bars")
-            val (ink, now, ok) = Triple(Orbit.Text.copy(alpha = .20f), Orbit.Indigo, Orbit.Ok.copy(alpha = .62f))
-            Canvas(Modifier.fillMaxWidth().weight(1f).semantics { contentDescription = "Battery over the last 24 hours" }) {
-                val n = hours.length(); val gap = 4.dp.toPx(); val w = (size.width - gap * (n - 1)) / n
-                for (i in 0 until n) {
-                    val h = hours.optJSONArray(i)
-                    val top = ((h?.optInt(0) ?: 3) / 100f * up).coerceAtLeast(.03f) * size.height
-                    drawRoundRect(if (i == n - 1) now else if (h?.optBoolean(1) == true) ok else ink, Offset(i * (w + gap), size.height - top),
-                        androidx.compose.ui.geometry.Size(w, top), androidx.compose.ui.geometry.CornerRadius(3.dp.toPx()))
+            HourBars(hours, Modifier.fillMaxWidth().weight(1f))
+            HourAxis()
+        } else Spacer(Modifier.weight(1f))
+        PowerSwitch(power)
+    }
+}
+
+@Composable
+private fun HourAxis() = Row(Modifier.fillMaxWidth().padding(top = 5.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+    val f = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault())
+    for (h in listOf(23, 17, 11, 5, 0)) Text(if (h == 0) "now" else f.format(java.util.Date(System.currentTimeMillis() - h * 3_600_000L)),
+        color = soft, fontFamily = Orbit.Mono, fontSize = 10.sp)
+}
+
+/** How long it's been on: "42" "min", "5:12" "h", "3" "days". */
+internal fun upFor(secs: Long): Pair<String, String> {
+    val m = secs / 60
+    return when { m < 60 -> "$m" to "min on"; m < 48 * 60 -> "%d:%02d".format(m / 60, m % 60) to "h on"; else -> "${m / 1440}" to "days on" }
+}
+
+/** A computer without a battery: how long it's been on, room on its drive, how busy it was today, a sleep timer, and its power modes. */
+@Composable
+private fun PcPanel(p: Power) = BoxWithConstraints(Modifier.fillMaxSize()) {
+    val low = maxHeight < 290.dp  // the volume bar is up, or a small phone
+    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(if (low) 8.dp else 10.dp)) {
+    val info = p.info ?: return@Column Text("Asking the computer…", color = soft)
+    PcFacts(info, if (low) 44 else 54)
+    val hours = info.optJSONArray("hours")
+    if (hours != null && hours.length() > 0) Column(Modifier.weight(1f)) {
+        if (!low) Text("How busy it was", Modifier.padding(bottom = 8.dp), color = soft, style = MaterialTheme.typography.labelMedium)
+        HourBars(hours, Modifier.fillMaxWidth().weight(1f), "How busy the computer was, the last 24 hours", 0)
+        HourAxis()
+    } else Spacer(Modifier.weight(1f))
+    SleepTimer(p)
+    PowerSwitch(p)
+    }
+}
+
+@Composable
+internal fun PcFacts(info: JSONObject, size: Int) = Row(verticalAlignment = Alignment.Bottom) {
+    val (n, unit) = upFor(info.optLong("uptime"))
+    Text(n, fontFamily = Orbit.Mono, fontSize = size.sp, lineHeight = size.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-3).sp)
+    Text(unit, Modifier.padding(start = 6.dp, bottom = 5.dp), color = soft, style = MaterialTheme.typography.titleMedium)
+    info.optJSONObject("disk")?.takeIf { it.optLong("total") > 0 }?.let { d ->
+        Column(Modifier.weight(1f).padding(bottom = 4.dp), horizontalAlignment = Alignment.End) {
+            Text("${human(d.optLong("free"))} free", style = MaterialTheme.typography.titleSmall)
+            Text("drive ${100 - d.optLong("free") * 100 / d.optLong("total")}% full", color = soft, style = MaterialTheme.typography.labelMedium)
+        }
+    }
+}
+
+/** "Sleep in": tap a time and the computer goes to sleep then, whatever happens to this phone; tap again to cancel. */
+@Composable
+internal fun SleepTimer(p: Power) {
+    val haptic = LocalHapticFeedback.current
+    var at by remember(p.info?.optLong("sleep_at")) { mutableStateOf(p.info?.optLong("sleep_at") ?: 0L) }
+    var now by remember { mutableStateOf(System.currentTimeMillis() / 1000) }
+    LaunchedEffect(at) { while (at > 0) { now = System.currentTimeMillis() / 1000; if (now >= at) at = 0; delay(1000) } }
+    fun set(min: Int) {
+        haptic.performHapticFeedback(if (min > 0) HapticFeedbackType.Confirm else HapticFeedbackType.Reject)
+        OrbitLink.request(JSONObject().put("t", "sleep_in").put("min", min)) { r ->
+            if (r.optBoolean("ok")) { at = r.optLong("sleep_at"); now = System.currentTimeMillis() / 1000 } else OrbitLink.toast.value = "This computer needs the newest Orbit Link for that"
+        }
+    }
+    Row(Modifier.fillMaxWidth().height(46.dp).clip(RoundedCornerShape(14.dp)).background(if (at > 0) Orbit.Indigo.copy(alpha = .18f) else Orbit.Navy.copy(alpha = .45f)).padding(3.dp), verticalAlignment = Alignment.CenterVertically) {
+        Icon(Icons.Rounded.Bedtime, null, Modifier.padding(start = 12.dp).size(17.dp), tint = if (at > 0) Orbit.Violet else soft)
+        AnimatedContent(at > 0, Modifier.weight(1f), transitionSpec = { fadeIn(tween(200)) togetherWith fadeOut(tween(120)) }, label = "sleep") { on ->
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                if (on) {
+                    val left = (at - now).coerceAtLeast(0)
+                    Text("Sleeps in ${if (left >= 3600) "%d:%02d:%02d".format(left / 3600, left / 60 % 60, left % 60) else "%d:%02d".format(left / 60, left % 60)}", Modifier.weight(1f).padding(start = 9.dp), style = MaterialTheme.typography.labelLarge)
+                    Box(Modifier.height(40.dp).clip(RoundedCornerShape(11.dp)).clickable { set(0) }.padding(horizontal = 16.dp), contentAlignment = Alignment.Center) { Text("Cancel", color = Orbit.Violet, style = MaterialTheme.typography.labelLarge) }
+                } else {
+                    Text("Sleep in", Modifier.padding(start = 9.dp), color = soft, style = MaterialTheme.typography.labelMedium)
+                    for ((m, name) in listOf(30 to "30 min", 60 to "1 hour", 120 to "2 hours")) Box(Modifier.weight(1f).height(40.dp).clip(RoundedCornerShape(11.dp)).clickable(onClickLabel = "Sleep in $name") { set(m) }, contentAlignment = Alignment.Center) {
+                        Text(name, style = MaterialTheme.typography.labelLarge, maxLines = 1)
+                    }
                 }
             }
-            Row(Modifier.fillMaxWidth().padding(top = 5.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                val f = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault())
-                for (h in listOf(23, 17, 11, 5, 0)) Text(if (h == 0) "now" else f.format(java.util.Date(System.currentTimeMillis() - h * 3_600_000L)),
-                    color = soft, fontFamily = Orbit.Mono, fontSize = 10.sp)
+        }
+    }
+}
+
+/** What the laptop is doing now ("top"), asked every `every` ms while something shows it. */
+@Composable
+internal fun rememberTop(every: Long = 2000): JSONObject? {
+    var top by remember { mutableStateOf<JSONObject?>(null) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            OrbitLink.request(JSONObject().put("t", "top")) { r -> if (r.has("cores")) top = r }
+            delay(every)
+        }
+    }
+    return top
+}
+
+/** The last minute of the processor (filled) and the memory (a line); it glides, it doesn't jump. */
+@Composable
+internal fun LoadChart(modifier: Modifier) {
+    val cpu = load.map { it.first }
+    val ram = load.map { it.second }
+    val slide = remember { Animatable(1f) }
+    LaunchedEffect(load.lastOrNull(), load.size) { if (load.isNotEmpty()) { slide.snapTo(0f); slide.animateTo(1f, tween(1900, easing = LinearEasing)) } }
+    val (acc, ink) = Orbit.Indigo to Orbit.Text
+    Canvas(modifier.semantics { contentDescription = "Processor and memory over the last minute" }) {
+        fun line(v: List<Float>): Path {
+            val dx = size.width / 29
+            val p = Path()
+            v.forEachIndexed { i, y ->
+                val at = Offset(size.width - (v.size - 1 - i - 1 + slide.value) * dx, size.height - 3 - (size.height - 6) * (y / 100f).coerceIn(0f, 1f))
+                if (i == 0) p.moveTo(at.x, at.y) else {
+                    val before = Offset(at.x - dx, size.height - 3 - (size.height - 6) * (v[i - 1] / 100f).coerceIn(0f, 1f))
+                    p.cubicTo(before.x + dx / 2, before.y, at.x - dx / 2, at.y, at.x, at.y)
+                }
             }
-        } else Spacer(Modifier.weight(1f))
-        if (modes.size > 1) SlideSwitch(modes.map { POWER.getValue(it) }, modes.indexOf(mode)) { i ->
-            val was = mode
-            mode = modes[i]
-            OrbitLink.request(JSONObject().put("t", "power_mode").put("mode", mode)) { r ->
-                if (!r.optBoolean("ok")) { mode = was; OrbitLink.toast.value = r.optString("msg").ifEmpty { "The laptop couldn't change its power mode" } }
-            }
+            return p
+        }
+        if (cpu.size > 1) clipRect {
+            val c = line(cpu)
+            val dx = size.width / 29
+            drawPath(Path().apply {
+                addPath(c); lineTo(size.width + dx * (1 - slide.value), size.height); lineTo(size.width - (cpu.size - 2 + slide.value) * dx, size.height); close()
+            }, Brush.verticalGradient(listOf(acc.copy(alpha = .35f), acc.copy(alpha = 0f))))
+            drawPath(line(ram), ink, style = Stroke(1.6.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
+            drawPath(c, acc, style = Stroke(2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
         }
     }
 }
 
 @Composable
 private fun SystemPanel(openMonitor: () -> Unit) {
-    var top by remember { mutableStateOf<JSONObject?>(null) }
-    val cpu = load.map { it.first }
-    val ram = load.map { it.second }
-    val slide = remember { Animatable(1f) }
-    LaunchedEffect(Unit) {
-        while (true) {
-            OrbitLink.request(JSONObject().put("t", "top")) { r ->
-                if (r.has("cores")) top = r
-            }
-            delay(2000)
-        }
-    }
-    LaunchedEffect(load.lastOrNull(), load.size) { if (load.isNotEmpty()) { slide.snapTo(0f); slide.animateTo(1f, tween(1900, easing = LinearEasing)) } }  // the line glides, not jumps
-    val t = top
+    val t = rememberTop()
     if (t == null) { Text("Asking the laptop…", color = soft); return }
     Column(Modifier.fillMaxSize().clickable(remember { androidx.compose.foundation.interaction.MutableInteractionSource() }, null,
         onClickLabel = "Open the full monitor", onClick = openMonitor), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(Modifier.fillMaxWidth()) {
             val mem = t.optJSONObject("mem")
             val deg = t.optJSONObject("temp")?.optInt("cpu")?.takeIf { it > 0 }?.let { " · $it °C" }.orEmpty()
-            BigNumber(cpu.lastOrNull()?.roundToInt() ?: 0, "CPU$deg", Orbit.Indigo, Modifier.weight(1f))
-            BigNumber(ram.lastOrNull()?.roundToInt() ?: 0, "RAM · ${human(mem?.optLong("used") ?: 0)}", Orbit.Text, Modifier.weight(1f))
+            BigNumber(load.lastOrNull()?.first?.roundToInt() ?: 0, "CPU$deg", Orbit.Indigo, Modifier.weight(1f))
+            BigNumber(load.lastOrNull()?.second?.roundToInt() ?: 0, "RAM · ${human(mem?.optLong("used") ?: 0)}", Orbit.Text, Modifier.weight(1f))
             Icon(Icons.Rounded.ChevronRight, null, tint = soft, modifier = Modifier.size(20.dp))
         }
-        val (acc, ink) = Orbit.Indigo to Orbit.Text
-        Canvas(Modifier.fillMaxWidth().weight(1f).semantics { contentDescription = "Processor and memory over the last minute" }) {
-            fun line(v: List<Float>): Path {
-                val dx = size.width / 29
-                val p = Path()
-                v.forEachIndexed { i, y ->
-                    val at = Offset(size.width - (v.size - 1 - i - 1 + slide.value) * dx, size.height - 3 - (size.height - 6) * (y / 100f).coerceIn(0f, 1f))
-                    if (i == 0) p.moveTo(at.x, at.y) else {
-                        val before = Offset(at.x - dx, size.height - 3 - (size.height - 6) * (v[i - 1] / 100f).coerceIn(0f, 1f))
-                        p.cubicTo(before.x + dx / 2, before.y, at.x - dx / 2, at.y, at.x, at.y)
-                    }
-                }
-                return p
-            }
-            if (cpu.size > 1) clipRect {
-                val c = line(cpu)
-                val dx = size.width / 29
-                drawPath(Path().apply {
-                    addPath(c); lineTo(size.width + dx * (1 - slide.value), size.height); lineTo(size.width - (cpu.size - 2 + slide.value) * dx, size.height); close()
-                }, Brush.verticalGradient(listOf(acc.copy(alpha = .35f), acc.copy(alpha = 0f))))
-                drawPath(line(ram), ink, style = Stroke(1.6.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
-                drawPath(c, acc, style = Stroke(2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
-            }
-        }
+        LoadChart(Modifier.fillMaxWidth().weight(1f))
         val cores = t.optJSONArray("cores")
         if (cores != null) Row(Modifier.fillMaxWidth().height(38.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             for (i in 0 until minOf(cores.length(), 16)) {
@@ -483,7 +600,7 @@ private fun SystemPanel(openMonitor: () -> Unit) {
 }
 
 @Composable
-private fun BigNumber(v: Int, label: String, dot: Color, modifier: Modifier) = Column(modifier) {
+internal fun BigNumber(v: Int, label: String, dot: Color, modifier: Modifier = Modifier) = Column(modifier) {
     Row(verticalAlignment = Alignment.Bottom) {
         AnimatedContent(v, transitionSpec = {
             val d = if (targetState > initialState) 1 else -1
@@ -499,7 +616,7 @@ private fun BigNumber(v: Int, label: String, dot: Color, modifier: Modifier) = C
 }
 
 @Composable
-private fun MusicPanel(m: JSONObject?) {
+internal fun MusicPanel(m: JSONObject?) {
     val song = rememberSong(m)
     val art = rememberArt(m)
     val haptic = LocalHapticFeedback.current
@@ -647,7 +764,7 @@ private val PEEK = 113.dp
 private val DEFAULTS = listOf("lock", "sleep", "view", "screenshot", "caffeine", "mic", "mute", "pen", "board", "send", "hotspot", "desk")
 
 /** One thing the drawer can do. `more`: what holding it offers. */
-private class Shortcut(val id: String, val name: String, val icon: ImageVector, val on: Boolean = false, val more: List<Pair<String, () -> Unit>> = emptyList(),
+internal class Shortcut(val id: String, val name: String, val icon: ImageVector, val on: Boolean = false, val more: List<Pair<String, () -> Unit>> = emptyList(),
                        val act: () -> Unit)
 
 /** The shortcuts shown, in the user's order, and the ones left over. Unknown ones (a deleted command) drop out. */
@@ -661,7 +778,7 @@ internal fun cellAt(x: Float, y: Float, w: Float, h: Float, cols: Int, n: Int): 
     ((y / h).toInt().coerceAtLeast(0) * cols + (x / w).toInt().coerceIn(0, cols - 1)).coerceIn(0, n - 1)
 
 @Composable
-private fun shortcuts(st: JSONObject, openMonitor: () -> Unit, openScreen: () -> Unit, confirm: (String, String, () -> Unit) -> Unit): List<Shortcut> {
+internal fun shortcuts(st: JSONObject, openMonitor: () -> Unit, openScreen: () -> Unit, confirm: (String, String, () -> Unit) -> Unit): List<Shortcut> {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val prefs = remember { ctx.getSharedPreferences("orbit", Context.MODE_PRIVATE) }

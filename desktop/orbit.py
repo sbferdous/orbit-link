@@ -27,23 +27,23 @@ gi.require_version("GdkPixbuf", "2.0")
 from gi.repository import Adw, Gdk, GdkPixbuf, Gio, GLib, GObject, Graphene, Gsk, Gtk, Pango  # noqa: E402
 
 APP_ID = "io.github.sbferdous.OrbitLink"
-SERVICE = "orbit-link"  # the systemd user unit that runs orbitd.py
-SOCK = os.path.join(GLib.get_user_runtime_dir(), "orbit", "orbitd.sock")
-ICONS = os.path.join(GLib.get_user_runtime_dir(), "orbit", "icons")
-CONF_DIR = os.path.join(GLib.get_user_config_dir(), "orbit")
+HERE = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, HERE)  # the app's other files live next to this one (python -I leaves the script's folder out)
+import place  # noqa: E402
+from place import CONF_DIR, SOCK, WIN  # noqa: E402
+ICONS = os.path.join(place.RUN_DIR, "icons")
 CONF = os.path.join(CONF_DIR, "settings.json")
 WALLPAPER = os.path.join(CONF_DIR, "wallpaper")
 DOWNLOADS = os.path.join(GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_DOWNLOAD) or os.path.expanduser("~/Downloads"),
                          "Orbit")  # where orbitd saves what the phone sends (downloads_dir there)
 DEVICES = os.path.join(CONF_DIR, "devices.json")
 PAIRING = os.path.join(CONF_DIR, "pairing.json")
-HERE = os.path.dirname(os.path.realpath(__file__))
-sys.path.insert(0, HERE)  # system.py and guide.py live next to this file (python -I leaves the script's folder out)
 import guide  # noqa: E402
 import orbitmenu  # noqa: E402
 import phones  # noqa: E402
 import details  # noqa: E402
 import hover  # noqa: E402
+import live  # noqa: E402
 import morph  # noqa: E402
 import gallery  # noqa: E402
 import notepad  # noqa: E402
@@ -51,10 +51,9 @@ import player  # noqa: E402
 import system  # noqa: E402
 system.use_local_tools()  # a scrcpy/adb the setup guide downloaded wins over an old system one
 ORBITD = os.path.join(HERE, "orbitd.py")
-SCREEN = os.path.join(HERE, "screen.py")
 ASSETS = os.path.join(HERE, "..", "assets")
 LOGO = os.path.join(ASSETS, "io.github.sbferdous.OrbitLink.svg")
-DEFAULTS = {"mode": "system", "hotspot": "", "hotspot_ask": True, "bat_hi": False, "bat_lo": False, "quality": 1, "fps": 1, "screen_off": False, "audio": True, "cam_facing": 0, "cam_size": 0, "cam_rot": 0, "cam_mirror": False, "cam_zoom": 0, "adb_tcp": False, "mirror_adb": False}
+DEFAULTS = {"mode": "system", "hotspot": "", "hotspot_ask": True, "bat_hi": False, "bat_lo": False, "quality": 1, "fps": 1, "screen_off": False, "audio": True, "cam_facing": 0, "cam_size": 0, "cam_rot": 0, "cam_mirror": False, "cam_zoom": 0, "wash": "music", "adb_tcp": False, "mirror_adb": False}
 QUALITY = [("Data saver", 1024), ("Balanced", 1600), ("Full resolution", 0)]
 FPS = [30, 60, 120]
 CAM_SIZE = [("720p", 1280), ("1080p", 1920)]
@@ -157,15 +156,6 @@ def loopback_device():
     return None
 
 
-def laptop_battery():
-    for b in sorted(glob.glob("/sys/class/power_supply/BAT*")):
-        try:
-            return int(open(f"{b}/capacity").read()), open(f"{b}/status").read().strip()
-        except OSError:
-            pass
-    return None, None
-
-
 def selftest():
     icons = os.path.join(ASSETS, "icons", "hicolor", "scalable", "actions")
     for name in [battery_icon(p, c) for p in (-1, 5, 20, 45, 70, 95) for c in (False, True)] + \
@@ -206,7 +196,7 @@ def selftest():
 def run(argv, done=None):
     """Run argv without blocking the UI; done(ok, output). Returns the Gio.Subprocess or None."""
     try:
-        p = Gio.Subprocess.new(argv, Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_MERGE)
+        p = Gio.Subprocess.new(argv, Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_MERGE)  # GLib hides consoles on Windows itself
     except GLib.Error as e:
         if done:
             done(False, e.message)
@@ -222,6 +212,10 @@ def run(argv, done=None):
 
     p.communicate_utf8_async(None, None, finish)
     return p
+
+
+def stop(proc):
+    proc.force_exit() if WIN else proc.send_signal(15)
 
 
 def last_error(out):
@@ -253,12 +247,11 @@ class Link:
         self.connect()
 
     def connect(self):
-        Gio.SocketClient().connect_async(Gio.UnixSocketAddress.new(SOCK), None, self._connected)
+        place.connect(self._connected, SOCK)
 
-    def _connected(self, client, res):
-        try:
-            self.conn = client.connect_finish(res)
-        except GLib.Error:
+    def _connected(self, conn):
+        self.conn = conn
+        if not conn:
             self.on_event({"t": "daemon", "up": False})
             GLib.timeout_add_seconds(3, lambda: self.connect() or False)
             return
@@ -294,7 +287,7 @@ class Link:
     def request(self, msg, cb=None):
         if not self.conn:
             if cb:
-                cb({"ok": False, "msg": "Orbit Link's background service isn't running (systemctl --user start orbit-link)"})
+                cb({"ok": False, "msg": place.OFF})
             return
         self.ids += 1
         if cb:
@@ -316,6 +309,7 @@ LOOK = {"sans": "Manrope", "mono": "JetBrains Mono", "r": 16,
                       line2="#c8c7c1", ink="#1c1c1b", muted="#5f6064", faint="#86878b", acc="#ff5a1f",
                       on="#111111", acc_ink="#c8410c", ok="#15803d", bad="#d92d20", warn="#b45309")}
 MODES = ["system", "light", "dark"]
+WASHES = ["music", "wallpaper", "plain"]
 
 
 def style_css(dark):
@@ -342,13 +336,14 @@ list.boxed-list, .card {{ border-radius: {s['r'] - 4}px; }}
 
 CSS = """
 /* shell: one bar of tabs across the top */
-headerbar.top { background: var(--o-bg); box-shadow: none; border-bottom: 1px solid var(--o-line); padding: 0 16px;
-                min-height: 60px; }
+headerbar.top { background: none; box-shadow: none; padding: 0 16px; min-height: 60px; }
 .brand { font-weight: 700; font-size: 17px; }
 .tab { background: none; box-shadow: none; color: var(--o-muted); font-weight: 500; min-height: 0;
        border-radius: 8px; padding: 7px 13px; transition: background 120ms, color 120ms; }
-.tab:hover { color: var(--o-ink); background: alpha(var(--o-raise), 0.6); }
-.tab:checked { color: var(--o-ink); background: var(--o-raise); }
+.tab:hover { color: var(--o-ink); }
+.tab:checked { color: var(--o-ink); background: none; }
+.tab:checked image { color: var(--o-acc-ink); }
+.dock { padding: 0; }
 .count { font-size: 11px; font-weight: 500; color: var(--o-on); background: var(--o-acc); border-radius: 99px; padding: 0 6px; }
 .linkpill { padding: 0 6px; font-size: 12.5px; color: var(--o-muted); }
 .live-dot { min-width: 7px; min-height: 7px; border-radius: 99px; background: var(--o-ok);
@@ -365,7 +360,7 @@ popover.caf-pop > contents { padding: 14px; border-radius: 16px; }
 banner > revealer > widget { background: var(--o-tile); color: var(--o-muted); border-bottom: 1px solid var(--o-line); }
 
 /* cards */
-.pcard { background: var(--o-tile); box-shadow: inset 0 0 0 1px var(--o-line); padding: 16px 18px; border-radius: 16px; }
+.pcard { background: alpha(var(--o-tile), 0.72); box-shadow: inset 0 0 0 1px alpha(var(--o-ink), 0.09); padding: 16px 18px; border-radius: 16px; }
 .tile-head { color: var(--o-muted); font-size: 13px; font-weight: 500; }
 .pcard.tap { transition: box-shadow 160ms, background 160ms; }
 .pcard.tap:hover { background: var(--o-tile2); box-shadow: inset 0 0 0 1px var(--o-line2), 0 10px 24px -16px alpha(black, 0.5); }
@@ -391,8 +386,11 @@ banner > revealer > widget { background: var(--o-tile); color: var(--o-muted); b
 .empty { color: var(--o-faint); }
 .colhead { font-size: 12.5px; font-weight: 600; color: var(--o-muted); }
 .colhead separator { background: var(--o-line2); min-height: 1px; }
-.stage { background: radial-gradient(ellipse closest-side, var(--o-tile2), var(--o-bg));
-         border-left: 1px solid var(--o-line); border-right: 1px solid var(--o-line); }
+.stage { background: none; }
+.toolbar-clear, .toolbar-clear > * { background: none; box-shadow: none; }
+window.washed stack, window.washed navigation-split-view, window.washed .sidebar-pane, window.washed .content-pane,
+window.washed preferencespage, window.washed list.navigation-sidebar, window.washed list.navlist { background: none; }
+.short .colhead { margin-bottom: 0; }
 .ncard { background: var(--o-tile); box-shadow: inset 0 0 0 1px var(--o-line); padding: 13px 15px; border-radius: 16px; }
 entry.reply { min-height: 30px; border-radius: 8px; font-size: 12.5px; background: var(--o-bg);
               box-shadow: inset 0 0 0 1px var(--o-line2); }
@@ -401,11 +399,12 @@ entry.reply { min-height: 30px; border-radius: 8px; font-size: 12.5px; backgroun
 .chip:hover { background: alpha(var(--o-acc), 0.14); }
 .chip:checked { background: var(--o-acc); color: var(--o-on); }
 .chip image { -gtk-icon-size: 13px; }
-.seg { background: var(--o-bg); border-radius: 10px; padding: 3px; box-shadow: inset 0 0 0 1px var(--o-line); }
-.segb { background: none; box-shadow: none; border-radius: 8px; min-height: 30px; padding: 0 8px; font-weight: 500;
+.seg { background: alpha(var(--o-bg), 0.5); border-radius: 12px; padding: 3px; }
+.segb { background: none; box-shadow: none; border-radius: 8px; min-height: 30px; padding: 0 5px; font-weight: 500;
         color: var(--o-muted); transition: all 140ms; }
 .segb:hover { color: var(--o-ink); }
-.segb:checked { background: var(--o-raise); color: var(--o-ink); box-shadow: inset 0 0 0 1px var(--o-line2); }
+.segb:checked { background: none; color: var(--o-ink); box-shadow: none; }
+.segb:checked image { color: var(--o-acc-ink); }
 progressbar.meter trough { min-height: 5px; border-radius: 3px; background: var(--o-line2); }
 progressbar.meter progress { min-height: 5px; border-radius: 3px; background: var(--o-ink); }
 .center-name { font-size: 21px; font-weight: 600; letter-spacing: -0.4px; }
@@ -448,8 +447,8 @@ switch:checked slider { background: var(--o-on); }
             box-shadow: inset 0 0 0 1px var(--o-line); }
 .pcard.media { padding: 0; }
 .minitile.pickup { padding: 10px 10px 10px 14px; }
-.lyric { font-size: 13px; color: var(--o-faint); }
-.lyric.now { font-size: 15.5px; font-weight: 700; color: var(--o-ink); }
+.lyric { font-size: 14px; font-weight: 600; color: var(--o-faint); }
+.lyric.now { font-size: 20px; font-weight: 700; letter-spacing: -0.4px; color: var(--o-ink); }
 .lyric.next { color: var(--o-muted); }
 .keycap { font-size: 10.5px; padding: 1px 6px; border-radius: 5px; color: var(--o-muted);
           box-shadow: inset 0 0 0 1px var(--o-line2), inset 0 -2px 0 var(--o-line2); }
@@ -698,17 +697,6 @@ def desk_side(laptop, point):
     return "top" if dy < 0 else "bottom"
 
 
-def saved_wifi():
-    """Names of the Wi-Fi networks NetworkManager knows (the phone's hotspot is one of them once joined)."""
-    try:
-        out = subprocess.run(["nmcli", "-t", "-f", "NAME,TYPE", "connection", "show"], capture_output=True,
-                             text=True, timeout=5).stdout
-    except (OSError, subprocess.SubprocessError):
-        return []
-    return [line.rsplit(":", 1)[0].replace("\\:", ":") for line in out.splitlines()
-            if line.endswith(":802-11-wireless")]
-
-
 class Desk(Gtk.Widget):
     """The second-screen card's picture: this laptop's screen, and the phone beside it where it really sits.
     Drag the phone to another edge; double-click it to turn it between portrait and landscape."""
@@ -878,6 +866,12 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
 
     def __init__(self, app):
         super().__init__(application=app, title="Orbit Link", default_width=1320, default_height=820)
+        mon = Gdk.Display.get_default().get_monitors().get_item(0)
+        if mon:  # a small laptop: never larger than its screen (and its taskbar)
+            g = mon.get_geometry()
+            self.set_default_size(min(1320, g.width - 40), min(820, g.height - 80))
+            if WIN and g.height < 860:
+                self.maximize()
         self.ph = {"online": False, "name": "", "ip": "", "info": {}, "notifs": {}, "media": None, "awake": False,
                    "clips": [], "notes": []}
         self.notif_open, self.photo_wanted, self.calls, self.gallery_count = None, {}, [], 0
@@ -902,17 +896,25 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
         self.details = {}  # the full-size pages from details.py that are built: name → page (has .refresh())
         self.bat_hist = []  # shortcut: phone battery history lives in memory only; persist it if a longer graph is wanted
 
+        self.tight, self.short = False, 0
         self.toasts = Adw.ToastOverlay()
         self.set_content(self.toasts)
         view = Adw.ToolbarView()
-        over = Gtk.Overlay(child=view)
+        self.wash = live.Wash(lambda: tuple(int(self.look()["bg"][i:i + 2], 16) / 255 for i in (1, 3, 5)))
+        self.wash.show(None)
+        self.add_css_class("washed")
+        view.add_css_class("toolbar-clear")
+        over = Gtk.Overlay(child=self.wash)
+        over.add_overlay(view)
+        over.set_measure_overlay(view, True)
         self.toasts.set_child(over)
         # the orbit menu covers the whole window; clicking the drawn phone opens it
         self.orbit_menu = orbitmenu.OrbitMenu(orbitmenu.palette(LOOK, True), self.orbit_chosen)
         self.orbit_menu.can_switch = False  # shortcut: one phone per window until multi-device support lands
         self.orbit_textures = {}
         over.add_overlay(self.orbit_menu)
-        self.stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE, transition_duration=120)
+        self.stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.SLIDE_LEFT_RIGHT, transition_duration=340,
+                               hhomogeneous=False, vhomogeneous=False)  # a wide page doesn't widen the others
         builders = {"home": self.build_home, "messages": self.build_messages, "apps": self.build_apps,
                     "files": self.build_files, "screens": self.build_screens, "board": self.build_board, "webcam": self.build_webcam,
                     "settings": self.build_settings}
@@ -922,6 +924,16 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
         self.banner = Adw.Banner(title="Phone not connected. Open Orbit Link on the phone, on the same Wi-Fi")
         view.add_top_bar(self.banner)
         view.set_content(self.stack)
+
+        self.set_size_request(1000, 600)
+        across, down = ("max-width: 1540px", "max-width: 1300px"), ("max-height: 880px", "max-height: 800px")
+        rules = [(r, (i, 0)) for i, r in enumerate(across, 1)] + [(r, (0, i)) for i, r in enumerate(down, 1)]
+        rules += [(f"{a} and {d}", (i, j)) for i, a in enumerate(across, 1) for j, d in enumerate(down, 1)]
+        for rule, how in rules:  # (the last one that holds counts)
+            bp = Adw.Breakpoint.new(Adw.BreakpointCondition.parse(rule))
+            bp.connect("apply", lambda _b, h=how: self.fit(*h))
+            bp.connect("unapply", lambda _b: self.fit(0, 0))
+            self.add_breakpoint(bp)
 
         self.link = Link(self.on_event)
         keys = Gtk.EventControllerKey()
@@ -944,31 +956,43 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
         # the app icon itself, from the file, so the mark matches everywhere (2x for HiDPI)
         logo = GdkPixbuf.Pixbuf.new_from_file_at_scale(LOGO, 52, 52, True)
         brand.append(Gtk.Image(paintable=Gdk.Texture.new_for_pixbuf(logo), pixel_size=26))
-        brand.append(Gtk.Label(label="Orbit Link"))
+        self.brand_name = Gtk.Label(label="Orbit Link")
+        brand.append(self.brand_name)
         hb.pack_start(brand)
-        tabs, first = Gtk.Box(spacing=4, valign=Gtk.Align.CENTER), None
-        self.tabs = {}
+        tabs, first = live.Glide(12, spacing=2, valign=Gtk.Align.CENTER, css_classes=["dock"]), None
+        self.tabs, self.tab_names = {}, {}
         for name, title, icon in self.PAGES:
             b = Gtk.ToggleButton(css_classes=["tab"], active=name == "home")
             if first:
                 b.set_group(first)
             first = first or b
-            box = Gtk.Box(spacing=8)
+            box = Gtk.Box()
             box.append(Gtk.Image(icon_name=icon))
-            box.append(Gtk.Label(label=title))
+            word = Gtk.Revealer(child=Gtk.Label(label=title, margin_start=8), reveal_child=True, transition_duration=280,
+                                transition_type=Gtk.RevealerTransitionType.SLIDE_RIGHT)
+            self.tab_names[name] = word
+            box.append(word)
+            b.set_tooltip_text(title)
+            b.update_property([Gtk.AccessibleProperty.LABEL], [title])
             if name == "messages":
-                self.unread_badge = Gtk.Label(css_classes=["count"], visible=False, valign=Gtk.Align.CENTER)
+                self.unread_badge = Gtk.Label(css_classes=["count"], visible=False, valign=Gtk.Align.CENTER, margin_start=6)
                 box.append(self.unread_badge)
             b.set_child(box)
             b.connect("toggled", lambda btn, n=name: btn.get_active() and self.show_page(n))
             if name == "home":  # clicked again while a card is open full size: back to the overview
                 b.connect("clicked", lambda *_: getattr(self, "home_stack", None) and self.unfocus())
             self.tabs[name] = b
-            tabs.append(b)
+            tabs.add(b)
         hb.pack_start(tabs)
         self.caffeine = Gtk.ToggleButton(css_classes=["caffeine"], valign=Gtk.Align.CENTER,
                                          tooltip_text="Caffeine Mode: stays awake with the lid closed")
-        self.caffeine.set_child(Adw.ButtonContent(icon_name="ph-coffee-fill-symbolic", label="Caffeine Mode"))
+        self.caf_word = Gtk.Revealer(child=Gtk.Label(label="Caffeine Mode", margin_start=8), reveal_child=True,
+                                     transition_type=Gtk.RevealerTransitionType.SLIDE_RIGHT)
+        cup = Gtk.Box()
+        cup.append(Gtk.Image(icon_name="ph-coffee-fill-symbolic"))
+        cup.append(self.caf_word)
+        self.caffeine.set_child(cup)
+        self.caffeine.update_property([Gtk.AccessibleProperty.LABEL], ["Caffeine Mode"])
         self.caffeine.connect("toggled", lambda b: self.syncing or self.set_awake(b.get_active()))
         self.caf_pop = self.build_caffeine_popover()
         self.caf_pop.set_parent(self.caffeine)
@@ -987,6 +1011,50 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
         hb.pack_end(self.phone_pick)
         hb.pack_end(self.caffeine)
         return hb
+
+    @staticmethod
+    def look():
+        return LOOK["dark" if Adw.StyleManager.get_default().get_dark() else "light"]
+
+    def fit(self, tight, short):
+        """Smaller screens. tight 1: the right side of the bar keeps only its icons; 2: the tabs too (the open one still
+        says its name, like the phone's dock). short 1: the drawn phone and the gaps shrink; 2 (a 1366×768 laptop): captions go too."""
+        self.tight = tight > 1
+        self.brand_name.set_visible(tight < 2)
+        self.caf_word.set_reveal_child(not tight)
+        self.pill_label.set_visible(not tight)
+        self.phone_pick.get_child().set_label("" if tight else "Phones")
+        cur = self.stack.get_visible_child_name()
+        for n, word in self.tab_names.items():
+            word.set_reveal_child(n == cur or not self.tight)
+        if short != self.short:
+            self.short = short
+            self.mock_w, self.mock_key = 208 if short else 250, None
+            self.apply_design()
+            self.load_wallpaper()
+            self.ph_clock.set_css_classes(["clock", "small"] if short else ["clock"])
+            self.ph_clock.set_margin_top(34 if short else 60)
+            for col in self.home_cols:
+                col.set_margin_top(10 if short else 26)
+                col.set_margin_bottom(10 if short else 26)
+                col.set_spacing(8 if short else 12)
+                col.get_first_child().set_visible(short < 2)
+            self.home_grid.set_row_spacing(10 if short else 14)
+            self.st_hint.set_visible(short < 2)
+            for lab in self.act_names:
+                lab.set_visible(short < 2)
+            for slot in self.home_slots:
+                slot.set_size_request(-1, 138 if short > 1 else 150)
+            for page in self.ly_pages:
+                page.lines[2].set_visible(short < 2)
+
+    def set_wash(self, which=None):
+        """What colours the window: the phone's music (its wallpaper while nothing plays), always the wallpaper, or nothing."""
+        if which:
+            self.save("wash", which)
+        w = self.settings.get("wash", "music")
+        md = self.ph["media"] if self.ph["online"] else None
+        self.wash.show("" if w == "plain" else md.get("art") if w == "music" and md and md.get("art") else WALLPAPER)
 
     def render_phones(self, phones, cur):
         """The phone picker: shown only when more than one phone is connected."""
@@ -1012,6 +1080,8 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
 
     def show_page(self, name):
         self.stack.set_visible_child_name(name)
+        for n, word in self.tab_names.items():
+            word.set_reveal_child(n == name or not self.tight)
         if not self.tabs[name].get_active():
             self.tabs[name].set_active(True)
         if name == "messages":
@@ -1190,7 +1260,7 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
         self.gal_stack.add_named(self.gallery_scroll, "grid")
         self.gal_stack.add_named(Gtk.ScrolledWindow(child=self.album_grid, hscrollbar_policy=Gtk.PolicyType.NEVER), "albums")
         gal.append(self.gal_stack)
-        gal.append(Gtk.Label(label="click a photo to open it · then drag it into any app", css_classes=["faint", "small"]))
+        gal.append(Gtk.Label(label="click a photo to open it · then drag it into any app", css_classes=["faint", "small"], ellipsize=3))
         left.append(gal)
         # its natural width follows what it shows (photos still loading, long clips): held steady, so nothing shifts
         cols = [left]
@@ -1207,6 +1277,7 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
         self.h_state = Gtk.Label(css_classes=["sub", "mono", "small"], margin_top=2)
         mid.append(self.h_name)
         mid.append(self.h_state)
+        self.act_names = []
         acts = Gtk.Box(spacing=12, margin_top=18, halign=Gtk.Align.CENTER)
         self.torch = Gtk.ToggleButton(icon_name="ph-flashlight-symbolic", css_classes=["sq"])
         self.torch.connect("toggled", lambda b: self.syncing or self.phone_set({"t": "torch", "on": b.get_active()},
@@ -1226,6 +1297,7 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
             one = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
             one.append(b)
             one.append(Gtk.Label(label=label, css_classes=["sqlab"]))
+            self.act_names.append(one.get_last_child())
             acts.append(one)
             self.find_btn = b
         self.ringing = False
@@ -1255,6 +1327,7 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
         page = Gtk.Overlay(child=root)
         page.add_overlay(self.hover)
         # a card that opens full size grows over the home page; the back arrow, Esc or the Home tab return
+        self.home_cols, self.home_grid, self.home_slots = [left, right], grid, slots
         self.home_stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE, transition_duration=200)
         self.home_stack.add_named(page, "main")
         self.home_root, self.morph_src = page, {}
@@ -1412,7 +1485,7 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
     @staticmethod
     def segmented(options, cb):
         """[(key, label, icon)] -> a row of grouped toggles; cb(key) when the user picks one."""
-        box = Gtk.Box(css_classes=["seg"], homogeneous=True)
+        box = live.Glide(9, .13, css_classes=["seg"], homogeneous=True)
         box.buttons, first = {}, None
         for key, label, icon in options:
             b = Gtk.ToggleButton(css_classes=["segb"])
@@ -1422,7 +1495,7 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
             first = first or b
             b.connect("toggled", lambda w, k=key: w.get_active() and not box.syncing and cb(k))
             box.buttons[key] = b
-            box.append(b)
+            box.add(b)
         box.syncing = False
 
         def select(key):
@@ -1529,14 +1602,14 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
         rows = []
         for key, name, icon, _hint in details.STREAMS:
             row = Gtk.Box(spacing=10, margin_top=10 if key == "media" else 0)
-            row.append(Gtk.Image(icon_name=icon, css_classes=["sub"], tooltip_text=name))
+            row.append(Gtk.Image(icon_name=icon, css_classes=["sub"], tooltip_text=name, valign=Gtk.Align.END, margin_bottom=2))
             if key != "media":
-                row.append(Gtk.Label(label=name, xalign=0, width_chars=12, css_classes=["small"]))
-            row.scale = Gtk.Scale(draw_value=False, hexpand=True, css_classes=["thin"])
+                row.append(Gtk.Label(label=name, xalign=0, width_chars=12, css_classes=["small"], valign=Gtk.Align.END))
+            row.scale = live.Wave(lambda: details.tone(LOOK, "acc"), 30 if key == "media" else 24)
             row.scale.set_range(0, 100)
             row.scale.connect("change-value", lambda _s, _t, v, k=key: self.set_stream_vol(k, v) or False)
             row.append(row.scale)
-            row.pct = Gtk.Label(css_classes=["mono", "sub", "small"], width_chars=4, xalign=1)
+            row.pct = Gtk.Label(css_classes=["mono", "sub", "small"], width_chars=4, xalign=1, valign=Gtk.Align.END)
             row.append(row.pct)
             self.vols[key] = row
             rows.append(row)
@@ -1572,8 +1645,8 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
         self.m_store, self.m_ram = self.meter("Storage"), self.meter("RAM")
         c.append(self.m_store)
         c.append(self.m_ram)
-        c.append(Gtk.Label(label="click to make room on the phone", xalign=0, css_classes=["faint", "small"],
-                           margin_top=10))
+        self.st_hint = Gtk.Label(label="click to make room on the phone", xalign=0, css_classes=["faint", "small"], margin_top=10)
+        c.append(self.st_hint)
         self.st_card = c
         return c
 
@@ -1973,12 +2046,8 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
         me = tidy_name(ph["name"]) or "Phone"
         current = {"name": me, "kind": "phone", "online": bool(ph["online"]), "design": phones.design(*self.mock_key),
                    "status": self.h_state.get_label(), "screen": self.orbit_texture(WALLPAPER)}
-        try:
-            chassis = int(open("/sys/class/dmi/id/chassis_type").read())
-        except (OSError, ValueError):
-            chassis = 10
         host = {"name": GLib.get_host_name(), "online": True, "status": "this computer",
-                "kind": "laptop" if chassis in (8, 9, 10, 14, 30, 31, 32) else "desktop",
+                "kind": "laptop" if place.is_laptop() else "desktop",
                 "screen": self.orbit_texture(self.lap_wall) if self.lap_wall else None}
         try:
             with open(DEVICES) as f:
@@ -2030,7 +2099,9 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
     def load_wallpaper(self):
         self.ph_wall.set_paintable(Cover(WALLPAPER, *self.wall_size))
         if hasattr(self, "wall_note"):
-            self.wall_note.set_visible(os.path.exists(WALLPAPER))
+            self.wall_note.set_visible(os.path.exists(WALLPAPER) and not self.short)
+        if hasattr(self, "vols"):
+            self.set_wash()
 
     def tick_clock(self):
         now = GLib.DateTime.new_now_local()
@@ -2044,8 +2115,7 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
         ph, info = self.ph, self.ph["info"]
         reachable = bool(ph["online"])
         name = tidy_name(ph["name"]) or "Phone"
-        self.banner.set_title("Orbit Link's background service isn't running: systemctl --user start orbit-link"
-                              if not self.daemon_up else "Phone not connected. Open Orbit Link on the phone, on the same Wi-Fi")
+        self.banner.set_title(place.OFF if not self.daemon_up else "Phone not connected. Open Orbit Link on the phone, on the same Wi-Fi")
         self.banner.set_revealed(not reachable)
         self.live_dot.set_css_classes(["live-dot"] + ([] if reachable else ["off"]))
         self.pill_label.set_label(f"Live link · {ph['ip']}" if reachable else "No link")
@@ -2991,9 +3061,11 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
             self.art_path = art
             self.art.set_paintable(Cover(art, 124, 124) if art else None)
             self.art_tint = player.art_colors(art) if art else None
-        self.md_tint.set_colors(getattr(self, "art_tint", None), has)
+        self.md_tint.set_colors(getattr(self, "art_tint", None), has and self.settings.get("wash") != "music")  # the whole window has them
         tint = getattr(self, "art_tint", None)
         self.md_eq.set_playing(has and md.get("playing"), tint[0] if tint else None)
+        self.vols["media"].scale.set_alive(bool(has and md.get("playing")))
+        self.set_wash()
         self.find_lyrics(md if has else None)
         dur = md.get("dur", 0) if has else 0
         self.md_pos.set_range(0, max(dur, 1))
@@ -3369,7 +3441,7 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
         self.save(key, value)
         if self.cam_proc:  # apply now: restart with the new settings
             self.cam_restart = True
-            self.cam_proc.send_signal(15)
+            stop(self.cam_proc)
 
     def refresh_webcam(self):
         dev = loopback_device()
@@ -3426,7 +3498,7 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
 
     def toggle_camera(self):
         if self.cam_proc:
-            self.cam_proc.send_signal(15)
+            stop(self.cam_proc)
             return
 
         def go(serial):
@@ -3434,7 +3506,7 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
                 return
             dev = loopback_device()
             # no extra window: scrcpy streams into a pipe, and the page's box plays it
-            fifo = os.path.join(GLib.get_user_runtime_dir(), "orbit", "cam.mkv")
+            fifo = os.path.join(place.RUN_DIR, "cam.mkv")
             if os.path.exists(fifo):
                 os.remove(fifo)
             # without GStreamer's GTK 4 sink (e.g. Ubuntu 24.04) the camera opens in scrcpy's own window instead
@@ -3454,7 +3526,7 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
                 if getattr(self, "cam_restart", False):
                     self.cam_restart = False
                     return self.toggle_camera()
-                if not ok and "SIGTERM" not in out and "terminated" not in out.lower():
+                if not ok and not WIN and "SIGTERM" not in out and "terminated" not in out.lower():
                     self.toast(f"Camera: {last_error(out)}")
             self.cam_proc = run(argv, ended)
             self.refresh_webcam()
@@ -3484,6 +3556,11 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
         mode.set_selected(MODES.index(self.settings.get("mode", "system")))
         mode.connect("notify::selected", lambda r, _p: self.set_mode(MODES[r.get_selected()]))
         modes.add(mode)
+        wash = Adw.ComboRow(title="Window colours", subtitle="Soft colours behind everything, like on the phone",
+                            model=Gtk.StringList.new(["From the music", "From the phone's wallpaper", "Plain"]))
+        wash.set_selected(WASHES.index(self.settings.get("wash", "music")) if self.settings.get("wash") in WASHES else 0)
+        wash.connect("notify::selected", lambda r, _p: self.set_wash(WASHES[r.get_selected()]))
+        modes.add(wash)
         page.add(modes)
         g = Adw.PreferencesGroup(title="Mirroring", description="The phone's screen opens over Orbit Link's own link: "
                                  "the phone asks “Start now?” each time. Apps in their own windows and the webcam use "
@@ -3545,7 +3622,7 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
         page.add(self.phone_group)
         self.refresh_devices()
 
-        data = Adw.PreferencesGroup(title="Your data", description="Notes, commands and settings live in ~/.config/orbit")
+        data = Adw.PreferencesGroup(title="Your data", description=f"Notes, commands and settings live in {CONF_DIR.replace(os.path.expanduser('~'), '~')}")
         for title, sub, icon, cb in (("Back up", "Save notes, commands and settings to one file", "ph-export-symbolic", self.backup),
                                      ("Open the folder", CONF_DIR, "ph-folder-simple-symbolic",
                                       lambda: Gtk.FileLauncher.new(Gio.File.new_for_path(CONF_DIR)).launch(self, None, None))):
@@ -3585,8 +3662,8 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
         ph = self.ph
         mark(self.h_link, ph["online"], f"Connected to {tidy_name(ph['name']) or 'the phone'}" if ph["online"]
              else "Phone not connected. Open Orbit Link on the phone, on the same Wi-Fi")
-        svc = subprocess.run(["systemctl", "--user", "is-active", "--quiet", SERVICE]).returncode == 0
-        mark(self.h_svc, svc, "Running" if svc else "Off. Run: systemctl --user enable --now orbit-link")
+        svc = place.service_running()
+        mark(self.h_svc, svc, "Running" if svc else "Off. " + ("Open Orbit Link again" if WIN else "Run: systemctl --user enable --now orbit-link"))
         self.h_adb.set_subtitle("Looking for the phone…" if probe else "Click Check to test")
         if probe:  # find_adb never prompts; it may reconnect on its own
             self.find_adb(lambda serial: mark(self.h_adb, bool(serial), "Ready" if serial
@@ -3621,9 +3698,9 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
                 devices = json.load(f)
         except (OSError, ValueError):
             devices = {}
-        running = subprocess.run(["systemctl", "--user", "is-active", "--quiet", SERVICE]).returncode == 0
+        running = place.service_running()
         if not running:
-            r = text_row("Laptop service is off", "systemctl --user enable --now orbit-link")
+            r = text_row("Background service is off", "Open Orbit Link again" if WIN else "systemctl --user enable --now orbit-link")
             r.add_prefix(badge_icon("ph-warning-symbolic", "violet"))
             self.device_rows.append(r)
         for h, d in sorted(devices.items(), key=lambda kv: -kv[1].get("last_seen", 0)):
@@ -3653,8 +3730,7 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
 
     def phone_pair_dialog(self):
         try:
-            info = json.loads(subprocess.run([sys.executable, "-I", ORBITD, "--info"], capture_output=True,
-                                             text=True, timeout=10).stdout)
+            info = place.pair_info(ORBITD)
         except (ValueError, subprocess.SubprocessError) as e:
             return self.toast(f"Laptop service problem: {e}")
         os.makedirs(CONF_DIR, exist_ok=True)
@@ -3733,7 +3809,7 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
         d.present(self)
 
     def refresh_hotspot_row(self):
-        self.hotspot_nets = ["Not set"] + saved_wifi()
+        self.hotspot_nets = ["Not set"] + place.saved_wifi()
         cur = self.settings.get("hotspot", "")
         if cur and cur not in self.hotspot_nets:
             self.hotspot_nets.append(cur)
@@ -3756,7 +3832,7 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
         save_settings(self.settings)
 
     def refresh_laptop(self):
-        pct, status = laptop_battery()
+        pct, status = place.battery()
         self.awake.set_subtitle("Stays awake with the lid closed · warns at 20%, sleeps at 10%"
                                 + (f" · now {pct}% {status.lower()}" if pct is not None else ""))
         self.refresh_screen()
@@ -3823,7 +3899,7 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
         return pop
 
     def offer_hotspot(self):
-        nets = saved_wifi()
+        nets = place.saved_wifi()
         cur = self.settings.get("hotspot", "")
         name = tidy_name(self.ph["name"]) or "the phone"
         if cur:
@@ -3847,15 +3923,11 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
 
     # ---------- phone as a second screen (screen.py owns the virtual output and the stream) ----------
     def refresh_screen(self):
-        def got(_ok, out):
-            try:
-                st = json.loads(out.strip().splitlines()[-1])
-            except (ValueError, IndexError):
-                st = {}
+        def got(st):
             self.screen_on, self.screen_size = bool(st.get("on")), st.get("size", "")
             self.layout = st.get("layout") or self.layout
             self.refresh_screen_labels()
-        run([sys.executable, "-I", SCREEN, "status"], got)
+        self.link.request({"t": "screen", "do": "status"}, got)
 
     def refresh_screen_labels(self):
         self.syncing = True
@@ -3882,17 +3954,15 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
             lay["text"] = text
         self.layout = lay
         self.refresh_screen_labels()
-        run([sys.executable, "-I", SCREEN, "layout", lay["side"], "portrait" if lay["portrait"] else "landscape",
-             lay["text"]], lambda ok, out: None if ok else self.toast(f"Couldn't place the screen: {out[-120:]}"))
+        self.link.request({"t": "screen", "do": "layout", "side": lay["side"], "orient": "portrait" if lay["portrait"] else "landscape",
+                           "text": lay["text"]}, lambda r: None if r.get("ok") else self.toast(self.screen_error(r)))
+
+    @staticmethod
+    def screen_error(r):
+        return str(r.get("error") or r.get("msg") or "Couldn't do that")[-160:]
 
     def screen_do(self, do):
-        def done(ok, out):
-            if not ok:
-                try:
-                    self.toast(json.loads(out.strip().splitlines()[-1]).get("error") or "Couldn't do that")
-                except (ValueError, IndexError):
-                    self.toast(out.strip()[-160:] or "Couldn't do that")
-        run([sys.executable, "-I", SCREEN, do], done)
+        self.link.request({"t": "screen", "do": do}, lambda r: None if r.get("ok") else self.toast(self.screen_error(r)))
 
     def on_screen_switch(self, sw, _p):
         if not self.syncing and sw.get_active() != self.screen_on:
@@ -3901,18 +3971,14 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
     def toggle_screen(self, on):
         self.screen_switch.set_sensitive(False)
 
-        def done(ok, out):
+        def done(r):
             self.screen_switch.set_sensitive(True)
-            try:
-                err = json.loads(out.strip().splitlines()[-1]).get("error")
-            except (ValueError, IndexError):
-                err = out.strip()
-            if not ok:
-                self.toast(err or "Couldn't change the second screen")
+            if not r.get("ok"):
+                self.toast(self.screen_error(r))
             elif on:
                 self.toast("Second screen is on. In Orbit Link on the phone, tap the phone beside the laptop")
             self.refresh_screen()
-        run([sys.executable, "-I", SCREEN, "on" if on else "off"], done)
+        self.link.request({"t": "screen", "on": on}, done)
 
     # ---------- scrcpy / adb ----------
     def stream_args(self, app=False):
@@ -4052,6 +4118,12 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
 
 def load_fonts():
     """Make the bundled UI face available to this process only (fontconfig app fonts); no install needed."""
+    if WIN:
+        gi.require_version("PangoCairo", "1.0")
+        from gi.repository import PangoCairo
+        for f in glob.glob(os.path.join(ASSETS, "fonts", "*.ttf")):
+            PangoCairo.FontMap.get_default().add_font_file(f)
+        return
     import ctypes
     try:
         fc = ctypes.CDLL("libfontconfig.so.1")
@@ -4072,7 +4144,7 @@ class App(Adw.Application):
         display = Gdk.Display.get_default()
         Gtk.IconTheme.get_for_display(display).add_search_path(os.path.join(ASSETS, "icons"))
         css = Gtk.CssProvider()
-        css.load_from_string(CSS + player.CSS + notepad.CSS + gallery.CSS + details.CSS)
+        css.load_from_string(CSS + live.CSS + player.CSS + notepad.CSS + gallery.CSS + details.CSS)
         Gtk.StyleContext.add_provider_for_display(display, css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
         self.theme = Gtk.CssProvider()
         Gtk.StyleContext.add_provider_for_display(display, self.theme, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 1)
@@ -4090,7 +4162,7 @@ class App(Adw.Application):
     def do_activate(self):
         first = self.props.active_window is None
         if first and not os.path.exists(SOCK):  # just installed: the service starts at next login, so start it now
-            run(["systemctl", "--user", "start", SERVICE])
+            place.start_service()
         win = self.props.active_window or Window(self)
         win.present()
         if first and not win.settings.get("setup_done"):

@@ -16,6 +16,8 @@ object Demo {
     var on = false
         private set
 
+    var pc = false  // a desktop computer: no battery
+
     fun start() {
         on = true
         OrbitLink.laptopName.value = "ThinkPad"
@@ -53,22 +55,30 @@ object Demo {
 
     /** The laptop's status, with its music playing or paused. */
     private fun playing(yes: Boolean) {
-        OrbitLink.stats.value = JSONObject().put("model", "ThinkPad T480").put("cpu", 7)
-            .put("battery", JSONObject().put("pct", 81).put("status", "Discharging"))
+        OrbitLink.stats.value = JSONObject().put("model", if (pc) "Custom PC" else "ThinkPad T480").put("cpu", 7).put("kind", if (pc) "desktop" else "laptop")
+            .put("battery", if (pc) JSONObject.NULL else JSONObject().put("pct", 81).put("status", "Discharging"))
             .put("volume", JSONObject().put("pct", 62).put("muted", false)).put("brightness", 70)
             .put("mem", JSONObject().put("pct", 41))
             .put("media", JSONObject().put("player", "demo").put("title", "Half Past Ten").put("artist", "The Sample Band")
                 .put("album", "Made Up").put("status", if (yes) "Playing" else "Paused").put("len", 201000).put("pos", 13000).put("art", "demo"))
     }
 
+    val messages: JSONArray get() = JSONArray().put(JSONObject().put("key", "demo").put("app", "Messages").put("title", "Plumber").put("reply", true)
+        .put("text", "I can come Thursday at 10. Leave the cupboard under the sink empty please."))
+
     private var tick = 0
     private var mode = "balanced"
+    private var sleepAt = 0L
 
     fun answer(m: JSONObject): JSONObject? = when (m.optString("t")) {
-        "power_info" -> JSONObject().put("watts", 8.4).put("left", mapOf("power-saver" to 215, "balanced" to 160)[mode] ?: 110).put("mode", mode)
+        "power_info" -> if (pc) JSONObject().put("mode", mode).put("modes", JSONArray(listOf("power-saver", "balanced", "performance"))).put("uptime", 18_720)
+            .put("disk", JSONObject().put("free", 412_000_000_000).put("total", 1_000_000_000_000)).put("sleep_at", sleepAt)
+            .put("hours", JSONArray(listOf(12, 8, 0, 0, 0, 0, 0, 0, 0, 14, 22, 35, 31, 18, 26, 44, 71, 63, 38, 20, 24, 41, 33, 27)
+                .map { p -> if (p == 0) JSONObject.NULL else JSONArray(listOf(p, false)) })) else JSONObject().put("watts", 8.4).put("left", mapOf("power-saver" to 215, "balanced" to 160)[mode] ?: 110).put("mode", mode)
             .put("modes", JSONArray(listOf("power-saver", "balanced", "performance")))
             .put("hours", JSONArray(listOf(58, 55, 51, 47, 44, 40, 37, 46, 57, 68, 79, 88, 95, 100, 98, 97, 95, 93, 91, 89, 87, 85, 83, 81)
                 .mapIndexed { i, p -> JSONArray(listOf(p, i in 7..13)) }))
+        "sleep_in" -> { sleepAt = if (m.optInt("min") == 0) 0 else System.currentTimeMillis() / 1000 + m.optInt("min") * 60; JSONObject().put("ok", true).put("sleep_at", sleepAt) }
         "power_mode" -> { mode = m.optString("mode"); JSONObject().put("ok", true) }
         "top" -> {
             tick++

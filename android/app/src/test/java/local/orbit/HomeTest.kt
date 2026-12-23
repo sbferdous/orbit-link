@@ -35,3 +35,11 @@ class HomeTest {
 
     @Test fun hoursRead() { assertEquals("2 h 40 min", hoursText(160)); assertEquals("45 min", hoursText(45)) }
 }
+
+class UptimeTest {
+    @org.junit.Test fun reads() {
+        org.junit.Assert.assertEquals("42" to "min on", upFor(42 * 60 + 5))
+        org.junit.Assert.assertEquals("5:12" to "h on", upFor(18_720))
+        org.junit.Assert.assertEquals("3" to "days on", upFor(3 * 86_400 + 9))
+    }
+}

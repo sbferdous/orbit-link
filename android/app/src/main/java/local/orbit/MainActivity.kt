@@ -137,7 +137,13 @@ class MainActivity : ComponentActivity() {
         // laptop, for screenshots without pairing
         if (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0 &&
             intent.getBooleanExtra("demo", false)) {
+            Demo.pc = intent.getBooleanExtra("pc", false)
             OrbitLink.demo()
+            intent.getStringExtra("desk")?.let { f ->  // "face,ink,after": straight into Desk mode, for pictures of it
+                val (face, ink, after) = f.split(",")
+                DeskSetup.face(this, face); DeskSetup.ink(this, ink.toInt()); DeskSetup.after(this, after)
+                startActivity(android.content.Intent(this, DeskActivity::class.java))
+            }
             getSharedPreferences("orbit", MODE_PRIVATE).edit().putBoolean("toured", true).apply()  // no intro sheet
         }
         testPair(intent)
@@ -366,6 +372,14 @@ private fun SettingsSheet(openTour: () -> Unit, onDismiss: () -> Unit) {
             ThemePicker()
             Text("Home background", Modifier.padding(start = 16.dp, top = 14.dp, bottom = 8.dp), style = MaterialTheme.typography.titleSmall)
             Choice(listOf("music" to "Music", "wallpaper" to "Wallpaper", "plain" to "Plain"), Orbit.wash) { Orbit.setWash(ctx, it) }
+            Section("Desk mode")
+            LaunchedEffect(Unit) { DeskSetup.load(ctx) }
+            Text("A tap on the clock opens", Modifier.padding(start = 16.dp, bottom = 8.dp), style = MaterialTheme.typography.titleSmall)
+            Choice(DeskSetup.AFTER, DeskSetup.after) { DeskSetup.after(ctx, it) }
+            Text(when (DeskSetup.after) { "deck" -> "Two knobs and a page of buttons for the laptop"; "shelf" -> "The clock stays big, with a row of cards under it"; else -> "Music, battery and more beside the clock" },
+                Modifier.padding(start = 16.dp, top = 8.dp), color = Orbit.Dim, style = MaterialTheme.typography.bodySmall)
+            ListItem(headlineContent = { Text("Red in the dark") }, supportingContent = { Text("The clock turns dim red when the lights go out") }, colors = colors,
+                trailingContent = { androidx.compose.material3.Switch(DeskSetup.red, { DeskSetup.red(ctx, it) }) })
             Section("Touchpad")
             val speed by OrbitLink.pointerSpeed.collectAsState()
             Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {

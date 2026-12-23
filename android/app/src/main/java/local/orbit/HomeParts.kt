@@ -216,8 +216,10 @@ fun SlideSwitch(options: List<Pair<ImageVector, String>>, picked: Int, modifier:
                 Row(Modifier.weight(1f).fillMaxHeight().clickable(remember { MutableInteractionSource() }, null, onClickLabel = label) {
                     if (!on) { haptic.performHapticFeedback(HapticFeedbackType.SegmentTick); onPick(i) }
                 }.semantics { selected = on }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = androidx.compose.foundation.layout.Arrangement.Center) {
-                    Icon(icon, null, tint = if (on) Orbit.Violet else Orbit.Text.copy(alpha = .6f), modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
+                    if (w > 98.dp) {  // no room for both: the word stays
+                        Icon(icon, null, tint = if (on) Orbit.Violet else Orbit.Text.copy(alpha = .6f), modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                    }
                     Text(label, color = Orbit.Text.copy(alpha = if (on) 1f else .65f), style = MaterialTheme.typography.labelMedium, maxLines = 1)
                 }
             }

@@ -22,6 +22,9 @@ gi.require_version("Gsk", "4.0")
 gi.require_version("Graphene", "1.0")
 from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Graphene, Gsk, Gtk  # noqa: E402
 
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))  # python -I leaves this folder out
+import live  # noqa: E402
+
 UA = "Orbit Link (https://github.com/sbferdous/orbit-link)"  # LRCLIB asks for the app's name and home page
 CACHE = os.path.join(GLib.get_user_cache_dir(), "orbit-link", "lyrics")
 API = "https://lrclib.net/api"
@@ -353,7 +356,7 @@ class Player(Gtk.Overlay):
             ctl.append(b)
         left.append(ctl)
         vol = Gtk.Box(spacing=10, margin_top=14)
-        self.vol = Gtk.Scale(draw_value=False, hexpand=True, css_classes=["thin"])
+        self.vol = live.Wave(lambda: self.vol.get_color(), 30)
         self.vol.set_range(0, 100)
         self.vol.connect("change-value", self.on_volume)
         vol.append(self.vol)

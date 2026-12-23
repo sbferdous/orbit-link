@@ -29,6 +29,9 @@ CAPS = ["computer.use", "stats.read", "media.control", "volume.set", "brightness
 
 def ask_owner(title, text, yes, no="Don't allow", seconds=55):
     """A notification with two buttons; True only for a clear yes."""
+    if sys.platform == "win32":
+        import winhost
+        return winhost.ask_owner(title, text, yes, no, seconds)
     if not shutil.which("notify-send"):
         return None
     try:

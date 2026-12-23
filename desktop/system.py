@@ -15,10 +15,14 @@ import sys
 import tarfile
 import urllib.request
 
+WIN = sys.platform == "win32"
 PORTS = (("47391", "tcp"), ("47392", "udp"), ("47393", "tcp"))  # the phone link, discovery, the second screen
 SERVICE = "orbit-link"
-CONF_DIR = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "orbit")
-DATA_DIR = os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"), "orbit-link")
+CONF_DIR = os.path.join(os.environ.get("APPDATA", ""), "Orbit Link") if WIN else os.path.join(
+    os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "orbit")
+DATA_DIR = os.path.join(os.environ.get("LOCALAPPDATA", ""), "Orbit Link") if WIN else os.path.join(
+    os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"), "orbit-link")
+QUIET = {"creationflags": 0x08000000} if WIN else {}  # Windows: no console window flashes up
 TOOLS_DIR = os.path.join(DATA_DIR, "scrcpy")  # official scrcpy (+ adb) when the distro has none or an old one
 UDEV_RULE = 'KERNEL=="uinput", TAG+="uaccess", OPTIONS+="static_node=uinput"\n'
 SCRCPY_MIN = (3, 0)
@@ -89,6 +93,9 @@ def compositor():
 
 def describe():
     """'Fedora Linux 43 · GNOME · Wayland', for the setup guide's header."""
+    if WIN:
+        build = sys.getwindowsversion().build
+        return f"Windows {11 if build >= 22000 else 10} · {platform.machine()}"
     rel = os_release()
     name = rel.get("PRETTY_NAME") or rel.get("NAME") or platform.system()
     desk = compositor() or (os.environ.get("XDG_CURRENT_DESKTOP", "").split(":")[0] or "unknown desktop")
@@ -99,14 +106,14 @@ def describe():
 # ---------------- small probes ----------------
 def ok_run(*argv, timeout=8):
     try:
-        return subprocess.run(argv, capture_output=True, text=True, timeout=timeout).returncode == 0
+        return subprocess.run(argv, capture_output=True, text=True, timeout=timeout, **QUIET).returncode == 0
     except (OSError, subprocess.SubprocessError):
         return False
 
 
 def out_run(*argv, timeout=8):
     try:
-        return subprocess.run(argv, capture_output=True, text=True, timeout=timeout).stdout
+        return subprocess.run(argv, capture_output=True, text=True, timeout=timeout, **QUIET).stdout
     except (OSError, subprocess.SubprocessError):
         return ""
 
@@ -129,7 +136,7 @@ def apt_has(pkg):
 
 def use_local_tools():
     """Put a downloaded scrcpy/adb ahead of the system ones; call once at startup."""
-    if os.path.isfile(os.path.join(TOOLS_DIR, "scrcpy")) and TOOLS_DIR not in os.environ.get("PATH", ""):
+    if os.path.isfile(os.path.join(TOOLS_DIR, "scrcpy.exe" if WIN else "scrcpy")) and TOOLS_DIR not in os.environ.get("PATH", ""):
         os.environ["PATH"] = TOOLS_DIR + os.pathsep + os.environ.get("PATH", "")
 
 
@@ -196,7 +203,32 @@ def pkg_fix(fam, *needs):
     return {"kind": "packages", "packages": names}
 
 
+RULE = "Orbit Link"  # the Windows firewall rule's name (packaging/windows/orbit-link.iss makes it)
+
+
+def windows_checks():
+    import place
+    use_local_tools()
+    running = place.service_running()
+    out = [check("service", "Background service", running, "Running" if running else "Off. It keeps the phone connected while the window is closed",
+                 {"kind": "service"})]
+    rule = ok_run("netsh", "advfirewall", "firewall", "show", "rule", f"name={RULE}")
+    out.append(check("firewall", "Windows firewall", rule, "Lets your phone in on private networks" if rule else "May keep the phone out", {"kind": "firewall"}))
+    v = scrcpy_version()
+    out.append(check("scrcpy", "Phone apps in windows, and the webcam", v >= SCRCPY_MIN,
+                     f"scrcpy {'.'.join(map(str, v))}" if v else "One small download (scrcpy)", {"kind": "scrcpy"}, "feature"))
+    try:
+        with open(os.path.join(CONF_DIR, "devices.json")) as f:
+            paired = bool(json.load(f))
+    except (OSError, ValueError):
+        paired = False
+    out.append(check("paired", "Phone paired", paired, "Done" if paired else "Install the phone app, then pair", {"kind": "pair"}))
+    return out
+
+
 def checks():
+    if WIN:
+        return windows_checks()
     rel = os_release()
     fam = family(rel)
     use_local_tools()
@@ -274,6 +306,13 @@ def checks():
 # ---------------- fixing ----------------
 def fix_argv(fix, rel=None):
     """The command that applies a fix; root ones go through pkexec. None for fixes the window handles itself."""
+    if WIN:
+        prog = os.path.join(os.path.dirname(sys.executable), "OrbitLink.exe")
+        rule = (f'advfirewall firewall add rule name="{RULE}" dir=in action=allow program="{prog}" profile=private,domain enable=yes')
+        # Start-Process -Verb RunAs is Windows' own "Do you want to allow…" question
+        return {"service": [sys.executable, "--service"],
+                "firewall": ["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", f"Start-Process netsh -Verb RunAs -WindowStyle Hidden -Wait -ArgumentList '{rule}'"]
+                }.get(fix["kind"])
     fam = family(rel or os_release())
     kind = fix["kind"]
     if kind == "packages":
@@ -300,6 +339,8 @@ def fix_argv(fix, rel=None):
 
 def fix_all_argv(fixes, rel=None):
     """All root fixes as ONE pkexec call (one password prompt): packages first, then the rest."""
+    if WIN:
+        return next((fix_argv(f) for f in fixes if f["kind"] == "firewall"), None)
     fam = family(rel or os_release())
     pkgs = [p for f in fixes if f["kind"] == "packages" for p in f["packages"]]
     parts = []
@@ -315,14 +356,14 @@ def fix_all_argv(fixes, rel=None):
 def download_scrcpy(progress=lambda text: None):
     """Fetch the latest official scrcpy for Linux (it includes adb) into TOOLS_DIR. Returns (ok, message)."""
     if platform.machine() not in ("x86_64", "AMD64"):
-        return False, "scrcpy publishes Linux builds for x86_64 only; install it from your distro"
+        return False, "scrcpy has no ready-made build for this kind of processor"
     try:
         progress("Finding the latest scrcpy…")
         req = urllib.request.Request("https://api.github.com/repos/Genymobile/scrcpy/releases/latest",
                                      headers={"Accept": "application/vnd.github+json", "User-Agent": "orbit-link"})
         with urllib.request.urlopen(req, timeout=20) as r:
             rel = json.load(r)
-        asset = next(a for a in rel["assets"] if re.fullmatch(r"scrcpy-linux-x86_64-v[\d.]+\.tar\.gz", a["name"]))
+        asset = next(a for a in rel["assets"] if re.fullmatch(r"scrcpy-win64-v[\d.]+\.zip" if WIN else r"scrcpy-linux-x86_64-v[\d.]+\.tar\.gz", a["name"]))
         os.makedirs(DATA_DIR, exist_ok=True)
         tmp = os.path.join(DATA_DIR, asset["name"])
         progress(f"Downloading {asset['name']} ({asset['size'] // 1_000_000} MB)…")
@@ -340,6 +381,18 @@ def download_scrcpy(progress=lambda text: None):
             return False, "The download didn't match scrcpy's published checksum; nothing was installed"
         progress("Unpacking…")
         shutil.rmtree(TOOLS_DIR, ignore_errors=True)
+        if WIN:
+            import zipfile
+            os.makedirs(TOOLS_DIR, exist_ok=True)
+            with zipfile.ZipFile(tmp) as z:
+                for m in z.infolist():
+                    name = os.path.basename(m.filename)  # flatten; also refuses any path tricks
+                    if name and not m.is_dir():
+                        with z.open(m) as src, open(os.path.join(TOOLS_DIR, name), "wb") as dst:
+                            shutil.copyfileobj(src, dst)
+            os.remove(tmp)
+            use_local_tools()
+            return True, f"scrcpy {rel.get('tag_name', '')} installed for Orbit Link"
         with tarfile.open(tmp) as t:
             members = [m for m in t.getmembers() if m.isfile() and os.path.basename(m.name) in ("scrcpy", "scrcpy-server", "adb")]
             for m in members:
@@ -369,13 +422,14 @@ def selftest():
     assert version_tuple("scrcpy 3.3.1 <https://…>") == (3, 3, 1) and version_tuple("scrcpy 1.25") == (1, 25, 0)
     assert ports_in("1025-65535/tcp 1025-65535/udp", "47391", "tcp") and ports_in("47392/udp", "47392", "udp")
     assert not ports_in("47391/udp", "47391", "tcp") and not ports_in("", "47391", "tcp")
-    assert fix_argv({"kind": "packages", "packages": ["adb"]}, fedora) == ["pkexec", "dnf", "install", "-y", "adb"]
-    assert fix_argv({"kind": "packages", "packages": ["adb"]}, os_release("ID=ubuntu\nID_LIKE=debian\n"))[3].endswith(
-        "apt-get install -y adb")
-    both = fix_all_argv([{"kind": "packages", "packages": ["adb"]}, {"kind": "uinput"},
-                         {"kind": "packages", "packages": ["wayvnc", "adb"]}], fedora)
-    assert both[:3] == ["pkexec", "sh", "-c"] and both[3].startswith("dnf install -y adb wayvnc ;") and "udevadm" in both[3]
-    assert fix_all_argv([{"kind": "service"}], fedora) is None
+    if not WIN:
+        assert fix_argv({"kind": "packages", "packages": ["adb"]}, fedora) == ["pkexec", "dnf", "install", "-y", "adb"]
+        assert fix_argv({"kind": "packages", "packages": ["adb"]}, os_release("ID=ubuntu\nID_LIKE=debian\n"))[3].endswith(
+            "apt-get install -y adb")
+        both = fix_all_argv([{"kind": "packages", "packages": ["adb"]}, {"kind": "uinput"},
+                             {"kind": "packages", "packages": ["wayvnc", "adb"]}], fedora)
+        assert both[:3] == ["pkexec", "sh", "-c"] and both[3].startswith("dnf install -y adb wayvnc ;") and "udevadm" in both[3]
+        assert fix_all_argv([{"kind": "service"}], fedora) is None
     for need, names in PKGS.items():
         assert need == "scrcpy" or set(names) == {"fedora", "debian", "arch", "suse"}, need
     print("selftest ok")
