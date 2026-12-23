@@ -431,8 +431,7 @@ private fun MyDevices(colors: androidx.compose.material3.ListItemColors) {
     val away by Core.away.collectAsState()
     ListItem(
         headlineContent = { Text("Away from home") },
-        supportingContent = { Text("Reach your devices from other networks. Needs to be on there too. Uses the iroh project's public servers: " +
-            "they pass on encrypted data they can't read, but see this phone's internet address. Off: only your own Wi‑Fi is used") },
+        supportingContent = { Text("Reach your devices from other networks, if it's on there too. Goes through iroh's public servers: they can't read your data, but see your internet address") },
         leadingContent = { BadgeIcon(Icons.Rounded.Public) }, colors = colors,
         trailingContent = { androidx.compose.material3.Switch(away, { Core.setAway(it) }) },
     )

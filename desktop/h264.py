@@ -98,7 +98,7 @@ def decoder():
     except (OSError, AttributeError):
         try:
             return GstDecoder()
-        except (ImportError, ValueError, OSError):
+        except Exception:  # noqa: BLE001 -- also GLib.Error, for a GStreamer without one of its basic parts
             raise OSError("This computer has no H.264 decoder. Settings → Setup guide can install one") from None
 
 
