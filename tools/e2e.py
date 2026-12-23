@@ -592,7 +592,7 @@ def main():
             ui = panel(f'{power["battery"]["pct"]}%' if power["battery"] else "Power")
             check("home: the Battery panel shows this laptop's history and power modes",
                   ("Balanced" in ui or len(power["modes"]) < 2) and ("last 24 hours" in ui or not power["hours"]))
-            check("home: the System panel shows its processor", "CPU" in panel("System") and "RAM" in p.screen_text())
+            check("home: the System panel shows its processor", panel("System") and until(lambda: "CPU" in (ui := p.screen_text()) and "RAM" in ui, 15))
             check("home: the Controls panel shows the microphone", "Microphone" in panel("Controls"))
             for word in ("Touchpad", "Pen"):  # the Touchpad tab, then its Pen mode
                 p.adb("shell", "input", "tap", *map(str, p.bounds(p.screen_text(), f'text="{word}"') or (0, 0)))

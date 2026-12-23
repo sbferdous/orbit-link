@@ -214,8 +214,11 @@ def windows_checks():
                  {"kind": "service"})]
     rule = ok_run("netsh", "advfirewall", "firewall", "show", "rule", f"name={RULE}")
     out.append(check("firewall", "Windows firewall", rule, "Lets your phone in on private networks" if rule else "May keep the phone out", {"kind": "firewall"}))
-    public = [ln.strip() for ln in out_run("powershell", "-NoProfile", "-Command", "Get-NetConnectionProfile | ? NetworkCategory -eq Public | % Name").splitlines() if ln.strip()]
-    out.append(check("network", "Your network", not public, "Private: your phone can reach this PC" if not public else
+    said = [ln.strip() for ln in out_run("powershell", "-NoProfile", "-Command", "Get-NetConnectionProfile | ? NetworkCategory -eq Public | % Name; 'looked'",
+                                         timeout=30).splitlines() if ln.strip()]
+    public, looked = [x for x in said if x != "looked"], "looked" in said
+    out.append(check("network", "Your network", not public if looked else None, "Couldn't look. If the phone can't connect, make your home network private in Windows' settings"
+                     if not looked else "Private: your phone can reach this PC" if not public else
                      f"Windows treats “{public[0]}” as a public place, so it keeps your phone out. At home, make it private", {"kind": "network"}))
     v = scrcpy_version()
     out.append(check("scrcpy", "Phone apps in windows", v >= SCRCPY_MIN,
@@ -429,7 +432,7 @@ SIZES = ((2400, 1080), (2340, 1080), (2220, 1080), (3120, 1440), (2560, 1440), (
 
 def second_there():
     """Windows: is the pretend screen set up?"""
-    out = out_run("powershell", "-NoProfile", "-Command", "@(Get-PnpDevice -Class Display -PresentOnly | ? FriendlyName -like 'Virtual Display Driver*').Count")
+    out = out_run("powershell", "-NoProfile", "-Command", "@(Get-PnpDevice -Class Display -PresentOnly | ? FriendlyName -like 'Virtual Display Driver*').Count", timeout=30)
     return out.strip() not in ("", "0")
 
 

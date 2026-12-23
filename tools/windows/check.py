@@ -182,7 +182,7 @@ def _():
     time.sleep(1)
     got = win("Get-Clipboard -Raw")
     win("taskkill /f /im notepad.exe")
-    return got.strip() == said, got
+    return got.strip().startswith(said), got  # (Windows 11's Notepad brings back what was in it before)
 
 
 @check("clipboard: what the phone copies is on the PC")
