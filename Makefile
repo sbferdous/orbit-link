@@ -53,10 +53,8 @@ core:
 # the app itself, the launcher, the menu entry, the icon, the store listing and the user service
 install-app:
 	install -d $(DESTDIR)$(APPDIR)/desktop $(DESTDIR)$(BINDIR)
-	install -m 0644 desktop/orbit.py desktop/orbitd.py desktop/screen.py desktop/system.py desktop/guide.py desktop/orbitmenu.py desktop/tray.py desktop/cli.py desktop/mirror.py \
-		desktop/player.py desktop/gallery.py desktop/notepad.py desktop/details.py desktop/morph.py desktop/hover.py desktop/board.py desktop/phones.py \
-		$(DESTDIR)$(APPDIR)/desktop/
-	install -m 0644 desktop/corelink.py $(DESTDIR)$(APPDIR)/desktop/
+	# every file there is (a new one can't be forgotten), but for Windows' half
+	install -m 0644 $(filter-out desktop/winhost.py desktop/orbit_core.py,$(wildcard desktop/*.py)) $(DESTDIR)$(APPDIR)/desktop/
 	if [ -f desktop/orbit_core.py ]; then install -m 0644 desktop/orbit_core.py desktop/liborbit_core.so $(DESTDIR)$(APPDIR)/desktop/; fi
 	cp -r assets $(DESTDIR)$(APPDIR)/
 	rm -rf $(DESTDIR)$(APPDIR)/desktop/__pycache__ $(DESTDIR)$(APPDIR)/assets/__pycache__
