@@ -225,7 +225,7 @@ def _():
     kept = win('[IO.File]::ReadAllText(' + CONF + '\\notes.json")')
     for n in r["notes"]:
         if n.get("title") == "From Windows test":
-            p.ask(t="note_delete", id=n["id"])
+            p.ask(t="note_delete", nid=n["id"])
     gone = "From Windows test" not in json.dumps(p.ask(t="notes"))
     return "From Windows test" in json.dumps(r) and "From Windows test" in kept and gone, ""
 
