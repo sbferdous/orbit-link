@@ -433,15 +433,22 @@ class ControlService : AccessibilityService() {
     @androidx.annotation.RequiresApi(33)
     private fun erase(ic: android.accessibilityservice.InputMethod.AccessibilityInputConnection) {
         // letters just sent may not be in the field yet (a slow phone): delete from what we typed, in order with it
-        typed.takeLast()?.let { ic.deleteSurroundingText(it, 0); return }
+        typed.takeLast()?.let { delete(ic, it); return }
         val t = ic.getSurroundingText(2, 0, 0)
         when {
             t == null -> for (a in listOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)) ic.sendKeyEvent(KeyEvent(a, KeyEvent.KEYCODE_DEL))
             t.selectionStart != t.selectionEnd -> ic.commitText("", 1, null)
             else -> t.text.substring(0, t.selectionStart).let { b ->
-                if (b.isNotEmpty()) ic.deleteSurroundingText(b.length - b.offsetByCodePoints(b.length, -1), 0)  // a whole emoji
+                if (b.isNotEmpty()) delete(ic, b.length - b.offsetByCodePoints(b.length, -1))  // a whole emoji
             }
         }
+    }
+
+    /** Android deletes around the word the phone's keyboard is still writing, not in it: writing nothing ends that word first. */
+    @androidx.annotation.RequiresApi(33)
+    private fun delete(ic: android.accessibilityservice.InputMethod.AccessibilityInputConnection, chars: Int) {
+        ic.commitText("", 1, null)
+        ic.deleteSurroundingText(chars, 0)
     }
 
     private fun typeBefore13(s: String, k: String) {
