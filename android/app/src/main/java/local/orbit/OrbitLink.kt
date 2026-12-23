@@ -67,6 +67,7 @@ object OrbitLink {
     val ctx: Context get() = app
     private var ws: WebSocket? = null
     private var reconnect: Job? = null
+    @Volatile private var misses = 0  // failed tries in a row: the background retry slows down (dropped)
     private val ids = AtomicInteger(1)
     private val pending = HashMap<Int, (JSONObject) -> Unit>()
     var foreground = false
@@ -136,6 +137,7 @@ object OrbitLink {
     fun onForeground(fg: Boolean) {
         foreground = fg
         Core.onScreen(fg)
+        if (fg) misses = 0
         // the laptop's stats are only shown on screen: streaming them every 2 s in the background costs both batteries
         if (state.value == LinkState.Online) send(JSONObject().put("t", if (fg) "subscribe" else "unsubscribe"))
         if (fg) connect() else if (!keepAlive && !Mirror.wanted) disconnect() // without the service: no connection while closed
@@ -367,6 +369,7 @@ object OrbitLink {
                 movedToCore(m.optString("core_id"), m.optString("core"))
                 prefs().edit { m.optString("far").takeIf { it.isNotEmpty() }?.let { putString("far", it) } ?: remove("far") }
                 state.value = LinkState.Online
+                misses = 0
                 sleeping.value = false
                 wallAsked = "" // a fetch cut off by the last disconnect may be retried
                 PhoneSide.init(app)
@@ -434,7 +437,10 @@ object OrbitLink {
         reconnect = scope.launch {
             // shortcut: once on the Tailscale address it stays there while that works, even back home (a bit slower)
             if (failed && !rediscover()) prefs().getString("far", null)?.let { far -> prefs().edit { putString("host", far) } }
-            delay(2500)
+            // in the background a laptop that's away shouldn't drain the phone: 2.5 s, 5, 10 … then once a minute
+            // (a network change or opening the app still tries at once)
+            delay(if (foreground) 2500L else minOf(60_000L, 2500L shl minOf(misses, 5)))
+            if (failed) misses++
             if ((foreground || keepAlive) && ws == null) connect()
         }
     }
