@@ -594,6 +594,17 @@ def selftest():
     print("selftest ok")
 
 
+JOBS = set()
+
+
+def background(coro):
+    """A task nobody waits for: kept here until it's done, as asyncio itself only remembers it weakly and may drop it midway."""
+    t = asyncio.ensure_future(coro)
+    JOBS.add(t)
+    t.add_done_callback(JOBS.discard)
+    return t
+
+
 # ---------------- config ----------------
 def read_json(path, default):
     try:
@@ -1956,7 +1967,7 @@ class Hub:
         old = self.phones.get(pid)
         if old and old.ws is not ws:  # the same phone again (a new connection): the old one is dead
             self.drop(old)
-            asyncio.create_task(old.ws.close())  # not awaited: a half-dead link takes seconds to close
+            background(old.ws.close())  # not awaited: a half-dead link takes seconds to close
         self.phones[pid] = Phone(ws, pid, name, binary)
         if self.cur not in self.phones:
             self.cur = pid
@@ -1985,14 +1996,14 @@ class Hub:
                 del self.relays[r]
             elif dst is p:  # it was asked something: the asker hears it went away
                 del self.relays[r]
-                asyncio.create_task(self.tell(src, {"id": their_id, "ok": False, "from": p.pid, "msg": "That phone disconnected"}))
+                background(self.tell(src, {"id": their_id, "ok": False, "from": p.pid, "msg": "That phone disconnected"}))
         self.pipes = {f: v for f, v in self.pipes.items() if p not in v}
         if p.pid == self.cur:
             for fut, _by in self.waiters.values():
                 fut.cancel()
             self.waiters.clear()
             self.mirror_event({"state": "off", "why": "The phone disconnected"})
-            asyncio.create_task(self.stop_view_later())
+            background(self.stop_view_later())
 
     @staticmethod
     async def tell(p, m):
@@ -2688,7 +2699,7 @@ class Server:
             async def pull():
                 for p in paths:
                     await self.hub.send_tree(p, self.hub.by_ws(ws))  # to the phone that asked
-            asyncio.create_task(pull())  # the link keeps answering while the files stream
+            background(pull())  # the link keeps answering while the files stream
             return {"t": "ack", "ok": True, "n": sum(len(walk_files(p)) for p in paths)}
         elif t == "icon":
             return {"t": "icon", "icon": m.get("icon", ""), "png": await self.laptop.icon_png(str(m.get("icon", "")))}

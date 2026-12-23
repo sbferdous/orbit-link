@@ -37,4 +37,14 @@ $NICE "$CT" run --rm -v "$OUT:/out:Z" -v "$PWD/packaging/arch:/arch:Z,ro" docker
     su b -c 'makepkg -f --noconfirm --nodeps' >/home/b/log 2>&1 || { tail -30 /home/b/log; exit 1; }
     cp /home/b/p/*.pkg.tar.zst /out/"
 
+echo "== installed on clean systems"
+try() {
+    echo "$1:"
+    $NICE "$CT" run --rm -v "$OUT:/out:Z,ro" -v "$PWD/packaging:/p:Z,ro" "$2" sh -euc "$3
+        sh /p/try-install.sh"
+}
+try Fedora registry.fedoraproject.org/fedora:43 "dnf install -y -q --setopt=install_weak_deps=False /out/orbit-link-$V-1.fc*.noarch.rpm >/tmp/i 2>&1 || { tail -20 /tmp/i; exit 1; }"
+try Ubuntu ubuntu:24.04 "export DEBIAN_FRONTEND=noninteractive; { apt-get update -qq && apt-get install -y -qq --no-install-recommends /out/orbit-link_$V-1_all.deb; } >/tmp/i 2>&1 || { tail -20 /tmp/i; exit 1; }"
+try Arch docker.io/library/archlinux:latest "{ pacman -Syu --noconfirm -q && pacman -U --noconfirm /out/orbit-link-$V-1-any.pkg.tar.zst; } >/tmp/i 2>&1 || { tail -20 /tmp/i; exit 1; }"
+
 ls -1 "$OUT"

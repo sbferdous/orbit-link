@@ -45,6 +45,7 @@ class Engine:
     """orbit-engine.exe, started on first use and again if it ever dies."""
 
     def __init__(self):
+        self.jobs = set()
         self.p, self.n, self.waiting, self.lock, self.on_event = None, 0, {}, None, None
 
     async def up(self):
@@ -92,7 +93,9 @@ class Engine:
         if self.p and self.p.returncode is None:
             self.p.stdin.write((json.dumps({"do": do, **kw}) + "\n").encode())
         else:
-            asyncio.ensure_future(self.ask(do, **kw))
+            t = asyncio.ensure_future(self.ask(do, **kw))
+            self.jobs.add(t)  # asyncio remembers it only weakly
+            t.add_done_callback(self.jobs.discard)
 
 
 engine = Engine()
@@ -473,7 +476,7 @@ def take_over(o):
                     self.hub.server.laptop.shown = None
                 elif e.get("ev") == "ready" and self.held:  # a new engine after a crash: hold on again
                     self.held = False
-                    asyncio.ensure_future(self.set(True))
+                    o.background(self.set(True))
             engine.on_event = said
             if engine.p:  # started without the tray by an early question
                 engine.p.terminate()

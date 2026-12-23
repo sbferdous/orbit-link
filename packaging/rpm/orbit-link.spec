@@ -17,6 +17,9 @@ Requires:       python3
 Requires:       python3-gobject
 Requires:       gtk4
 Requires:       libadwaita >= 1.5
+Requires:       gobject-introspection
+Requires:       python3-cairo
+Requires:       python3-cryptography
 Requires:       python3-evdev
 Requires:       python3-websockets
 Requires:       python3-qrcode
@@ -95,6 +98,7 @@ if [ "$1" -eq 0 ]; then systemctl --global disable orbit-link.service >/dev/null
 
 %changelog
 * Wed Dec 23 2026 sbferdous - 0.2.0-1
+- Fixed: on a clean system the background service didn't start, because two Python libraries weren't installed with it (python3-cryptography, python3-cairo).
 - The phone's Home fits one screen: the computer, one panel for battery, system, music, controls or notes, a volume bar, and a drawer of shortcuts you arrange.
 - Desk mode: the phone on the desk is a clock (ten to choose from), with cards, or buttons and two knobs, a tap away.
 - The phone is a drawing tablet with pressure, and a whiteboard shared with the computer.

@@ -34,6 +34,8 @@ PKGS = {
                    "suse": "python3-websockets"},
     "qrcode":     {"fedora": "python3-qrcode", "debian": "python3-qrcode", "arch": "python-qrcode", "suse": "python3-qrcode"},
     "pillow":     {"fedora": "python3-pillow", "debian": "python3-pil", "arch": "python-pillow", "suse": "python3-Pillow"},
+    "cryptography": {f: "python-cryptography" if f == "arch" else "python3-cryptography" for f in ("fedora", "debian", "arch", "suse")},
+    "cairo":      {"fedora": "python3-cairo", "debian": "python3-gi-cairo", "arch": "python-cairo", "suse": "python3-gobject-cairo"},
     "adb":        {"fedora": "android-tools", "debian": "adb", "arch": "android-tools", "suse": "android-tools"},
     "scrcpy":     {"arch": "scrcpy"},  # the only big distro that keeps it current; others get the official build
     "gst-gtk4":   {"fedora": "gstreamer1-plugin-gtk4", "debian": "gstreamer1.0-gtk4", "arch": "gst-plugin-gtk4",
@@ -247,7 +249,8 @@ def checks():
                      "Running" if running else "Off. It keeps the phone connected while the window is closed",
                      None if running else {"kind": "service"}))
 
-    missing = [n for n, mod in (("evdev", "evdev"), ("websockets", "websockets"), ("qrcode", "qrcode"), ("pillow", "PIL"))
+    missing = [n for n, mod in (("evdev", "evdev"), ("websockets", "websockets"), ("qrcode", "qrcode"), ("pillow", "PIL"),
+                                 ("cryptography", "cryptography"), ("cairo", "cairo"))
                if not has_module(mod)]
     out.append(check("python", "Python libraries", not missing,
                      "All there" if not missing else "Missing: " + ", ".join(missing), pkg_fix(fam, *missing)))

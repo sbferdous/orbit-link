@@ -46,20 +46,21 @@ from_source() {
     say "Installing for this user only (no package repository for this system yet)"
     if has fedora || has rhel; then
         as_root dnf install -y python3-gobject gtk4 libadwaita python3-evdev python3-websockets python3-qrcode \
-            python3-pillow android-tools make curl
+            python3-pillow python3-cairo gobject-introspection python3-cryptography android-tools make curl
     elif has debian || has ubuntu; then
         as_root apt-get update -q
         as_root apt-get install -y python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 python3-evdev python3-websockets \
-            python3-qrcode python3-pil adb make curl
+            python3-qrcode python3-pil python3-gi-cairo python3-cryptography adb make curl
     elif has arch; then
         as_root pacman -S --needed --noconfirm python-gobject gtk4 libadwaita python-evdev python-websockets \
-            python-qrcode python-pillow android-tools make curl
+            python-qrcode python-pillow python-cairo python-cryptography android-tools make curl
     elif has suse || has opensuse; then
         as_root zypper --non-interactive install python3-gobject-Gdk typelib-1_0-Gtk-4_0 typelib-1_0-Adw-1 \
-            python3-evdev python3-websockets python3-qrcode python3-Pillow android-tools make curl
+            python3-evdev python3-websockets python3-qrcode python3-Pillow python3-gobject-cairo python3-cryptography \
+            android-tools make curl
     else
         say "Install these with your package manager first: Python 3 GObject, GTK 4, libadwaita 1.5+, python evdev,"
-        say "websockets, qrcode and Pillow, and adb. Then run this again with --from-source."
+        say "websockets, qrcode, cryptography, cairo and Pillow, and adb. Then run this again with --from-source."
     fi
     tmp=$(mktemp -d)
     if [ -n "${ORBIT_LINK_TARBALL:-}" ]; then

@@ -43,6 +43,7 @@
   <releases>
     <release version="0.2.0" date="2026-12-23">
       <description>
+        <p>Fixed: on a clean system the background service didn't start, because two Python libraries weren't installed with it (python3-cryptography, python3-cairo).</p>
         <p>The phone's Home fits one screen: the computer, one panel for battery, system, music, controls or notes, a volume bar, and a drawer of shortcuts you arrange.</p>
         <p>Desk mode: the phone on the desk is a clock (ten to choose from), with cards, or buttons and two knobs, a tap away.</p>
         <p>The phone is a drawing tablet with pressure, and a whiteboard shared with the computer.</p>

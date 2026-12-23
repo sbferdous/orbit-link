@@ -7,7 +7,7 @@ arch=('any')
 url="https://github.com/sbferdous/orbit-link"
 license=('GPL-3.0-or-later' 'MIT' 'OFL-1.1')
 depends=('python' 'python-gobject' 'gtk4' 'libadwaita' 'python-evdev' 'python-websockets' 'python-qrcode'
-         'python-pillow' 'android-tools' 'polkit')
+         'python-cairo' 'python-cryptography' 'python-pillow' 'android-tools' 'polkit')
 makedepends=('make')
 checkdepends=('python-websockets')
 optdepends=('scrcpy: mirroring, phone apps in windows and the webcam'

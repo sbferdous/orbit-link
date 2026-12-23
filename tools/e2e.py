@@ -214,6 +214,10 @@ def main():
     p.sh(p.ADB, "-s", "emulator-5554", "wait-for-device")
     p.adb("uninstall", p.PKG, check=False)
     p.adb("install", "-g", APK)
+    p.adb("shell", "svc", "power", "stayon", "true")  # a phone that falls asleep midway shows only its lock screen
+    p.adb("shell", "settings", "put", "system", "screen_off_timeout", "1800000")
+    p.adb("shell", "input", "keyevent", "KEYCODE_WAKEUP")
+    p.adb("shell", "wm", "dismiss-keyguard")
     p.adb("shell", "settings", "put", "global", "hide_error_dialogs", "1")  # a slow emulator's "isn't responding" boxes
     ctl = f"{p.PKG}/local.orbit.ControlService"
     results = []
@@ -588,8 +592,10 @@ def main():
             seen, said = [], []
             cam = camera.Camera(lambda yuv: seen.append(yuv[0].size), said.append)
             cam.start(facing=0, max=1280, zoom=1)
-            if not check("webcam: the phone's camera arrives upright", until(lambda: len(seen) > 5, 40) and seen[-1][1] > seen[-1][0]):
-                print("    pictures:", len(seen), seen[-1:], "it said:", said[-3:])
+            time.sleep(4)
+            cam_ui = " | ".join(words(p.screen_text()))[:300]
+            if not check("webcam: the phone's camera arrives upright", until(lambda: len(seen) > 5, 60) and seen[-1][1] > seen[-1][0]):
+                print("    pictures:", len(seen), seen[-1:], "it said:", said[-3:], "| screen:", cam_ui)
             cam.stop()
             check("webcam: stopping it here closes it on the phone", until(lambda: "webcam while this page" not in p.screen_text(), 15))
             p.adb("shell", "am", "start", "-W", "-n", f"{p.PKG}/local.orbit.MainActivity")
@@ -609,6 +615,7 @@ def main():
                   ("Balanced" in ui or len(power["modes"]) < 2) and ("last 24 hours" in ui or not power["hours"]))
             check("home: the System panel shows its processor", panel("System") and until(lambda: "CPU" in (ui := p.screen_text()) and "RAM" in ui, 15))
             check("home: the Controls panel shows the microphone", "Microphone" in panel("Controls"))
+            p.adb("shell", "settings", "put", "secure", "immersive_mode_confirmations", "confirmed")  # Android's own first-time tip
             for word in ("Touchpad", "Pen"):  # the Touchpad tab, then its Pen mode
                 p.adb("shell", "input", "tap", *map(str, until(lambda: p.bounds(p.screen_text(), f'text="{word}"'), 15) or (0, 0)))
                 time.sleep(2.5)

@@ -1,5 +1,7 @@
 orbit-link (0.2.0-1) noble; urgency=medium
 
+  * Fixed: on a clean system the background service didn't start: depend
+    on python3-cryptography and python3-gi-cairo.
   * The phone's Home fits one screen: the computer, one panel for
     battery, system, music, controls or notes, a volume bar, and a
     drawer of shortcuts you arrange.

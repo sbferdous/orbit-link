@@ -20,6 +20,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
+import android.util.Log
 import android.util.Range
 import android.view.Surface
 import android.view.WindowManager
@@ -190,8 +191,11 @@ class CameraActivity : ComponentActivity() {
         OrbitLink.send(JSONObject().put("t", "mirror").put("state", "on").put("w", size.first).put("h", size.second).put("turn", t).put("front", front))
     }
 
+    /** Phones' camera drivers throw all sorts (camera taken, service restarting): the page closes and says so, the app stays up. */
+    private fun open() = runCatching { begin() }.getOrElse { Log.w("Orbit", "camera: $it"); close(); fail("The phone's camera didn't start") }
+
     @Suppress("MissingPermission")  // asked in onCreate
-    private fun open() {
+    private fun begin() {
         close()
         val m = Webcam.wanted ?: return
         val cams = getSystemService(CameraManager::class.java)
@@ -219,7 +223,7 @@ class CameraActivity : ComponentActivity() {
         codec = c
         announce()
         runCatching { cams.openCamera(id, object : CameraDevice.StateCallback() {
-            override fun onOpened(d: CameraDevice) { if (codec !== c) return d.close(); device = d; run(d, surface, about, m.optDouble("zoom", 1.0).toFloat()) }
+            override fun onOpened(d: CameraDevice) { if (codec !== c) return d.close(); device = d; runCatching { run(d, surface, about, m.optDouble("zoom", 1.0).toFloat()) }.onFailure { fail("The phone's camera didn't start") } }
             override fun onDisconnected(d: CameraDevice) { d.close(); if (device === d) fail("Another app took the phone's camera") }
             override fun onError(d: CameraDevice, e: Int) { d.close(); if (codec === c) fail("The phone's camera didn't start") }
         }, work) }.onFailure { fail("The phone's camera didn't start") }

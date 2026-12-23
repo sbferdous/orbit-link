@@ -10,7 +10,7 @@ Rules-Requires-Root: no
 Package: orbit-link
 Architecture: all
 Depends: ${misc:Depends}, python3 (>= 3.11), python3-gi, gir1.2-gtk-4.0, gir1.2-adw-1 (>= 1.5), python3-evdev,
- python3-websockets (>= 10.1), python3-qrcode, python3-pil, adb, pkexec | policykit-1
+ python3-gi-cairo, python3-cryptography, python3-websockets (>= 10.1), python3-qrcode, python3-pil, adb, pkexec | policykit-1
 Recommends: gstreamer1.0-gtk4, gstreamer1.0-plugins-good, gstreamer1.0-libav, gir1.2-gst-plugins-base-1.0,
  network-manager, wireplumber, brightnessctl, libnotify-bin, xdg-user-dirs
 Suggests: wayvnc, wlr-randr, scrcpy
