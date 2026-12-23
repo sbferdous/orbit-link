@@ -38,7 +38,7 @@ TOUR = [
     ("home", "ph-desktop-symbolic", "A second screen",
      "On Sway, Hyprland and Mango, the phone becomes an extra monitor. Drag it to where it sits on your desk."),
     ("home", "ph-hand-pointing-symbolic", "The phone as a remote",
-     "In the phone app: a touchpad and keyboard, media and volume, lock and sleep, your laptop's apps, and "
+     "In the phone app: a touchpad and keyboard, media and volume, lock and sleep, your computer's apps, and "
      "your own command buttons."),
     ("home", "ph-coffee-symbolic", "Caffeine Mode",
      "Keeps this computer awake with the lid closed, can join the phone's hotspot when you leave, and lets it "

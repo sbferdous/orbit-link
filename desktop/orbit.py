@@ -677,7 +677,7 @@ def desk_side(laptop, point):
 
 
 class Desk(Gtk.Widget):
-    """The second-screen card's picture: this laptop's screen, and the phone beside it where it really sits.
+    """The second-screen card's picture: this computer's screen, and the phone beside it where it really sits.
     Drag the phone to another edge; double-click it to turn it between portrait and landscape."""
 
     def __init__(self, moved, rotated):
@@ -781,7 +781,7 @@ class Desk(Gtk.Widget):
                 cr.rectangle(xx, yy, 1.6, 1.6)
         cr.fill()
         (lx, ly, lw, lh), (px, py, pw, ph) = self.geometry()
-        # the laptop: bezel, its real wallpaper, the output name
+        # the computer: bezel, its real wallpaper, the output name
         self.rounded(cr, lx - 6, ly - 6, lw + 12, lh + 12, 9)
         cr.set_source_rgb(0.043, 0.047, 0.051)
         cr.fill()
@@ -1509,7 +1509,7 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
         foot.append(Gtk.Label(label="click to copy here · the arrow sends it to the phone", xalign=0, hexpand=True,
                               css_classes=["faint", "small"], ellipsize=3))
         foot.append(self.chip("Clear", lambda: self.ask({"t": "clip_clear"}, "Clipboard history cleared")))
-        side = icon_button("ph-paper-plane-tilt-symbolic", "Send this laptop's clipboard to the phone", self.send_clipboard)
+        side = icon_button("ph-paper-plane-tilt-symbolic", "Send this computer's clipboard to the phone", self.send_clipboard)
         return self.pop_card("Clipboard", "ph-clipboard-text-symbolic", [self.clip_first], [self.clip_box, foot], side)
 
     def battery_card(self):
@@ -1547,8 +1547,8 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
         self.bat_lo = self.chip("at 20%", lambda on: self.save("bat_lo", on), toggle=True)
         self.bat_hi.set_active(self.settings.get("bat_hi", False))
         self.bat_lo.set_active(self.settings.get("bat_lo", False))
-        self.bat_hi.set_tooltip_text("A laptop notification when the phone reaches 80% while charging")
-        self.bat_lo.set_tooltip_text("A laptop notification when the phone drops to 20%")
+        self.bat_hi.set_tooltip_text("A notification here when the phone reaches 80% while charging")
+        self.bat_lo.set_tooltip_text("A notification here when the phone drops to 20%")
         chips.append(self.bat_hi)
         chips.append(self.bat_lo)
         return self.pop_card("Battery", "ph-battery-medium-symbolic", [num, self.bat_sub],
@@ -1717,7 +1717,7 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
             self.ly_pages.append(page)
         self.ly_off = Gtk.Box(spacing=8, margin_top=10)
         self.ly_off.append(Gtk.Label(label="Lyrics are off. They come from lrclib.net, so the song's name leaves "
-                                     "this laptop", xalign=0, wrap=True, hexpand=True, css_classes=["faint", "small"]))
+                                     "this computer", xalign=0, wrap=True, hexpand=True, css_classes=["faint", "small"]))
         self.ly_off.append(self.chip("Show lyrics", lambda: (self.save("lyrics", True), self.refresh_media())))
         self.ly_song, self.ly_lines, self.ly_at = None, [], -2
         seek = Gtk.Box(spacing=10, margin_top=10)
@@ -1756,7 +1756,7 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
 
     def pickup_card(self):
         """Pick up here: what you were just doing on the phone (a page, a video at its second, a route), one click
-        away from going on with it on this laptop."""
+        away from going on with it on this computer."""
         c = self.card("Pick up here", "ph-arrows-left-right-symbolic")
         c.get_first_child().append(Gtk.Label(label="what you were just doing on the phone", css_classes=["faint", "small"]))
         self.pickup_box = Gtk.Box(spacing=10, homogeneous=True, margin_top=10)
@@ -1798,7 +1798,7 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
             box.append(tile)
         box.set_visible(bool(items))
         msg = r.get("msg") or ("" if items else "Play something or copy a link on the phone: it shows up here, "
-                               "ready to go on with on this laptop")
+                               "ready to go on with on this computer")
         self.pickup_note.set_label(msg)
         self.pickup_note.set_visible(bool(msg))
 
@@ -1818,18 +1818,18 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
         return self.board
 
     def build_screens(self):
-        """Second screens and mirroring in one place: this laptop extended onto another device, a device shown
+        """Second screens and mirroring in one place: this computer extended onto another device, a device shown
         here, and where the other screen sits on the desk."""
         page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16, margin_top=26, margin_bottom=26,
                        margin_start=30, margin_end=30)
         head = Gtk.Box(spacing=8, css_classes=["colhead"], margin_bottom=4)
         head.append(Gtk.Label(label="Screens"))
         head.append(Gtk.Separator(hexpand=True, valign=Gtk.Align.CENTER))
-        head.append(Gtk.Label(label="a phone or tablet beside this laptop, as a monitor or a mirror", css_classes=["faint"]))
+        head.append(Gtk.Label(label="a phone or tablet beside this computer, as a monitor or a mirror", css_classes=["faint"]))
         page.append(head)
         cards = Gtk.Box(spacing=14, homogeneous=True)
-        # 1. extend: the other device becomes a monitor of this laptop
-        ext = self.card("Extend this laptop", "ph-monitor-symbolic")
+        # 1. extend: the other device becomes a monitor of this computer
+        ext = self.card("Extend this computer", "ph-monitor-symbolic")
         ext.append(Gtk.Label(label="The other screen becomes a second monitor: drag windows onto it", xalign=0,
                              wrap=True, css_classes=["sub", "small"], margin_top=6))
         row = Gtk.Box(margin_top=12)
@@ -1838,6 +1838,24 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
         self.screen_switch.connect("notify::active", self.on_screen_switch)
         row.append(self.screen_switch)
         ext.append(row)
+        self.second_setup = Gtk.Box(spacing=10, margin_top=12, visible=False)  # Windows, once
+        words = Gtk.Label(label="Windows needs a small screen driver first (free, 190 KB)", xalign=0, wrap=True, hexpand=True, css_classes=["sub", "small"])
+        go = Gtk.Button(label="Set it up", css_classes=["btn", "primary"], valign=Gtk.Align.CENTER)
+
+        def set_up(_b):
+            go.set_sensitive(False)
+
+            def work():
+                ok, msg = system.add_second_screen(lambda t: GLib.idle_add(words.set_label, t))
+                GLib.idle_add(lambda: (go.set_sensitive(True), words.set_label("Windows needs a small screen driver first (free, 190 KB)"),
+                                       self.second_setup.set_visible(not ok), self.toast(msg)) and False)
+            threading.Thread(target=work, daemon=True).start()
+        go.connect("clicked", set_up)
+        self.second_setup.append(words)
+        self.second_setup.append(go)
+        ext.append(self.second_setup)
+        if WIN:
+            threading.Thread(target=lambda: system.second_there() or GLib.idle_add(self.second_setup.set_visible, True), daemon=True).start()
         row = Gtk.Box(spacing=10, margin_top=12)
         row.append(Gtk.Label(label="Text size", xalign=0, hexpand=True, css_classes=["sub", "small"]))
         self.text_size = self.segmented((("S", "S", None), ("M", "M", None), ("L", "L", None)),
@@ -1845,6 +1863,7 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
         self.text_size.set_size_request(140, -1)
         row.append(self.text_size)
         ext.append(row)
+        row.set_visible(not WIN)  # Windows sizes text itself, per screen
         self.orient = self.segmented((("portrait", "Portrait", "ph-device-mobile-symbolic"),
                                       ("landscape", "Landscape", "ph-device-mobile-camera-symbolic")),
                                      lambda k: self.set_layout(portrait=k == "portrait"))
@@ -1859,11 +1878,12 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
             b.set_child(Adw.ButtonContent(icon_name=icon, label=label))
             b.connect("clicked", lambda _b, d=do: self.screen_do(d))
             row.append(b)
+        row.set_visible(not WIN)  # (Win+Shift+arrow moves windows there)
         ext.append(row)
         cards.append(ext)
         # 2. mirror: the phone's screen in a window here
         mir = self.card("Show the phone here", "ph-screencast-symbolic")
-        mir.append(Gtk.Label(label="Its screen in a window on this laptop: click, type and scroll with the mouse",
+        mir.append(Gtk.Label(label="Its screen in a window on this computer: click, type and scroll with the mouse",
                              xalign=0, wrap=True, css_classes=["sub", "small"], margin_top=6))
         for title, opts, key in (("Picture", [(str(i), q[0], None) for i, q in enumerate(QUALITY)], "quality"),
                                  ("Smoothness", [(str(i), f"{f} fps", None) for i, f in enumerate(FPS)], "fps")):
@@ -1876,13 +1896,13 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
         go.connect("clicked", lambda *_: self.mirror())
         mir.append(go)
         cards.append(mir)
-        # 3. the other way round: this laptop seen on the phone (started from the phone)
-        far = self.card("Show this laptop on the phone", "ph-laptop-symbolic")
-        far.append(Gtk.Label(label="Use this laptop from the phone, even with the lid closed", xalign=0, wrap=True,
+        # 3. the other way round: this computer seen on the phone (started from the phone)
+        far = self.card("Show this computer on the phone", "ph-laptop-symbolic")
+        far.append(Gtk.Label(label="Use this computer from the phone, even with the lid closed", xalign=0, wrap=True,
                              css_classes=["sub", "small"], margin_top=6))
         steps = Gtk.Label(xalign=0, wrap=True, css_classes=["small"], margin_top=12, use_markup=True,
-                          label="On the phone: <b>Orbit Link</b> → <b>Laptop</b> → <b>Screen</b>.\n"
-                                "Caffeine Mode keeps this laptop awake while it is shut.")
+                          label="On the phone: <b>Orbit Link</b> → <b>Home</b> → <b>Screen</b>.\n"
+                                "Caffeine Mode keeps this computer awake while it is shut.")
         far.append(steps)
         far.append(Gtk.Label(label="Tablets work the same way as phones", xalign=0, css_classes=["faint", "small"],
                              vexpand=True, valign=Gtk.Align.END))
@@ -2457,7 +2477,7 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
                                              xalign=0, wrap=True, css_classes=["empty"]))
         for i, c in enumerate(clips[:7]):
             row = Gtk.Box(spacing=4)
-            b = Gtk.Button(css_classes=["flat", "listrow"], hexpand=True, tooltip_text="Copy on this laptop")
+            b = Gtk.Button(css_classes=["flat", "listrow"], hexpand=True, tooltip_text="Copy on this computer")
             inner = Gtk.Box(spacing=10)
             inner.append(Gtk.Image(icon_name="ph-device-mobile-symbolic" if c.get("from") == "phone" else "ph-laptop-symbolic",
                                    css_classes=["faint"]))
@@ -2549,7 +2569,7 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
             more.connect("clicked", lambda *_: self.focus("notes"))
             box.append(more)
 
-    # ---------- the laptop's own screens and wallpaper (for the second-screen card) ----------
+    # ---------- the computer's own screens and wallpaper (for the second-screen card) ----------
     def poll_laptop(self):
         self.link.request({"t": "stats"}, self.got_stats)
 
@@ -3175,7 +3195,7 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
         inner.append(self.dir_list)
         inner.append(self.dir_note)
         ph.append(Gtk.ScrolledWindow(child=inner, vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER))
-        ph.append(Gtk.Label(label="click a file to copy it to this laptop · drag received files into any app",
+        ph.append(Gtk.Label(label="click a file to copy it to this computer · drag received files into any app",
                             css_classes=["faint", "small"]))
         root.append(ph)
 
@@ -3198,7 +3218,7 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
         rec = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, css_classes=["pcard"], vexpand=True)
         rh = Gtk.Box(spacing=8, css_classes=["sechead"])
         rh.append(Gtk.Image(icon_name="ph-download-simple-symbolic"))
-        rh.append(Gtk.Label(label="Received on this laptop", xalign=0, hexpand=True))
+        rh.append(Gtk.Label(label="Received on this computer", xalign=0, hexpand=True))
         rh.append(icon_button("ph-folder-simple-symbolic", "Open the folder", self.open_received))
         rec.append(rh)
         self.recv_list = Gtk.ListBox(css_classes=["navlist"], selection_mode=Gtk.SelectionMode.NONE)
@@ -3491,7 +3511,7 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
         health = Adw.PreferencesGroup(title="Connection")
         self.h_link = Adw.ActionRow(title="Orbit link")
         self.h_adb = Adw.ActionRow(title="Mirroring (wireless debugging)")
-        self.h_svc = Adw.ActionRow(title="Laptop service")
+        self.h_svc = Adw.ActionRow(title="Background service")
         for r in (self.h_link, self.h_adb, self.h_svc):
             r.dot = Gtk.Box(css_classes=["hdot"], valign=Gtk.Align.CENTER)
             r.add_prefix(r.dot)
@@ -3525,7 +3545,7 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
         for key, title, sub in (("mirror_adb", "Mirror through wireless debugging",
                                  "Advanced: the older way, with scrcpy. Needs pairing once (below), and adds the two settings under it"),
                                 ("screen_off", "Turn phone screen off", "Wireless debugging only. Saves the phone's battery"),
-                                ("audio", "Play phone sound on the laptop", "Wireless debugging only")):
+                                ("audio", "Play phone sound on the computer", "Wireless debugging only")):
             row = Adw.SwitchRow(title=title, subtitle=sub or "", active=self.settings[key])
             row.connect("notify::active", lambda r, _p, k=key: self.save(k, r.get_active()))
             g.add(row)
@@ -3552,7 +3572,7 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
         self.awake = Adw.SwitchRow(title="Caffeine Mode", subtitle="Stays awake with the lid closed")
         self.awake.connect("notify::active", self.on_awake_toggled)
         lap.add(self.awake)
-        self.hotspot_row = Adw.ComboRow(title="Phone hotspot", subtitle="Joined when you go out with the laptop")
+        self.hotspot_row = Adw.ComboRow(title="Phone hotspot", subtitle="Joined when you go out with the computer")
         self.hotspot_row.connect("notify::selected", self.on_hotspot_row)
         lap.add(self.hotspot_row)
         ask = Adw.SwitchRow(title="Offer the hotspot when Caffeine Mode turns on",
@@ -3563,7 +3583,7 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
         self.refresh_hotspot_row()
 
         self.phone_group = Adw.PreferencesGroup(title="Orbit Link phone app",
-                                                description="Control this laptop from the phone: touchpad, keyboard, "
+                                                description="Control this computer from the phone: touchpad, keyboard, "
                                                             "dashboard, apps, commands and screens")
         pair_btn = Gtk.Button(label="Pair phone…", valign=Gtk.Align.CENTER, css_classes=["suggested-action", "pill"])
         pair_btn.connect("clicked", lambda *_: self.phone_pair_dialog())
@@ -3595,7 +3615,7 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
         page.add(help_)
 
         about = Adw.PreferencesGroup(title="About")
-        a = Adw.ActionRow(title="Orbit Link", subtitle="Your phone and this laptop, as one. Calls over Bluetooth "
+        a = Adw.ActionRow(title="Orbit Link", subtitle="Your phone and this computer, as one. Calls over Bluetooth "
                                                   "hands-free aren't supported yet.")
         a.add_prefix(Gtk.Image(file=LOGO, pixel_size=32))
         about.add(a)
@@ -3676,13 +3696,13 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
         except (OSError, ValueError) as e:
             return self.toast(f"Couldn't remove: {e}")
         self.refresh_devices()
-        self.toast("Phone removed; it can't control this laptop any more")
+        self.toast("Phone removed; it can't control this computer any more")
 
     def phone_pair_dialog(self):
         try:
             info = place.pair_info(ORBITD)
         except (ValueError, subprocess.SubprocessError) as e:
-            return self.toast(f"Laptop service problem: {e}")
+            return self.toast(f"Background service problem: {e}")
         os.makedirs(CONF_DIR, exist_ok=True)
 
         join = {"link": ""}
@@ -3807,7 +3827,7 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
             if r.get("ok") and on and self.settings.get("hotspot_ask", True) and self.ph["online"]:
                 self.offer_hotspot()
         self.ask({"t": "awake", "on": on}, "Caffeine Mode on: stays awake with the lid closed" if on
-                 else "Caffeine Mode off: the laptop sleeps normally again", done)
+                 else "Caffeine Mode off: the computer sleeps normally again", done)
 
     def build_caffeine_popover(self):
         pop = Gtk.Popover(css_classes=["caf-pop"], has_arrow=True)
@@ -3827,7 +3847,7 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
         box.append(block("ph-coffee-fill-symbolic", "Caffeine Mode is on",
                          "Stays awake with the lid closed · sleeps at 10% battery", "acc-ink"))
         box.append(Gtk.Separator())
-        q = block("ph-wifi-high-symbolic", "Going out with the laptop?", "", "sub")
+        q = block("ph-wifi-high-symbolic", "Going out with the computer?", "", "sub")
         self.caf_q = q.text
         box.append(q)
         self.caf_pick = Gtk.DropDown(model=Gtk.StringList.new([]), visible=False)
@@ -3853,7 +3873,7 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
         cur = self.settings.get("hotspot", "")
         name = tidy_name(self.ph["name"]) or "the phone"
         if cur:
-            self.caf_q.set_label(f"Turn on {name}'s hotspot and move this laptop onto it ({cur}). "
+            self.caf_q.set_label(f"Turn on {name}'s hotspot and move this computer onto it ({cur}). "
                                  "Your home Wi-Fi comes back by itself when you turn it off.")
             self.caf_pick.set_visible(False)
         else:
@@ -3886,7 +3906,7 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
         self.text_size.select(self.layout.get("text", "M"))
         self.orient.select("portrait" if self.layout.get("portrait") else "landscape")
         name, size = self.lap_mon if self.lap_mon else ("", "")
-        self.desk.update(self.layout, self.screen_on, f"{name} · {size}" if name else "This laptop", self.lap_wall)
+        self.desk.update(self.layout, self.screen_on, f"{name} · {size}" if name else "This computer", self.lap_wall)
 
     def on_desk_moved(self, side):
         self.set_layout(side=side)
@@ -3926,7 +3946,7 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
             if not r.get("ok"):
                 self.toast(self.screen_error(r))
             elif on:
-                self.toast("Second screen is on. In Orbit Link on the phone, tap the phone beside the laptop")
+                self.toast("Second screen is on. In Orbit Link on the phone, tap the phone beside the computer")
             self.refresh_screen()
         self.link.request({"t": "screen", "on": on}, done)
 

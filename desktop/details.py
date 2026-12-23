@@ -185,7 +185,7 @@ def battery_model(log, now, hours, live=None):
     return {"series": [{"pts": xy, "role": "acc", "fill": True}], "bands": bands, "dot": bool(live and live[0] >= 0),
             "xticks": hour_ticks(start, now, 3 if hours <= 24 else 6), "describe": describe, "low_high": low_high,
             "yticks": [(0, "0%"), (0.5, "50%"), (1, "100%")],
-            "empty": "No history yet. This laptop notes every change while the phone is connected",
+            "empty": "No history yet. This computer notes every change while the phone is connected",
             "summary": f"Battery over the last {hours} hours" + (f", from {pts[0][1]:.0f}% to {pts[-1][1]:.0f}%" if pts else "")}
 
 
@@ -604,8 +604,8 @@ class Storage(Page):
         c = cards["backed_up"]
         c.num.set_label(fmt_size(size))
         c.num.set_css_classes(["lbig", "mono"] + ([] if n else ["faint"]))  # nothing to clear: calm, not a zero to fix
-        c.line.set_label(f"{n:,} photo{'s are' if n != 1 else ' is'} safe on this laptop" if n else
-                         "Photos backed up to this laptop show up here, ready to clear from the phone")
+        c.line.set_label(f"{n:,} photo{'s are' if n != 1 else ' is'} safe on this computer" if n else
+                         "Photos backed up to this computer show up here, ready to clear from the phone")
         self.button(c.btn, "backed_up", "ph-broom-symbolic", f"Free {fmt_size(size)} on the phone", n > 0)
         for key, some, none in (("videos", "video{} over 300 MB", "No videos over 300 MB"),
                                 ("downloads", "old download{} and installers", "No old downloads or installers")):

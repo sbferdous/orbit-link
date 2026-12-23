@@ -28,11 +28,6 @@ def near(netsh, ssid):
     return bool(ssid) and ssid in [m.strip() for m in re.findall(r"^SSID \d+\s*: ?(.*)$", netsh, re.M)]
 
 
-def second_screen(monitors):
-    """The extra screen a virtual display driver made, if there is one: it's the phone's."""
-    return next((m for m in monitors if re.search(r"virtual display|idd|mttvdd|parsec", m.get("adapter", ""), re.I)), None)
-
-
 def shell_line(cmd):
     """What a saved command means here: "orbit:lock" is ours, the rest is cmd.exe's."""
     return ("orbit", cmd[6:]) if cmd.startswith("orbit:") else ("cmd", cmd)
@@ -41,8 +36,6 @@ def shell_line(cmd):
 def selftest():
     out = "Interface name : Wi-Fi\nThere are 2 networks currently visible.\n\nSSID 1 : Home-5G\n    Network type\n\nSSID 2 : Pixel 8\n"
     assert near(out, "Pixel 8") and not near(out, "Pixel") and not near(out, "")
-    mons = [{"name": "DISPLAY1", "adapter": "Intel(R) UHD Graphics"}, {"name": "DISPLAY5", "adapter": "Virtual Display Driver"}]
-    assert second_screen(mons)["name"] == "DISPLAY5" and second_screen(mons[:1]) is None
     assert shell_line("orbit:lock") == ("orbit", "lock") and shell_line("dir") == ("cmd", "dir")
     print("winhost selftest ok")
 
@@ -357,6 +350,8 @@ def take_over(o):
             if do in ("off", "status"):
                 if do == "off":
                     await engine.ask("screen_off")
+                    if (self.shown or {}).get("mode") == "on":
+                        await engine.ask("second_off")
                     self.shown = None
                 return True, self.screen_state()
             if do == "layout":
@@ -374,9 +369,12 @@ def take_over(o):
                 return False, {"error": "The phone is already showing this PC; close that first"}
             name = ""
             if do == "on":
-                extra = second_screen(await self.monitors())
-                if not extra:
-                    return False, {"error": "Windows needs a virtual screen for this. Orbit Link on the PC → Screens can set it up"}
+                size = re.fullmatch(r"(\d{3,5})x(\d{3,5})", args[1] if len(args) > 1 else "")
+                w, h = sorted((int(size[1]), int(size[2])) if size else (2400, 1080), reverse=not self.layout()["portrait"])
+                extra = await engine.ask("second_on", w=w, h=h, side=self.layout()["side"], timeout=20)
+                if not extra["ok"]:
+                    return False, {"error": extra.get("msg") if (await engine.ask("second")).get("there") else
+                                   "One small thing first: open Orbit Link on the PC → Screens, and press Set it up"}
                 name = extra["name"]
             word = secrets.token_urlsafe(12)
             r = await engine.ask("screen_on", name=name, user="orbit", password=word, cert=os.path.join(o.TLS_DIR, "cert.pem"),

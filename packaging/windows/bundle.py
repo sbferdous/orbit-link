@@ -61,7 +61,11 @@ def main(root, engine, core, out):
             to = os.path.join(new, "site-packages", os.path.basename(p))
             shutil.copytree(p, to, ignore=lambda _d, n: [x for x in n if x in ("tests", "__pycache__", "test") or x.endswith(".a")]) if os.path.isdir(p) else cp(p, to)
     subprocess.run([sys.executable, "-m", "pip", "install", "-q", "--no-deps", "--target", os.path.join(new, "site-packages"), "--platform", "any",
-                    "--only-binary=:all:", "--no-compile", "qrcode"], check=True)
+                    "--only-binary=:all:", "--no-compile", "qrcode", "certifi"], check=True)
+    # the web's root certificates: Windows only has the ones it met before, and Python can't make it fetch more
+    cp(os.path.join(new, "site-packages", "certifi", "cacert.pem"), os.path.join(out, "etc", "ssl", "cert.pem"))
+    for p in glob.glob(os.path.join(new, "site-packages", "certifi*")):
+        shutil.rmtree(p)
     # GTK's data
     for t in TYPELIBS:
         p = os.path.join(root, "lib", "girepository-1.0", t + ".typelib")

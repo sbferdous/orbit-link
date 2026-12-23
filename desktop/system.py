@@ -420,6 +420,59 @@ def download_scrcpy(progress=lambda text: None):
         return False, f"Couldn't get scrcpy: {e}"
 
 
+SECOND = {  # the pretend screen Windows needs before a phone can be one: open source, signed, 190 KB
+    "url": "https://github.com/VirtualDrivers/Virtual-Display-Driver/releases/download/25.7.23/VirtualDisplayDriver-x86.Driver.Only.zip",
+    "sha256": "e24210692b442b39af763536330ce78b423f19342b7a7792c26de3944e418b3a"}  # (the "x86" one is for ordinary 64-bit PCs. The
+#          December 2026 version gives no screen on a PC with a plain graphics card)
+SIZES = ((2400, 1080), (2340, 1080), (2220, 1080), (3120, 1440), (2560, 1440), (1920, 1080), (1600, 720), (2560, 1600), (2000, 1200), (1920, 1200), (1280, 800), (2048, 1536))
+
+
+def second_there():
+    """Windows: is the pretend screen set up?"""
+    out = out_run("powershell", "-NoProfile", "-Command", "(Get-PnpDevice -Class Display -PresentOnly | ? FriendlyName -like 'Virtual Display Driver*').Count")
+    return out.strip() not in ("", "0")
+
+
+def second_settings():
+    """The driver's own settings file: one screen, in the shapes phones and tablets have, both ways up."""
+    each = "".join(f"<resolution><width>{w}</width><height>{h}</height><refresh_rate>60</refresh_rate></resolution>"
+                   for a, b in SIZES for w, h in ((a, b), (b, a)))
+    return ("<?xml version='1.0' encoding='utf-8'?><vdd_settings><monitors><count>1</count></monitors><gpu><friendlyname>default</friendlyname></gpu>"
+            f"<global><g_refresh_rate>60</g_refresh_rate></global><resolutions>{each}</resolutions>"
+            "<logging><SendLogsThroughPipe>false</SendLogsThroughPipe><logging>false</logging><debuglogging>false</debuglogging></logging></vdd_settings>")
+
+
+def add_second_screen(progress=lambda text: None):
+    """Windows: fetches the driver, checks it, and adds it (Windows asks once). Returns (ok, message)."""
+    import hashlib
+    import zipfile
+    folder = os.path.join(DATA_DIR, "second-screen")
+    try:
+        progress("Downloading the screen driver…")
+        with urllib.request.urlopen(urllib.request.Request(SECOND["url"], headers={"User-Agent": "orbit-link"}), timeout=60) as r:
+            data = r.read(5_000_000)
+        if hashlib.sha256(data).hexdigest() != SECOND["sha256"]:
+            return False, "The download isn't the driver it should be; nothing was installed"
+        shutil.rmtree(folder, ignore_errors=True)
+        os.makedirs(folder)
+        zipped = os.path.join(folder, "driver.zip")
+        with open(zipped, "wb") as f:
+            f.write(data)
+        with zipfile.ZipFile(zipped) as z:
+            for n in ("MttVDD.inf", "MttVDD.dll", "mttvdd.cat"):
+                with open(os.path.join(folder, n), "wb") as f:
+                    f.write(z.read("VirtualDisplayDriver/" + n))
+        with open(os.path.join(folder, "vdd_settings.xml"), "w", encoding="utf-8") as f:
+            f.write(second_settings())
+    except (OSError, ValueError, KeyError, zipfile.BadZipFile) as e:
+        return False, f"Couldn't get the driver: {e}"
+    progress("Adding it. Windows asks for your permission…")
+    engine, home = os.path.join(os.path.dirname(sys.executable), "orbit-engine.exe"), r"C:\VirtualDisplayDriver"  # where the driver looks
+    ok_run(*as_admin(f"New-Item -Force -ItemType Directory '{home}' | Out-Null; Copy-Item '{folder}\\vdd_settings.xml' '{home}\\vdd_settings.xml' -Force; "
+                     f"& '{engine}' --second-screen '{folder}\\MttVDD.inf'"), timeout=180)
+    return (True, "Ready: the phone can be a second screen") if second_there() else (False, "Windows didn't add the screen driver")
+
+
 # ---------------- command line ----------------
 def selftest():
     fedora = os_release('NAME="Fedora Linux"\nID=fedora\nVERSION_ID=43\n')

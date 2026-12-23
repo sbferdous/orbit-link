@@ -18,6 +18,8 @@ mod power;
 #[cfg(windows)]
 mod screen;
 #[cfg(windows)]
+mod second;
+#[cfg(windows)]
 mod shell;
 #[cfg(windows)]
 mod tray;
@@ -57,6 +59,10 @@ fn main() {
     use std::sync::mpsc;
     use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
 
+    if std::env::args().nth(1).as_deref() == Some("--second-screen") {  // run once, as administrator (system.py)
+        let r = second::install(&std::env::args().nth(2).unwrap_or_default());
+        std::process::exit(match r { Ok(_) => 0, Err(e) => { eprintln!("{e}"); 1 } });
+    }
     if std::env::args().nth(1).as_deref() == Some("--restore") {
         return awake::recover(); // the uninstaller: put the lid setting back
     }
@@ -85,7 +91,7 @@ fn main() {
             let Ok(m) = serde_json::from_str::<Value>(&line) else { continue };
             let to = match m["do"].as_str().unwrap_or("") {
                 "move" | "scroll" | "button" | "key" | "text" | "pen" | "set_volume" | "set_mic" | "mute" | "set_brightness" => &fast,
-                "apps" | "icon" | "art" | "toast" | "monitors" => &slow,
+                "apps" | "icon" | "art" | "toast" | "monitors" | "second" | "second_on" | "second_off" => &slow,
                 _ => &info,
             };
             let _ = to.send(m);
@@ -139,6 +145,9 @@ fn answer(m: &serde_json::Value) -> Res {
         "launch" => shell::launch(s("app")),
         "open" => shell::open(s("path")),
         "monitors" => screen::monitors(),
+        "second" => second::state(),
+        "second_on" => second::on(m["w"].as_u64().unwrap_or(1920) as u32, m["h"].as_u64().unwrap_or(1080) as u32, m["side"].as_str().unwrap_or("right")),
+        "second_off" => second::off(),
         "screen_on" => screen::start(m),
         "screen_off" => screen::stop(),
         "screen" => screen::status(),
