@@ -468,9 +468,12 @@ private fun BatteryPanel(bat: JSONObject?) {
     val power = rememberPower()
     val info = power.info
     if (bat == null) return PcPanel(power)
-    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+    val low = maxHeight < 190.dp  // sideways: the figures shrink, so the buttons keep their height
+    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(if (low) 6.dp else 10.dp)) {
         Row(verticalAlignment = Alignment.Bottom) {
-            Text("${bat.optInt("pct")}", fontFamily = Orbit.Mono, fontSize = 54.sp, lineHeight = 54.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-3).sp)
+            val big = if (low) 34.sp else 54.sp
+            Text("${bat.optInt("pct")}", fontFamily = Orbit.Mono, fontSize = big, lineHeight = big, fontWeight = FontWeight.SemiBold, letterSpacing = (-3).sp)
             Text("%", Modifier.padding(start = 5.dp, bottom = 5.dp), color = soft, style = MaterialTheme.typography.titleMedium)
             Column(Modifier.weight(1f).padding(bottom = 4.dp), horizontalAlignment = Alignment.End) {
                 val status = bat.optString("status")
@@ -481,11 +484,12 @@ private fun BatteryPanel(bat: JSONObject?) {
             }
         }
         val hours = info?.optJSONArray("hours")
-        if (hours != null && hours.length() > 0) Column(Modifier.weight(1f)) {
+        if (!low && hours != null && hours.length() > 0) Column(Modifier.weight(1f)) {
             HourBars(hours, Modifier.fillMaxWidth().weight(1f))
             HourAxis()
         } else Spacer(Modifier.weight(1f))
         PowerSwitch(power)
+    }
     }
 }
 
@@ -723,25 +727,28 @@ private fun ControlsPanel(st: JSONObject, volumeHere: Boolean, short: Boolean) {
     fun change(edit: (JSONObject) -> Unit) { sound = sound?.let { JSONObject(it.toString()).also(edit) } }  // shown before the next poll
     fun load() = OrbitLink.request(JSONObject().put("t", "sound")) { r -> if (r.has("outputs")) { sound = r; micMuted = r.optJSONObject("mic")?.optBoolean("muted") == true } }
     LaunchedEffect(Unit) { while (true) { load(); delay(5000) } }
-    Column(if (short) Modifier.fillMaxSize().verticalScroll(rememberScrollState()) else Modifier.fillMaxSize(),
-        verticalArrangement = if (short) Arrangement.spacedBy(12.dp) else Arrangement.SpaceEvenly) {
-        AnimatedVisibility(volumeHere) { VolumeBar(st, false) }
-        if (!st.isNull("brightness")) WaveBar(Icons.Rounded.BrightnessMedium, "Brightness", st.optInt("brightness"), onChange = ::setBrightness)
+    val haptic = rememberHaptic()
+    val volume: @Composable (Modifier) -> Unit = { m -> Box(m) { androidx.compose.animation.AnimatedVisibility(volumeHere) { VolumeBar(st, false) } } }
+    val bright: @Composable (Modifier) -> Unit = { m ->
+        if (!st.isNull("brightness")) WaveBar(Icons.Rounded.BrightnessMedium, "Brightness", st.optInt("brightness"), m, onChange = ::setBrightness)
+    }
+    val micBar: @Composable (Modifier) -> Unit = { m ->
         sound?.optJSONObject("mic")?.let { mic ->
-            WaveBar(if (micMuted) Icons.Rounded.MicOff else Icons.Rounded.Mic, "Microphone", mic.optInt("pct"), muted = micMuted,
+            WaveBar(if (micMuted) Icons.Rounded.MicOff else Icons.Rounded.Mic, "Microphone", mic.optInt("pct"), m, muted = micMuted,
                 iconLabel = if (micMuted) "Turn the microphone on" else "Mute the microphone",
                 onIcon = { micMuted = !micMuted; OrbitLink.send(JSONObject().put("t", "mic").put("mute", micMuted)) }) {
                 OrbitLink.send(JSONObject().put("t", "mic").put("v", it))
                 change { s -> s.optJSONObject("mic")?.put("pct", it) }
             }
         }
-        val haptic = rememberHaptic()
+    }
+    val outputs: @Composable (Modifier, androidx.compose.ui.unit.Dp) -> Unit = { m, chip ->
         val outs = sound?.optJSONArray("outputs").objects().sortedByDescending { it.optBoolean("on") }
-        if (outs.size > 1) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (outs.size > 1) Row(m.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             for (o in outs) key(o.optInt("id")) {
                 val on = o.optBoolean("on")
                 val name = o.optString("name")
-                Row(Modifier.height(40.dp).clip(RoundedCornerShape(13.dp)).background(Orbit.Text.copy(alpha = if (on) .17f else .06f))
+                Row(Modifier.height(chip).clip(RoundedCornerShape(13.dp)).background(Orbit.Text.copy(alpha = if (on) .17f else .06f))
                     .clickable(onClickLabel = "Play sound here") {
                         haptic.performHapticFeedback(HapticFeedbackType.SegmentTick)
                         change { s -> s.optJSONArray("outputs").objects().forEach { it.put("on", it.optInt("id") == o.optInt("id")) } }
@@ -756,7 +763,37 @@ private fun ControlsPanel(st: JSONObject, volumeHere: Boolean, short: Boolean) {
                 }
             }
         }
-        if (st.isNull("brightness") && sound == null && st.isNull("volume")) Text("This computer doesn't offer sound or brightness controls yet.", color = soft)
+    }
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val low = maxHeight < 190.dp && maxWidth > 360.dp  // sideways: two by two
+        Column(if (short || low) Modifier.fillMaxSize().verticalScroll(rememberScrollState()) else Modifier.fillMaxSize(),
+            verticalArrangement = if (short || low) Arrangement.spacedBy(if (low) 0.dp else 12.dp) else Arrangement.SpaceEvenly) {
+            if (low) {
+                Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                    if (volumeHere) volume(Modifier.weight(1f))
+                    bright(Modifier.weight(1f))
+                }
+                // no height for a second pair of sliders: the microphone is a mute button before the outputs
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (sound?.optJSONObject("mic") != null) Row(Modifier.height(36.dp).clip(RoundedCornerShape(13.dp)).background(Orbit.Text.copy(alpha = if (micMuted) .06f else .17f))
+                        .clickable(onClickLabel = if (micMuted) "Turn the microphone on" else "Mute the microphone") {
+                            haptic.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                            micMuted = !micMuted
+                            OrbitLink.send(JSONObject().put("t", "mic").put("mute", micMuted))
+                        }.padding(horizontal = 13.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(if (micMuted) Icons.Rounded.MicOff else Icons.Rounded.Mic, null, tint = if (micMuted) soft else Orbit.Violet, modifier = Modifier.size(17.dp))
+                        Text(if (micMuted) "Mic off" else "Mic on", Modifier.padding(start = 8.dp), style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                    }
+                    outputs(Modifier.weight(1f), 36.dp)
+                }
+            } else {
+                volume(Modifier.fillMaxWidth())
+                bright(Modifier.fillMaxWidth())
+                micBar(Modifier.fillMaxWidth())
+                outputs(Modifier.fillMaxWidth(), 40.dp)
+            }
+    if (st.isNull("brightness") && sound == null && st.isNull("volume")) Text("This computer doesn't offer sound or brightness controls yet.", color = soft)
+        }
     }
 }
 
