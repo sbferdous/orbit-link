@@ -16,33 +16,34 @@
 </div>
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/hero-dark.png">
-  <img src="docs/screenshots/hero-light.png" alt="Orbit Link on a laptop next to the Orbit Link phone app">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/hero-dark.webp">
+  <img src="docs/screenshots/hero-light.webp" alt="Orbit Link on a computer next to the Orbit Link phone app">
 </picture>
 
-Orbit Link connects an Android phone and a Linux laptop over your own Wi‑Fi. The laptop shows and drives the
-phone: notifications, messages, photos, files, apps, and the camera as a webcam. The phone drives the laptop:
-touchpad, keyboard, media, commands and keep-awake. Everything goes over an encrypted link that you pair once,
-with no account and no cloud. It aims to replace KDE Connect, plus the scrcpy commands people type by hand.
+Orbit Link connects an Android phone and a Linux computer over your own Wi‑Fi. The computer shows and drives the
+phone: notifications, messages, photos, files, apps, and the camera as a webcam. The phone drives the computer:
+touchpad, keyboard, drawing tablet, music, commands and keep-awake, and it makes a good desk clock when you're done.
+Everything goes over an encrypted link that you pair once, with no account and nothing kept in a cloud. It aims to
+replace KDE Connect, plus the scrcpy commands people type by hand.
 
 ## A quick look
 
-**On the laptop:** Home, Calls & messages, Apps, Files, then the light theme.
+**On the computer:** the gallery, a photo full size, then the music player with the song's words.
 
-![A tour of the laptop app: home, gallery albums, messages, phone apps, files, and the light theme](docs/media/laptop-tour.gif)
+![A tour of the computer app: the gallery, one photo full size, and the music player](docs/media/laptop-tour.gif)
 
 <table>
 <tr>
-<td width="42%" align="center"><img src="docs/media/phone-tour.gif" alt="A tour of the phone app: home, monitor, apps, commands and touchpad" width="300"></td>
+<td width="42%" align="center"><img src="docs/media/phone-tour.gif" alt="A tour of the phone app: the volume bar, battery, system and notes" width="300"></td>
 <td>
 
-**On the phone:** the laptop at a glance, a live system monitor, the laptop's apps, one-tap commands and a
-touchpad with a keyboard.
+**On the phone:** one screen, no scrolling. The computer on top, and one panel you switch: battery, system, music,
+controls or notes.
 
-The phone app is a remote for the laptop. It shows the laptop's wallpaper, battery and CPU, controls what's
-playing, and sets volume and brightness. You can lock the laptop or put it to sleep from the sofa.
+Drag the volume, change the power mode, tick off the shopping list, or lock the computer from the sofa. The drawer at
+the bottom holds up to 16 shortcuts in the order you like.
 
-Caffeine Mode keeps the laptop awake with the lid closed, can join the phone's hotspot, and switches off at
+Caffeine Mode keeps a laptop awake with the lid closed, can join the phone's hotspot, and switches off at
 10% battery.
 
 </td>
@@ -53,63 +54,94 @@ Caffeine Mode keeps the laptop awake with the lid closed, can join the phone's h
 
 ## What it does
 
-### On the laptop
+### On the computer
 
 <table>
 <tr>
-<td width="50%"><img src="docs/screenshots/messages.png" alt="Calls and messages: SMS threads and a conversation"></td>
-<td width="50%"><img src="docs/screenshots/apps.png" alt="Apps: every phone app, pinned apps first"></td>
+<td width="50%"><img src="docs/screenshots/messages.webp" alt="Calls and messages: SMS threads and a conversation"></td>
+<td width="50%"><img src="docs/screenshots/albums.webp" alt="The phone's gallery, full size"></td>
 </tr>
 <tr>
 <td align="center"><b>Calls & messages:</b> read, reply, start new threads, call back</td>
-<td align="center"><b>Apps:</b> open any phone app in its own laptop window</td>
+<td align="center"><b>Gallery:</b> open, edit, or drag a photo into any app</td>
 </tr>
 <tr>
-<td><img src="docs/screenshots/files.png" alt="Files: browse the phone and send files both ways"></td>
-<td><img src="docs/screenshots/albums.png" alt="Home with the gallery showing phone albums"></td>
+<td><img src="docs/screenshots/player.webp" alt="The music player with the song's words"></td>
+<td><img src="docs/screenshots/notes.webp" alt="Notes with a checklist and a reminder"></td>
 </tr>
 <tr>
+<td align="center"><b>Music:</b> what the phone plays, with the song's words</td>
+<td align="center"><b>Notes:</b> checklists, reminders, timers, on both screens</td>
+</tr>
+<tr>
+<td><img src="docs/screenshots/whiteboard.webp" alt="The shared whiteboard"></td>
+<td><img src="docs/screenshots/files.webp" alt="Files: browse the phone and send files both ways"></td>
+</tr>
+<tr>
+<td align="center"><b>Whiteboard:</b> draw on the phone, show it on the computer</td>
 <td align="center"><b>Files:</b> browse the phone, send files both ways</td>
-<td align="center"><b>Gallery:</b> click a photo to open it, or drag it into any app</td>
 </tr>
 </table>
 
-- **Home:** live notifications from the phone (reply and actions work), clipboard history, notes synced with
-  the phone, the phone's gallery, battery, sound, storage, network and media controls.
+- **Home:** live notifications from the phone (reply and actions work), clipboard history, notes, gallery, battery, sound,
+  storage and network. Rest the pointer on a card and it opens up; click it for the full page. The window takes its colours
+  from the music or the wallpaper, or stays plain.
+- **Pick up here:** the page, video or route open on the phone, one click away on the computer.
 - **Calls & messages:** SMS threads (read, reply, start new), call history with call-back.
-- **Apps:** every phone app with its icon. Click to open it in its own laptop window (scrcpy). Pin apps,
-  force stop or uninstall, drop an APK to install it.
+- **Gallery:** all photos and albums, simple edits (crop, turn, mirror), and backup of new photos to this computer.
+- **Storage:** what fills the phone, and what can go. The phone asks before anything is deleted.
+- **Apps:** every phone app with its icon. Click to open it in its own window (scrcpy). Pin apps, force stop or uninstall,
+  drop an APK to install it.
 - **Files:** browse the phone's storage, copy files over, send files and text to the phone.
-- **Webcam:** the phone camera as a webcam, with a live preview; with v4l2loopback it also feeds video-call apps.
-- **Phone as a second screen** (wlroots compositors: Sway, Hyprland, Mango). Drag the phone to where it sits on
-  your desk and the screen layout follows.
-- **Caffeine Mode:** keeps the laptop awake with the lid closed.
+- **Screens:** the phone's screen in a window, or the phone as a second monitor (wlroots compositors: Sway, Hyprland, Mango).
+- **Webcam:** the phone's camera with a live preview; with v4l2loopback it also feeds video-call apps.
+- **Caffeine Mode:** keeps a laptop awake with the lid closed.
 - **Light and dark**, or follow the system.
 
 ### On the phone
 
 <table>
 <tr>
-<td align="center" width="20%"><picture><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/phone/light-home.png"><img src="docs/screenshots/phone/dark-home.png" alt="Phone: Home"></picture><br><b>Home</b></td>
-<td align="center" width="20%"><picture><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/phone/light-touchpad.png"><img src="docs/screenshots/phone/dark-touchpad.png" alt="Phone: Touchpad"></picture><br><b>Touchpad</b></td>
-<td align="center" width="20%"><picture><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/phone/light-monitor.png"><img src="docs/screenshots/phone/dark-monitor.png" alt="Phone: Monitor"></picture><br><b>Monitor</b></td>
-<td align="center" width="20%"><picture><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/phone/light-apps.png"><img src="docs/screenshots/phone/dark-apps.png" alt="Phone: Apps"></picture><br><b>Apps</b></td>
-<td align="center" width="20%"><picture><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/phone/light-commands.png"><img src="docs/screenshots/phone/dark-commands.png" alt="Phone: Commands"></picture><br><b>Commands</b></td>
+<td align="center" width="20%"><picture><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/phone/light-home.webp"><img src="docs/screenshots/phone/dark-home.webp" alt="Phone: Home with the song and its words"></picture><br><b>Home</b></td>
+<td align="center" width="20%"><picture><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/phone/light-battery.webp"><img src="docs/screenshots/phone/dark-battery.webp" alt="Phone: battery history and power modes"></picture><br><b>Battery</b></td>
+<td align="center" width="20%"><picture><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/phone/light-system.webp"><img src="docs/screenshots/phone/dark-system.webp" alt="Phone: processor and memory"></picture><br><b>System</b></td>
+<td align="center" width="20%"><picture><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/phone/light-notes.webp"><img src="docs/screenshots/phone/dark-notes.webp" alt="Phone: notes shared with the computer"></picture><br><b>Notes</b></td>
+<td align="center" width="20%"><picture><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/phone/light-touchpad.webp"><img src="docs/screenshots/phone/dark-touchpad.webp" alt="Phone: touchpad and keyboard"></picture><br><b>Touchpad</b></td>
 </tr>
 </table>
 
-- **Home:** the laptop with its wallpaper and one panel you switch: battery (last 24 hours, power modes), system, music with
-  the song's words, controls (brightness, microphone, where sound comes out) and notes. A volume bar while something plays, and
-  a drawer of shortcuts you arrange yourself. Its background takes the music's or the wallpaper's colours, or stays plain.
-- **Touchpad and keyboard** for the laptop: tap to click, two fingers to scroll, Enter/Esc/Tab and arrow keys.
-- **Files:** send files, photos or whole folders to any folder on the laptop; browse the laptop's home folder and
-  get files or folders onto the phone. Live progress and speed.
-- **Apps:** search the laptop's apps and open them **on the phone**, like a phone app (Mango): the app gets a screen
-  of its own at the phone's size, and goes back to the laptop's screen when you close it. Or open them on the laptop.
-- **Monitor** (tap the System panel on Home): a btop-style view of the laptop's CPU cores, memory, network, disks and processes.
-- **Commands:** your own buttons for the laptop (lock, sleep, screenshot, any shell command), with "ask before
+- **Home:** the computer with its wallpaper and one panel you switch: battery (last 24 hours, power modes), system, music with
+  the song's words, controls (brightness, microphone, where sound comes out) and notes. A PC without a battery gets its own
+  panel: time on, free space, how busy it was, and a sleep timer.
+- **Touchpad and keyboard:** tap to click, two fingers to scroll, Enter/Esc/Tab and arrow keys.
+- **Drawing tablet:** a stylus with pressure (or your finger) draws in the computer's own apps.
+- **Whiteboard:** draw together, on both screens at once.
+- **Files:** send files, photos or whole folders to any folder on the computer; browse its home folder and get files or
+  folders onto the phone. Live progress and speed.
+- **Apps:** search the computer's apps and open them there, or **on the phone** like a phone app (Mango).
+- **Monitor** (tap the System panel on Home): processor cores, memory, network, disks and processes, live.
+- **Commands:** your own buttons for the computer (lock, sleep, screenshot, any shell command), with "ask before
   running" for the risky ones.
-- **Notes** shared with the laptop, and **Share → Orbit Link** sends files and text to the laptop.
+- **Other phones and tablets:** pair them too and send files, links and notifications straight between them, without a computer.
+- **Share → Orbit Link** sends files and text to the computer.
+
+### Desk mode
+
+<table>
+<tr>
+<td width="33%"><img src="docs/screenshots/phone/desk-clock.webp" alt="Desk mode: the Orbit clock"></td>
+<td width="33%"><img src="docs/screenshots/phone/desk-buttons.webp" alt="Desk mode: buttons and two knobs"></td>
+<td width="33%"><img src="docs/screenshots/phone/board.webp" alt="The whiteboard on the phone"></td>
+</tr>
+<tr>
+<td align="center">Ten clocks, six colour sets</td>
+<td align="center">Tap for buttons and two knobs</td>
+<td align="center">Or draw on the whiteboard</td>
+</tr>
+</table>
+
+Stand the phone next to the computer and it becomes a clock. Tap it for cards, a deck of buttons with volume and
+brightness knobs, or a shelf. In the dark it turns dim red.
 
 ## Install
 
@@ -135,17 +167,17 @@ curl -fsSL https://raw.githubusercontent.com/sbferdous/orbit-link/main/install.s
 
 ### Getting started
 
-1. Open **Orbit Link** on the laptop. Its setup guide checks what is missing on your system and tells you
+1. Open **Orbit Link** on the computer. Its setup guide checks what is missing on your system and tells you
    how to fix it.
 2. Scan the guide's first QR code with the phone to download the phone app.
-3. Open the phone app and scan the pairing code. That's it: the phone finds the laptop on its own from now on.
+3. Open the phone app and scan the pairing code. That's it: the phone finds the computer on its own from now on.
 
 <details>
 <summary><b>Laptop requirements</b></summary>
 
 - Python 3.11+, GTK 4 with libadwaita 1.5+, python-evdev
 - Access to `/dev/uinput` for the touchpad and keyboard (the packages add a udev rule)
-- Used when present: `adb` and `scrcpy` 3.0+ (mirroring, apps in windows, webcam), `wayvnc` and `wlr-randr`
+- Used when present: `adb` and `scrcpy` 3.0+ (apps in windows, mirroring over wireless debugging), `wayvnc` and `wlr-randr`
   (second screen), NetworkManager (hotspot), PipeWire, GStreamer's GTK 4 sink
 
 </details>
@@ -167,38 +199,42 @@ It exits non-zero when the phone isn't connected, so scripts can tell.
 ```mermaid
 flowchart LR
     phone["📱 Orbit Link app<br/>(Kotlin, Jetpack Compose)"]
-    subgraph laptop["Linux laptop"]
+    subgraph computer["Linux computer"]
         service["orbit-link service<br/>(Python asyncio)"]
         window["Orbit Link window<br/>(GTK 4 + libadwaita)"]
         desktop["Desktop<br/>uinput · MPRIS · clipboard"]
     end
     phone <-- "TLS WebSocket :47391<br/>pinned certificate" --> service
-    phone -. "UDP :47392<br/>find the laptop" .-> service
+    phone -. "UDP :47392<br/>find the computer" .-> service
     window <-- "unix socket" --> service
     service --> desktop
-    window -- "adb + scrcpy<br/>mirroring, apps, webcam" --> phone
+    window -- "adb + scrcpy<br/>apps in windows" --> phone
     phone -- "VNC :47393<br/>second screen" --> desktop
 ```
 
-The phone connects to the laptop's `orbit-link` service over a TLS WebSocket (port 47391) whose self-signed
-certificate is pinned at pairing. It finds the laptop with a UDP broadcast (port 47392). The laptop window
-talks to the service over a local unix socket. Mirroring, apps in windows and the webcam use `adb` and
-`scrcpy` over Wi‑Fi; the second screen is a virtual output streamed with `wayvnc` (port 47393).
+The phone connects to the computer's `orbit-link` service over a TLS WebSocket (port 47391) whose self-signed
+certificate is pinned at pairing. It finds the computer with a UDP broadcast (port 47392). The computer window
+talks to the service over a local unix socket. The phone's screen and camera come over the same link; apps in
+windows use `adb` and `scrcpy` over Wi‑Fi; the second screen is a virtual output streamed with `wayvnc` (port 47393).
 
 | Part | Tech | Code |
 |---|---|---|
-| Laptop window | Python, GTK 4 + libadwaita | [`desktop/orbit.py`](desktop/orbit.py) |
-| Laptop service | Python asyncio, websockets | [`desktop/orbitd.py`](desktop/orbitd.py) |
+| Computer window | Python, GTK 4 + libadwaita | [`desktop/orbit.py`](desktop/orbit.py) |
+| Computer service | Python asyncio, websockets | [`desktop/orbitd.py`](desktop/orbitd.py) |
 | Second screen | wlroots virtual output + wayvnc | [`desktop/screen.py`](desktop/screen.py) |
 | Android app | Kotlin, Jetpack Compose | [`android/`](android/) |
 
 ## Privacy and security
 
-- **No account, no cloud, no telemetry.** Phone and laptop talk directly on your own network.
-- **Encrypted and pinned.** All traffic is TLS. The phone pins the laptop's certificate when you pair, so
-  another machine on the Wi‑Fi can't pretend to be your laptop.
+- **No account, no cloud storage, no telemetry.** Phone and computer talk directly on your own network.
+- **A relay for your other phones and tablets.** So that your own devices can find each other when they aren't on the same
+  Wi‑Fi, the phone app stays in touch with a public relay run by the [iroh](https://iroh.computer) project. Links are
+  encrypted from device to device: the relay can pass data on but not read it. It does see your internet address and your
+  device's public key.
+- **Encrypted and pinned.** All traffic is TLS. The phone pins the computer's certificate when you pair, so
+  another machine on the Wi‑Fi can't pretend to be your computer.
 - **One-time pairing codes.** A code expires after five minutes and stops working after five wrong tries.
-  Pairing gives the phone a long-lived token; the laptop stores only its hash.
+  Pairing gives the phone a long-lived token; the computer stores only its hash.
 - **You decide what runs.** Commands can ask on the phone before they run, and unpairing from either side
   cuts the phone off.
 - **Song words only if you ask.** The music player can show a song's words. It asks lrclib.net for them only
@@ -224,8 +260,8 @@ cd android && ./gradlew assembleDebug
 
 - AUR package, IzzyOnDroid and F-Droid listings
 - Flatpak
-- Windows support for the laptop side
-- Away mode over Tailscale, so the phone keeps working when it isn't on the same Wi‑Fi (being discussed)
+- **Windows 10 and 11:** the whole app runs there and passes its tests in virtual PCs; it comes after a check on real laptops and code signing
+- Reaching the computer when the phone isn't on the same Wi‑Fi, without a VPN
 
 Bug reports and ideas are welcome in [Issues](https://github.com/sbferdous/orbit-link/issues).
 

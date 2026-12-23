@@ -10,8 +10,8 @@ android {
         applicationId = "io.github.sbferdous.orbitlink"
         minSdk = 29
         targetSdk = 36
-        versionCode = 7
-        versionName = "0.1.6"
+        versionCode = 8
+        versionName = "0.2.0"
         // the Rust core is built for these; JNA's other phone types would only take space
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") }
     }

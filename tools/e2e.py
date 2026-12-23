@@ -506,7 +506,7 @@ def main():
             w.close()
 
             # photo backup: the camera's photos reach the computer's Pictures by themselves, each one once
-            cam, shot = "/sdcard/DCIM/Camera", os.path.join(ROOT, "docs/screenshots/apps.png")
+            cam, shot = "/sdcard/DCIM/Camera", os.path.join(ROOT, "engine/assets/icon.png")
 
             def take(name):
                 p.adb("push", shot, f"{cam}/{name}")

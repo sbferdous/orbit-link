@@ -41,6 +41,20 @@
     <color type="primary" scheme_preference="dark">#1C1D20</color>
   </branding>
   <releases>
+    <release version="0.2.0" date="2026-12-23">
+      <description>
+        <p>The phone's Home fits one screen: the computer, one panel for battery, system, music, controls or notes, a volume bar, and a drawer of shortcuts you arrange.</p>
+        <p>Desk mode: the phone on the desk is a clock (ten to choose from), with cards, or buttons and two knobs, a tap away.</p>
+        <p>The phone is a drawing tablet with pressure, and a whiteboard shared with the computer.</p>
+        <p>Pick up here: the page, video or route open on the phone, one click away on the computer.</p>
+        <p>The computer window is new: cards that open up, full pages for the gallery, music with the song's words, notes with reminders and timers, and storage.</p>
+        <p>Photos can back up to the computer by themselves.</p>
+        <p>Phones and tablets connect to each other without a computer.</p>
+        <p>The phone's screen and camera no longer need wireless debugging.</p>
+        <p>Fixed: play, pause and next on the phone reach the computer's music; the album cover shows; your own commands can be deleted.</p>
+        <p>An away computer no longer keeps the phone busy.</p>
+      </description>
+    </release>
     <release version="0.1.6" date="2026-12-09">
       <description>
         <p>A Files tab on the phone: send files, photos or whole folders to any laptop folder, and get laptop files and folders onto the phone, with progress and speed. Transfers are faster.</p>

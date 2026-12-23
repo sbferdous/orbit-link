@@ -1,5 +1,5 @@
 Name:           orbit-link
-Version:        0.1.6
+Version:        0.2.0
 Release:        1%{?dist}
 Summary:        Your Android phone and this computer, as one
 License:        GPL-3.0-or-later AND MIT AND OFL-1.1
@@ -94,6 +94,18 @@ if [ "$1" -eq 0 ]; then systemctl --global disable orbit-link.service >/dev/null
 %{_prefix}/lib/firewalld/services/orbit-link.xml
 
 %changelog
+* Wed Dec 23 2026 sbferdous - 0.2.0-1
+- The phone's Home fits one screen: the computer, one panel for battery, system, music, controls or notes, a volume bar, and a drawer of shortcuts you arrange.
+- Desk mode: the phone on the desk is a clock (ten to choose from), with cards, or buttons and two knobs, a tap away.
+- The phone is a drawing tablet with pressure, and a whiteboard shared with the computer.
+- Pick up here: the page, video or route open on the phone, one click away on the computer.
+- The computer window is new: cards that open up, full pages for the gallery, music with the song's words, notes with reminders and timers, and storage.
+- Photos can back up to the computer by themselves.
+- Phones and tablets connect to each other without a computer.
+- The phone's screen and camera no longer need wireless debugging.
+- Fixed: play, pause and next on the phone reach the computer's music; the album cover shows; your own commands can be deleted.
+- An away computer no longer keeps the phone busy.
+
 * Wed Dec 09 2026 sbferdous - 0.1.6-1
 - Files tab on the phone: send files, photos or folders to any laptop folder; get laptop files and folders
 - Laptop apps can open on the phone, sized like a phone app (Mango)
