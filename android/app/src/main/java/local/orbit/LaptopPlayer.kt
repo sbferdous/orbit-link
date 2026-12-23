@@ -201,7 +201,7 @@ fun rememberArt(m: JSONObject?): android.graphics.Bitmap? {
     var art by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
     LaunchedEffect(id) {
         art = null
-        if (id.isNotEmpty()) OrbitLink.request(JSONObject().put("t", "lapart").put("id", id)) { r ->
+        if (id.isNotEmpty()) OrbitLink.request(JSONObject().put("t", "lapart").put("art", id)) { r ->
             val d = r.optString("data")
             if (d.isNotEmpty()) art = android.util.Base64.decode(d, android.util.Base64.NO_WRAP)
                 .let { android.graphics.BitmapFactory.decodeByteArray(it, 0, it.size) }

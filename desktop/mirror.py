@@ -77,7 +77,7 @@ class Pictures:
             self.pipe.set_state(Gst.State.PLAYING)
             return
         import h264
-        self.h264, self.dec = h264, h264.Decoder()  # OSError or TypeError when there is no openh264 either
+        self.h264, self.dec = h264, h264.decoder()  # OSError or TypeError when there is no openh264 either
 
     def push(self, data):
         if self.pipe:
@@ -108,6 +108,10 @@ def pipeline():
 class Window(Adw.ApplicationWindow):
     def __init__(self, app, args):
         super().__init__(application=app, title="Phone", default_width=420, default_height=860)
+        mon = Gdk.Display.get_default().get_monitors().get_item(0)
+        if mon:  # a small laptop: the whole phone still fits above the taskbar
+            h = min(860, mon.get_geometry().height - 90)
+            self.set_default_size(h * 420 // 860, h)
         self.args, self.size, self.finger, self.out, self.pos = args, (0, 0), None, None, (0.5, 0.5)
         self.scroll_at, self.scroll_end = None, 0
         self.n = self.bytes = 0
@@ -348,6 +352,18 @@ class Window(Adw.ApplicationWindow):
         return True
 
 
+def dress():
+    """The main window's colours and font (its light or dark setting too)."""
+    import orbit
+    orbit.load_fonts()
+    dark = {"light": Adw.ColorScheme.FORCE_LIGHT, "dark": Adw.ColorScheme.FORCE_DARK}.get(orbit.load_settings().get("mode"), Adw.ColorScheme.DEFAULT)
+    sm = Adw.StyleManager.get_default()
+    sm.set_color_scheme(dark)
+    css = Gtk.CssProvider()
+    css.load_from_string(orbit.style_css(sm.get_dark()))
+    Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--max", type=int, default=1600)
@@ -355,6 +371,7 @@ def main():
     p.add_argument("--stats", action="store_true")
     args = p.parse_args()
     app = Adw.Application(application_id="io.github.sbferdous.OrbitLink.Mirror", flags=Gio.ApplicationFlags.NON_UNIQUE)
+    app.connect("startup", lambda _a: dress())
     app.connect("activate", lambda a: Window(a, args).present())
     app.run([])
 

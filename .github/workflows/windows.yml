@@ -1,0 +1,56 @@
+# Orbit Link for Windows: the same window and service as on Linux (desktop/), our engine (engine/), the core, and the
+# Python and GTK they need, in one installer. Also called by release.yml.
+name: windows
+on:
+  push:
+    paths: ["desktop/**", "engine/**", "core/**", "assets/**", "packaging/windows/**", ".github/workflows/windows.yml"]
+  workflow_call:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    env:
+      RUSTFLAGS: -C target-feature=+crt-static  # nothing else to install on the user's PC
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: "engine\nengine/camera\ncore" }
+      - run: cargo test --release
+        working-directory: engine
+      - run: cargo build --release
+        working-directory: engine
+      - run: cargo build --release
+        working-directory: engine/camera
+      - name: The core and its Python side
+        working-directory: core
+        shell: bash
+        run: |
+          cargo build --release --features bindgen
+          target/release/uniffi-bindgen generate --library target/release/orbit_core.dll --language python --no-format --out-dir ../desktop
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          pacboy: >-
+            python:p python-pip:p python-gobject:p python-cairo:p python-cryptography:p python-psutil:p python-pillow:p
+            python-websockets:p python-fonttools:p gtk4:p libadwaita:p librsvg:p openh264:p
+      - name: The app folder
+        shell: msys2 {0}
+        run: python packaging/windows/bundle.py "$(cygpath -m /ucrt64)" engine/target/release core/target/release/orbit_core.dll dist/windows
+      - name: It starts, and its own tests pass
+        shell: pwsh
+        run: |
+          foreach ($f in 'place','winhost','system','orbitd','cli','live','orbit','mirror','player','notepad','gallery','details','board','phones') {
+            $p = Start-Process dist\windows\bin\OrbitLink.exe -ArgumentList '-I',"dist\windows\desktop\$f.py",'--selftest' -Wait -PassThru
+            "$f $($p.ExitCode)"; if ($p.ExitCode -ne 0) { exit 1 }
+          }
+          Get-ChildItem dist\windows -Recurse -Filter __pycache__ | Remove-Item -Recurse -Force
+      - name: Installer
+        shell: pwsh
+        run: |
+          if (-not (Get-Command iscc -ErrorAction SilentlyContinue)) { choco install innosetup -y --no-progress | Out-Null; $env:PATH += ";${env:ProgramFiles(x86)}\Inno Setup 6" }
+          $v = (Select-String -Path Makefile -Pattern '^VERSION *= *(.*)').Matches[0].Groups[1].Value.Trim()
+          iscc /Q "/DVersion=$v" "/DApp=$pwd\dist\windows" packaging\windows\orbit-link.iss
+      - uses: actions/upload-artifact@v4
+        with: { name: windows, path: "dist/OrbitLink-Setup-*.exe" }

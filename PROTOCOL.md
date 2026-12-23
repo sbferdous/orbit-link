@@ -80,7 +80,8 @@ Field details live in the handlers: `desktop/orbitd.py` (`Server.handler`, `Hub`
 | `stats`, `top`, `kill`, `monitor`, `subscribe`, `unsubscribe` | CPU/RAM monitor and processes (`subscribe` starts a stats stream every 2 s, while the phone app is on screen; `unsubscribe` stops it) |
 | `insomnia`, `awake`, `hotspot` | Caffeine Mode (stay awake with the lid closed), joining the phone's hotspot |
 | `screen` | Phone as a second screen |
-| `wallpaper`, `lapwall`, `lapart` | Wallpapers and album art shown on the other side |
+| `wallpaper`, `lapwall`, `lapart` | Wallpapers and album art shown on the other side (`lapart {art}`: the id from `media.art`) |
+| `media {player, a}` | A button for the computer's music: `PlayPause`, `Next`, `Previous`, `seek {ms}` |
 
 **Phone → computer: the phone's own data**
 | Type | Purpose |

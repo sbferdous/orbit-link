@@ -34,7 +34,9 @@ CloseApplications=yes
 RestartApplications=no
 
 [Files]
-Source: "{#App}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#App}\*"; DestDir: "{app}"; Excludes: "orbit_camera.dll"; Flags: ignoreversion recursesubdirs createallsubdirs
+; the camera video calls can pick; a call that has it open keeps the old one until the next restart
+Source: "{#App}\camera\orbit_camera.dll"; DestDir: "{app}\camera"; Flags: ignoreversion regserver restartreplace uninsrestartdelete
 
 [InstallDelete]
 ; what an older version left behind: files that are gone in this one must not linger
@@ -58,7 +60,12 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 
 [Run]
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""Orbit Link"""; Flags: runhidden
+; both programs that listen (the engine carries the PC's screen). Closed on public networks, said out loud so that Windows
+; doesn't put up its own alarming question; Orbit Link explains and offers to make a home network private
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""Orbit Link"" dir=in action=allow program=""{app}\bin\OrbitLink.exe"" profile=private,domain enable=yes"; Flags: runhidden
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""Orbit Link"" dir=in action=allow program=""{app}\bin\orbit-engine.exe"" profile=private,domain enable=yes"; Flags: runhidden
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""Orbit Link"" dir=in action=block program=""{app}\bin\OrbitLink.exe"" profile=public enable=yes"; Flags: runhidden
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""Orbit Link"" dir=in action=block program=""{app}\bin\orbit-engine.exe"" profile=public enable=yes"; Flags: runhidden
 Filename: "{app}\bin\OrbitLink.exe"; Description: "Start Orbit Link"; Flags: nowait postinstall skipifsilent runasoriginaluser
 
 [UninstallRun]

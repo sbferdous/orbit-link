@@ -27,6 +27,8 @@ class Decoder:
     """decode(bytes of one picture) -> (width, height, strides, planes Y U V as bytes) or None while it has nothing to show."""
 
     def __init__(self):
+        if not find():
+            raise OSError("openh264 isn't installed")
         lib = ctypes.CDLL(find())
         self.d = ctypes.c_void_p()
         if lib.WelsCreateDecoder(ctypes.byref(self.d)):
@@ -54,6 +56,50 @@ class Decoder:
             self.end(self.d)
             self.free(self.d)
             self.d = None
+
+
+class GstDecoder:
+    """The same decode() with GStreamer, for a Linux without openh264."""
+
+    def __init__(self):
+        import gi
+        gi.require_version("Gst", "1.0")
+        gi.require_version("GstApp", "1.0")
+        gi.require_version("GstVideo", "1.0")
+        from gi.repository import Gst, GstApp, GstVideo  # noqa: F401 -- GstApp gives the sink its methods
+        Gst.init(None)
+        self.gst, self.video = Gst, GstVideo
+        dec = next((d for d in ("avdec_h264", "openh264dec", "vah264dec", "vaapih264dec") if Gst.ElementFactory.find(d)), None)
+        if not dec:
+            raise OSError("no H.264 decoder")
+        self.pipe = Gst.parse_launch("appsrc name=src is-live=true format=time do-timestamp=true caps=video/x-h264,stream-format=byte-stream,alignment=au"
+                                     f" ! h264parse ! {dec} ! videoconvert ! video/x-raw,format=I420 ! appsink name=sink sync=false max-buffers=3 drop=true")
+        self.src, self.sink = self.pipe.get_by_name("src"), self.pipe.get_by_name("sink")
+        self.pipe.set_state(Gst.State.PLAYING)
+
+    def decode(self, data):
+        self.src.emit("push-buffer", self.gst.Buffer.new_wrapped(data))
+        s = self.sink.emit("try-pull-sample", 15_000_000)
+        if not s:
+            return None
+        i = self.video.VideoInfo.new_from_caps(s.get_caps())
+        b = s.get_buffer()
+        d, (sy, suv, sv), (_o, ou, ov) = b.extract_dup(0, b.get_size()), i.stride[:3], i.offset[:3]
+        half = (i.height + 1) // 2
+        return i.width, i.height, (sy, suv), (d[:sy * i.height], d[ou:ou + suv * half], d[ov:ov + sv * half])
+
+    def close(self):
+        self.pipe.set_state(self.gst.State.NULL)
+
+
+def decoder():
+    try:
+        return Decoder()
+    except (OSError, AttributeError):
+        try:
+            return GstDecoder()
+        except (ImportError, ValueError, OSError):
+            raise OSError("This computer has no H.264 decoder. Settings → Setup guide can install one") from None
 
 
 def texture(pic):

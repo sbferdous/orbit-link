@@ -1,9 +1,9 @@
-# The Rust service (service/): unit tests and the fake-phone test on Linux and Windows,
-# and the Windows build of orbit-link-service.exe, on every push that touches it.
+# The small Rust service (service/), which Windows used before it got the full app (windows.yml): kept working while the
+# core's tests still use it.
 name: service
 on:
   push:
-    paths: ["service/**", "core/**", "tools/core_desktop.py", "packaging/windows/**", ".github/workflows/service.yml"]
+    paths: ["service/**", "core/**", "tools/core_desktop.py", ".github/workflows/service.yml"]
   pull_request:
     paths: ["service/**", "core/**"]
   workflow_dispatch:
@@ -41,18 +41,3 @@ jobs:
           target/debug/uniffi-bindgen generate --library "$lib" --language python --no-format --out-dir ../desktop
           cp "$lib" ../desktop/
           cd .. && python tools/core_desktop.py --rust service/target/release/orbit-link-service${{ runner.os == 'Windows' && '.exe' || '' }}
-      - name: Installer
-        if: runner.os == 'Windows'
-        working-directory: .
-        shell: pwsh
-        run: |
-          if (-not (Get-Command iscc -ErrorAction SilentlyContinue)) { choco install innosetup -y --no-progress | Out-Null; $env:PATH += ";${env:ProgramFiles(x86)}\Inno Setup 6" }
-          $v = (Select-String -Path service/Cargo.toml -Pattern '^version = "(.*)"').Matches[0].Groups[1].Value
-          iscc /Q "/DVersion=$v" /DExe=..\..\service\target\release\orbit-link-service.exe packaging\windows\orbit-link.iss
-      - if: runner.os == 'Windows'
-        uses: actions/upload-artifact@v4
-        with:
-          name: orbit-link-windows
-          path: |
-            service/target/release/orbit-link-service.exe
-            dist/OrbitLink-Setup-*.exe

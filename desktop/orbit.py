@@ -41,6 +41,7 @@ PAIRING = os.path.join(CONF_DIR, "pairing.json")
 import guide  # noqa: E402
 import orbitmenu  # noqa: E402
 import phones  # noqa: E402
+import camera  # noqa: E402
 import details  # noqa: E402
 import hover  # noqa: E402
 import live  # noqa: E402
@@ -75,15 +76,6 @@ def adb_serial(devices_out, ip):
         if ip and s.startswith(ip + ":"):
             return s
     return ready[0] if len(ready) == 1 else None
-
-
-def cam_args(st):
-    """scrcpy flags for the phone camera from the Webcam page's settings."""
-    a = ["--video-source=camera", "--no-audio", f"--camera-facing={['front', 'back'][st['cam_facing']]}",
-         f"--max-size={CAM_SIZE[st['cam_size']][1]}",
-         f"--capture-orientation={'flip' if st['cam_mirror'] else ''}{CAM_ROT[st['cam_rot']]}"]
-    zoom = CAM_ZOOM[st["cam_zoom"]][1]
-    return a + ([f"--camera-zoom={zoom}"] if zoom != 1 else [])
 
 
 def mdns_connect_addr(mdns_out, ip):
@@ -150,12 +142,6 @@ def new_code():
     return "".join(secrets.choice("ABCDEFGHJKLMNPQRSTUVWXYZ23456789") for _ in range(6))
 
 
-def loopback_device():
-    for d in sorted(glob.glob("/sys/devices/virtual/video4linux/video*")):
-        return "/dev/" + os.path.basename(d)
-    return None
-
-
 def selftest():
     icons = os.path.join(ASSETS, "icons", "hicolor", "scalable", "actions")
     for name in [battery_icon(p, c) for p in (-1, 5, 20, 45, 70, 95) for c in (False, True)] + \
@@ -170,9 +156,6 @@ def selftest():
     mdns = "adb-ZY22-abc\t_adb-tls-connect._tcp\t192.168.0.103:37123\n"
     assert mdns_connect_addr(mdns, "192.168.0.103") == "192.168.0.103:37123"
     assert mdns_connect_addr(mdns, "10.0.0.9") is None
-    cam = cam_args(dict(DEFAULTS, cam_facing=1, cam_rot=1, cam_mirror=True, cam_zoom=2))
-    assert "--camera-facing=back" in cam and "--capture-orientation=flip90" in cam and "--camera-zoom=2" in cam
-    assert not any(a.startswith("--camera-zoom") for a in cam_args(DEFAULTS))
     apps = parse_apps("[server] INFO: List of apps:\n * Settings      com.android.settings\n"
                       " - WhatsApp      com.whatsapp\n - YT Music   com.google.android.apps.youtube.music\n")
     assert [a["pkg"] for a in apps] == ["com.whatsapp", "com.google.android.apps.youtube.music", "com.android.settings"]
@@ -212,10 +195,6 @@ def run(argv, done=None):
 
     p.communicate_utf8_async(None, None, finish)
     return p
-
-
-def stop(proc):
-    proc.force_exit() if WIN else proc.send_signal(15)
 
 
 def last_error(out):
@@ -328,7 +307,7 @@ def style_css(dark):
   --sidebar-bg-color: {t['bg']}; --success-color: {t['ok']}; --warning-color: {t['warn']}; --error-color: {t['bad']};
   --destructive-bg-color: {t['bad']};
 }}
-window, dialog, popover {{ font-family: "{s['sans']}", "Noto Sans Bengali", sans-serif; }}
+window, dialog, popover {{ font-family: "{s['sans']}", "Noto Sans Bengali", "Nirmala UI", sans-serif; }}
 .mono, .numeric, .big, .lbig, .when, .count, .keycap {{ font-family: "{s['mono']}", monospace; }}
 list.boxed-list, .card {{ border-radius: {s['r'] - 4}px; }}
 """
@@ -881,7 +860,7 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
         self.settings = load_settings()
         self.pending = {}  # debounced refresh callbacks by name
         self.mirror_proc = None
-        self.cam_proc = None
+        self.cam, self.cam_busy = None, False
         self.syncing = False
         self.threads = {}  # thread id -> latest message dict
         self.messages = {}  # thread id -> {uid: message}
@@ -3385,7 +3364,7 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
         self.cam_btn = Gtk.Button(label="Start camera", css_classes=["pill", "suggested-action"])
         self.cam_btn.connect("clicked", lambda *_: self.toggle_camera())
         bar.append(self.cam_btn)
-        lens = self.segmented([("0", "Front", "ph-user-symbolic"), ("1", "Back", "ph-camera-rotate-symbolic")],
+        lens = self.lens = self.segmented([("0", "Front", "ph-user-symbolic"), ("1", "Back", "ph-camera-rotate-symbolic")],
                               lambda k: self.cam_set("cam_facing", int(k)))
         lens.select(str(self.settings["cam_facing"]))
         bar.append(lens)
@@ -3412,7 +3391,7 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
             seg.select(str(self.settings[key]))
             row.append(seg)
             pic.append(row)
-        pic.append(Gtk.Label(label="Changes restart the camera if it's on", css_classes=["faint", "small"], xalign=0))
+        pic.append(Gtk.Label(label="Changes show at once", css_classes=["faint", "small"], xalign=0))
         side.append(pic)
 
         v = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, css_classes=["pcard"])
@@ -3431,7 +3410,6 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
         v.append(self.v4l_copy)
         side.append(v)
         root.append(side)
-        self.cam_preview = None
         self.refresh_webcam()
         return root
 
@@ -3439,100 +3417,72 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
         if self.settings.get(key) == value:
             return
         self.save(key, value)
-        if self.cam_proc:  # apply now: restart with the new settings
-            self.cam_restart = True
-            stop(self.cam_proc)
+        if self.cam:
+            self.cam.set(int(CAM_ROT[self.settings["cam_rot"]]), self.settings["cam_mirror"], **self.cam_want())
 
     def refresh_webcam(self):
-        dev = loopback_device()
+        dev = camera.driver()
         if dev:
-            self.cam_hint.set_label(f"Video-call apps can pick “Phone Camera” ({dev}) while it's on.")
-            self.v4l_title.set_label("Virtual camera ready")
-            self.v4l_sub.set_label(f"Video-call apps see the phone as {dev}")
+            self.cam_hint.set_label(f"In Zoom, Teams, Meet or any other app, pick “{dev if WIN else 'Phone Camera'}” as the camera.")
+            self.v4l_title.set_label("Ready for video calls")
+            self.v4l_sub.set_label(f"Pick “{dev}” as the camera in the app. It shows the phone while this page's camera is on" if WIN else
+                                   f"Video-call apps see the phone as {dev}")
+        elif WIN:
+            self.cam_hint.set_label("The picture shows here. For video calls, install Orbit Link again: its camera is missing.")
+            self.v4l_title.set_label("Orbit Link Camera isn't installed")
+            self.v4l_sub.set_label("Run the installer again to add it")
         else:
             self.cam_hint.set_label("The picture shows here. To use it in video calls too, set up the "
                                     "virtual camera on the right.")
             self.v4l_title.set_label("Virtual camera not set up (one time, needs your password)")
             self.v4l_sub.set_label("sudo dnf install akmod-v4l2loopback && sudo modprobe v4l2loopback "
                                    "exclusive_caps=1 card_label=\"Phone Camera\"")
-        self.v4l_copy.set_visible(not dev)
-        self.cam_btn.set_label("Stop camera" if self.cam_proc else "Start camera")
-        (self.cam_btn.remove_css_class if self.cam_proc else self.cam_btn.add_css_class)("suggested-action")
-        (self.cam_btn.add_css_class if self.cam_proc else self.cam_btn.remove_css_class)("destructive-action")
-        if not self.cam_proc:
-            self.stop_preview()
-
-    def start_preview(self, fifo):
-        """Play the camera pipe in the page. The read end opens without waiting for scrcpy, and a spare write end
-        we hold keeps reads blocking (not ending) until scrcpy starts writing."""
-        try:
-            gi.require_version("Gst", "1.0")
-            from gi.repository import Gst
-            Gst.init(None)
-            rfd = os.open(fifo, os.O_RDONLY | os.O_NONBLOCK)
-            self.cam_hold = os.open(fifo, os.O_WRONLY | os.O_NONBLOCK)
-            os.set_blocking(rfd, True)
-            self.cam_preview = Gst.parse_launch(f"fdsrc fd={rfd} ! matroskademux ! decodebin ! videoconvert ! "
-                                                "gtk4paintablesink name=sink sync=false")
-            self.cam_rfd = rfd
-            self.cam_pic.set_paintable(self.cam_preview.get_by_name("sink").get_property("paintable"))
-            self.cam_preview.set_state(Gst.State.PLAYING)
-            self.cam_stage.set_visible_child_name("live")
-        except (GLib.Error, ValueError, ImportError, AttributeError, OSError) as e:
-            self.cam_preview = None
-            self.toast(f"No preview: {e}")
-
-    def stop_preview(self):
-        if self.cam_preview:
-            from gi.repository import Gst
-            self.cam_preview.set_state(Gst.State.NULL)
-            self.cam_preview = None
-            for fd in (getattr(self, "cam_hold", None), getattr(self, "cam_rfd", None)):
-                if fd is not None:
-                    try:
-                        os.close(fd)
-                    except OSError:
-                        pass
-            self.cam_hold = self.cam_rfd = None
-        self.cam_stage.set_visible_child_name("idle")
+        self.v4l_copy.set_visible(not dev and not WIN)
+        self.cam_btn.set_label("Stop camera" if self.cam else "Start camera")
+        (self.cam_btn.remove_css_class if self.cam else self.cam_btn.add_css_class)("suggested-action")
+        (self.cam_btn.add_css_class if self.cam else self.cam_btn.remove_css_class)("destructive-action")
 
     def toggle_camera(self):
-        if self.cam_proc:
-            stop(self.cam_proc)
+        """The phone's camera over Orbit Link's own link (camera.py): on this page, and in video calls."""
+        if self.cam:
+            return self.cam.stop()
+        if not self.ph["online"]:
+            return self.toast("Open Orbit Link on the phone first")
+        cam = self.cam = camera.Camera(self.cam_picture, lambda e: GLib.idle_add(self.cam_state, e))
+        cam.set(int(CAM_ROT[self.settings["cam_rot"]]), self.settings["cam_mirror"])
+        cam.start(**self.cam_want())
+        self.toast("Look at your phone")
+        self.refresh_webcam()
+
+    def cam_want(self):
+        return {"facing": self.settings["cam_facing"], "max": CAM_SIZE[self.settings["cam_size"]][1], "zoom": CAM_ZOOM[self.settings["cam_zoom"]][1]}
+
+    def cam_picture(self, yuv):
+        """On the camera's own thread. A window that's busy or hidden skips pictures; the video call still gets them all."""
+        if self.cam_busy:
             return
+        self.cam_busy = True
+        tex = camera.texture(yuv)
 
-        def go(serial):
-            if not serial:
-                return
-            dev = loopback_device()
-            # no extra window: scrcpy streams into a pipe, and the page's box plays it
-            fifo = os.path.join(place.RUN_DIR, "cam.mkv")
-            if os.path.exists(fifo):
-                os.remove(fifo)
-            # without GStreamer's GTK 4 sink (e.g. Ubuntu 24.04) the camera opens in scrcpy's own window instead
-            inline = system.gst_has("gtk4paintablesink", "matroskademux")
-            if inline:
-                os.mkfifo(fifo, 0o600)
-                argv = ["scrcpy", "-s", serial, "--no-window", f"--record={fifo}", "--record-format=mkv"]
-            else:
-                argv = ["scrcpy", "-s", serial, "--window-title", "Phone camera"]
-            argv += cam_args(self.settings)
-            if dev:
-                argv += [f"--v4l2-sink={dev}"]
+        def show():
+            self.cam_busy = False
+            if self.cam:
+                self.cam_pic.set_paintable(tex)
+                self.cam_stage.set_visible_child_name("live")
+            return False
+        GLib.idle_add(show)
 
-            def ended(ok, out):
-                self.cam_proc = None
-                self.refresh_webcam()
-                if getattr(self, "cam_restart", False):
-                    self.cam_restart = False
-                    return self.toggle_camera()
-                if not ok and not WIN and "SIGTERM" not in out and "terminated" not in out.lower():
-                    self.toast(f"Camera: {last_error(out)}")
-            self.cam_proc = run(argv, ended)
+    def cam_state(self, e):
+        if e.get("state") == "off":
+            self.cam, self.cam_busy = None, False
+            self.cam_stage.set_visible_child_name("idle")
+            if e.get("why"):
+                self.toast(e["why"])
             self.refresh_webcam()
-            if inline:
-                self.start_preview(fifo)
-        self.with_adb(go)
+        elif e.get("state") == "on" and "front" in e:  # changed on the phone
+            self.lens.select("0" if e["front"] else "1")
+            self.save("cam_facing", 0 if e["front"] else 1)
+        return False
 
     # ---------- settings ----------
     def build_settings(self):
@@ -3563,7 +3513,7 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
         modes.add(wash)
         page.add(modes)
         g = Adw.PreferencesGroup(title="Mirroring", description="The phone's screen opens over Orbit Link's own link: "
-                                 "the phone asks “Start now?” each time. Apps in their own windows and the webcam use "
+                                 "the phone asks “Start now?” each time. Apps in their own windows use "
                                  "wireless debugging (scrcpy)")
         q = Adw.ComboRow(title="Quality", model=Gtk.StringList.new([n for n, _ in QUALITY]),
                          subtitle="Lower uses less CPU and Wi-Fi")

@@ -158,7 +158,8 @@ class ScreenActivity : ComponentActivity() {
                 try {
                     c.connect()
                 } catch (e: Exception) {
-                    status = e.message ?: "Couldn't reach the laptop's screen"
+                    status = if (e is java.net.SocketException || e is java.net.SocketTimeoutException) "Couldn't reach the computer's screen. Are both on the same Wi-Fi? On a Windows PC: Orbit Link → Settings → Setup guide checks what's in the way"
+                    else e.message ?: "Couldn't reach the computer's screen"
                     return@thread
                 }
                 if (isDestroyed) { c.close(); return@thread }  // closed while connecting: don't leave it running

@@ -51,3 +51,18 @@ class MirrorTest {
         assertEquals("abc" to 0, edit("abc", 0, 0, "", true))
     }
 }
+
+class CameraTest {
+    @org.junit.Test fun standsUpright() {  // the usual sensors: back 90, front 270
+        val eq = { a: Int, b: Int -> org.junit.Assert.assertEquals(a, b) }
+        eq(90, upright(90, 0, false)); eq(0, upright(90, 90, false)); eq(180, upright(90, 270, false))
+        eq(270, upright(270, 0, true)); eq(0, upright(270, 90, true)); eq(180, upright(270, 270, true))
+    }
+
+    @org.junit.Test fun picksWide() {
+        val s = listOf(1920 to 1080, 1440 to 1080, 1280 to 720, 960 to 720, 640 to 480)
+        org.junit.Assert.assertEquals(1280 to 720, cameraSize(s, 1280))
+        org.junit.Assert.assertEquals(1920 to 1080, cameraSize(s, 1920))
+        org.junit.Assert.assertEquals(640 to 480, cameraSize(s, 640))
+    }
+}

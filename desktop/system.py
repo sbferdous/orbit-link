@@ -214,8 +214,11 @@ def windows_checks():
                  {"kind": "service"})]
     rule = ok_run("netsh", "advfirewall", "firewall", "show", "rule", f"name={RULE}")
     out.append(check("firewall", "Windows firewall", rule, "Lets your phone in on private networks" if rule else "May keep the phone out", {"kind": "firewall"}))
+    public = [ln.strip() for ln in out_run("powershell", "-NoProfile", "-Command", "Get-NetConnectionProfile | ? NetworkCategory -eq Public | % Name").splitlines() if ln.strip()]
+    out.append(check("network", "Your network", not public, "Private: your phone can reach this PC" if not public else
+                     f"Windows treats “{public[0]}” as a public place, so it keeps your phone out. At home, make it private", {"kind": "network"}))
     v = scrcpy_version()
-    out.append(check("scrcpy", "Phone apps in windows, and the webcam", v >= SCRCPY_MIN,
+    out.append(check("scrcpy", "Phone apps in windows", v >= SCRCPY_MIN,
                      f"scrcpy {'.'.join(map(str, v))}" if v else "One small download (scrcpy)", {"kind": "scrcpy"}, "feature"))
     try:
         with open(os.path.join(CONF_DIR, "devices.json")) as f:
@@ -304,15 +307,23 @@ def checks():
 
 
 # ---------------- fixing ----------------
+def as_admin(script):
+    """Runs PowerShell with Windows' own "Do you want to allow…" question. Encoded: no quoting to get wrong."""
+    import base64
+    code = base64.b64encode(script.encode("utf-16-le")).decode()
+    return ["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command",
+            f"Start-Process powershell -Verb RunAs -WindowStyle Hidden -Wait -ArgumentList '-NoProfile','-EncodedCommand','{code}'"]
+
+
 def fix_argv(fix, rel=None):
     """The command that applies a fix; root ones go through pkexec. None for fixes the window handles itself."""
     if WIN:
-        prog = os.path.join(os.path.dirname(sys.executable), "OrbitLink.exe")
-        rule = (f'advfirewall firewall add rule name="{RULE}" dir=in action=allow program="{prog}" profile=private,domain enable=yes')
-        # Start-Process -Verb RunAs is Windows' own "Do you want to allow…" question
-        return {"service": [sys.executable, "--service"],
-                "firewall": ["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", f"Start-Process netsh -Verb RunAs -WindowStyle Hidden -Wait -ArgumentList '{rule}'"]
-                }.get(fix["kind"])
+        folder = os.path.dirname(sys.executable)
+        rules = "; ".join([f"netsh advfirewall firewall delete rule name='{RULE}'"] + [
+            f"netsh advfirewall firewall add rule name='{RULE}' dir=in action={do} program='{os.path.join(folder, exe)}' profile={where} enable=yes"
+            for exe in ("OrbitLink.exe", "orbit-engine.exe") for do, where in (("allow", "private,domain"), ("block", "public"))])
+        return {"service": [sys.executable, "--service"], "firewall": as_admin(rules),
+                "network": as_admin("Get-NetConnectionProfile | Set-NetConnectionProfile -NetworkCategory Private")}.get(fix["kind"])
     fam = family(rel or os_release())
     kind = fix["kind"]
     if kind == "packages":
@@ -339,8 +350,8 @@ def fix_argv(fix, rel=None):
 
 def fix_all_argv(fixes, rel=None):
     """All root fixes as ONE pkexec call (one password prompt): packages first, then the rest."""
-    if WIN:
-        return next((fix_argv(f) for f in fixes if f["kind"] == "firewall"), None)
+    if WIN:  # shortcut: one question from Windows for each; the firewall is the installer's job, so there's rarely more than one
+        return next((fix_argv(f) for f in fixes if f["kind"] in ("network", "firewall")), None)
     fam = family(rel or os_release())
     pkgs = [p for f in fixes if f["kind"] == "packages" for p in f["packages"]]
     parts = []

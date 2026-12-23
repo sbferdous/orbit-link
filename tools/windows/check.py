@@ -209,13 +209,13 @@ def _():
 @check("files: browse, make, and secrets stay hidden")
 def _():
     win('New-Item -Force -ItemType Directory "$HOME\\orbit test" | Out-Null; "x" | Set-Content "$HOME\\orbit test\\a.txt"; New-Item -Force -ItemType Directory "$HOME\\.ssh" | Out-Null')
-    r = p.ask(t="lfiles", path="")
-    names = [x["name"] for x in r["items"]] if "items" in r else [x["name"] for x in r.get("files", [])]
-    hidden = p.ask(t="lfiles", path="", hidden=True)
-    hn = [x["name"] for x in hidden.get("items") or hidden.get("files", [])]
+    home = p.ask(t="lfiles", path="")["home"]
+    r = p.ask(t="lfiles", path=home)
+    names = [x["name"] for x in r["items"]]
+    hn = [x["name"] for x in p.ask(t="lfiles", path=home, hidden=True)["items"]]
     inside = p.ask(t="lfiles", path=r["home"] + "\\orbit test")
-    app = p.ask(t="lfiles", path=r["home"] + "\\AppData")
-    return "orbit test" in names and "Desktop" in names and ".ssh" not in hn and "a.txt" in json.dumps(inside) and not app.get("ok"), (names, inside.get("ok"), app.get("msg"))
+    app = p.ask(t="lpull", paths=[home + "\\AppData\\Roaming\\Orbit Link\\devices.json"])
+    return "orbit test" in names and "Desktop" in names and not p.ask(t="lpull", paths=[home + "\\.ssh"]).get("ok") and "a.txt" in json.dumps(inside) and not app.get("ok"), (names, inside.get("ok"), app.get("msg"))
 
 
 @check("notes: save on the phone, there on the PC")
@@ -283,6 +283,19 @@ def _():
     return s["ok"] and bad
 
 
+@check("music: shown, its cover, paused and played from the phone")
+def _():
+    m = p.ask(t="stats")["media"]
+    if not m:
+        return True, "nothing plays: open something that does to check this one"
+    art = p.ask(t="lapart", art=m["art"])
+    a = p.ask(t="media", player=m["player"], a="PlayPause")
+    time.sleep(1.5)
+    now = p.ask(t="stats")["media"]["status"]
+    p.ask(t="media", player=m["player"], a="PlayPause")
+    return a["ok"] and now != m["status"] and len(art["data"]) > 300, (m["title"], m["status"], now, len(art["data"]))
+
+
 @check("pen tablet: Windows sees a real pen draw")
 def _():
     win(r'''Start-Process mspaint; sleep 5''', 60)
@@ -310,4 +323,5 @@ def _():
 
 
 print(f"{sum(results)} of {len(results)} ok")
-sys.exit(0 if all(results) else 1)
+if __name__ == "__main__":
+    sys.exit(0 if all(results) else 1)

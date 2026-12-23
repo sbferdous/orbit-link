@@ -387,6 +387,7 @@ def selftest():
             assert (await hub.relay(A, bad))["ok"] is False and len(b.got) == n
         await hub.relay(A, {"t": "ring", "peer": "bbb", "id": 10})
         r = b.got[-1]["rid"]
+        assert not await hub.event("media", {"t": "media", "player": "x", "a": "PlayPause"}, a) and not A.media  # for the computer's music
         await hub.event("ack", {"re": r, "ok": False}, a)  # A answering its own question to B: ignored
         assert r in hub.relays
         await hub.event("ack", {"re": r, "ok": True}, b)
@@ -1432,6 +1433,10 @@ RELAYED = {"ring", "ring_stop", "phone_stats", "clip_set", "share_text", "sms_th
 MIRROR_HEAD = b"mirrorscreen"  # where a file chunk has its id
 
 
+def camera_ask(m):
+    return {"t": "camera", "on": True, "facing": int(bool(m.get("facing"))), "max": int(m.get("max", 1280)), "zoom": max(1, min(4, float(m.get("zoom", 1))))}
+
+
 def mirror_frame(kind, data):
     """To the mirror window: J (JSON) or V (one H.264 picture), a 4-byte length, the bytes."""
     return kind + len(data).to_bytes(4, "big") + data
@@ -2027,7 +2032,7 @@ class Hub:
                 fut.set_result(m)
             return True
         if t == "mirror":
-            self.mirror_event({k: m.get(k) for k in ("state", "w", "h", "touch", "why")})
+            self.mirror_event({k: m.get(k) for k in ("state", "w", "h", "touch", "why", "turn", "front") if k in m})
             return True
         if t == "phone":
             old = p.card()
@@ -2078,7 +2083,7 @@ class Hub:
         elif t == "notif_gone":
             if p.notifs.pop(clip(m.get("key"), 300), None) and shown:
                 await self.broadcast({"t": "notif_gone", "key": clip(m.get("key"), 300)})
-        elif t == "media":
+        elif t == "media" and "a" not in m:  # what the phone plays ("a": a button for this computer's music, see dispatch)
             art_id = clip(m.get("art_id"), 40)
             if m.get("art") and shown:  # sent only when the cover changes; one cover file, for the phone shown
                 try:
@@ -2171,13 +2176,14 @@ class Hub:
 
     async def mirror_session(self, m, reader, writer):
         """One window showing the phone's screen. Frames go down; touch and keys come up as JSON lines. The phone
-        captures only as long as this connection is open."""
+        captures only as long as this connection is open. {"t": "camera"}: its camera instead, the same way."""
+        cam = m.get("t") == "camera"
         if self.mirror:
-            writer.write(mirror_frame(b"J", b'{"state": "off", "why": "The phone\'s screen is already open in another window"}'))
+            writer.write(mirror_frame(b"J", b'{"state": "off", "why": "The phone\'s screen or camera is already open here. Close that first"}'))
             return
         self.mirror = writer
         try:
-            r = await self.ask({"t": "mirror", "on": True, "max": int(m.get("max", 1600)), "fps": int(m.get("fps", 60))})
+            r = await self.ask(camera_ask(m) if cam else {"t": "mirror", "on": True, "max": int(m.get("max", 1600)), "fps": int(m.get("fps", 60))})
             if not r.get("ok"):
                 why = r.get("msg") or "The phone couldn't share its screen"
                 return self.mirror_event({"state": "off", "why": "Update Orbit Link on the phone first"
@@ -2190,10 +2196,12 @@ class Hub:
                     continue
                 if self.ws and e.get("t") in ("touch", "nav", "type"):
                     await self.ws.send(json.dumps(e))
+                elif cam and self.ws and e.get("t") == "camera":  # other settings while it runs
+                    await self.ask(camera_ask(e))
         finally:
             self.mirror = None
             if self.ws:
-                await self.ws.send(json.dumps({"t": "mirror", "on": False, "rid": 0}))  # nobody waits for the answer
+                await self.ws.send(json.dumps({"t": "camera" if cam else "mirror", "on": False, "rid": 0}))  # nobody waits for the answer
 
     def chunk(self, fid, data, by=None):
         f = self.incoming.get(fid)
@@ -2245,7 +2253,7 @@ class Hub:
                     m = json.loads(line)
                 except ValueError:
                     continue
-                if m.get("t") == "mirror":  # from here on this connection carries video, not events
+                if m.get("t") in ("mirror", "camera"):  # from here on this connection carries video, not events
                     self.locals.discard(writer)
                     return await self.mirror_session(m, reader, writer)
                 try:
@@ -2284,7 +2292,7 @@ class Hub:
         if t == "note_image_put":  # a picture the window picked, for a note
             return await asyncio.to_thread(store_note_image, str(m.get("path", "")))
         if t == "lapart":
-            return {"ok": True, **await self.server.laptop.media_art(m.get("id"))}
+            return {"ok": True, **await self.server.laptop.media_art(m.get("art"))}
         if t == "use_phone":
             return await self.use(str(m.get("phone", "")))
         if t == "snapshot":
@@ -2616,7 +2624,7 @@ class Server:
         elif t == "note_image":  # the phone has only the hash of a picture in a note
             return {"t": "note_image", **read_note_image(m.get("sha"))}
         elif t == "lapart":
-            return {"t": "lapart", **await self.laptop.media_art(m.get("id"))}
+            return {"t": "lapart", **await self.laptop.media_art(m.get("art"))}  # ("id" is the request's own number)
         elif t == "media" and m.get("a") == "seek":
             player = str(m.get("player", ""))
             try:

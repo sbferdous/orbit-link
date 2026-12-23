@@ -29,9 +29,15 @@ fn main() {
             let (_held, taken) = mutex();
             if taken { return }
             let py = code.join("orbitd.py");
+            // what the service prints, for when something doesn't work: %APPDATA%\Orbit Link\service.log, a megabyte at most
+            let dir = std::env::var_os("ORBIT_CONFIG").map(std::path::PathBuf::from).or_else(|| std::env::var_os("APPDATA").map(|a| Path::new(&a).join("Orbit Link"))).unwrap_or_default();
+            let _ = std::fs::create_dir_all(&dir);
+            let log = dir.join("service.log");
+            if std::fs::metadata(&log).is_ok_and(|m| m.len() > 1 << 20) { let _ = std::fs::rename(&log, dir.join("service.old.log")); }
+            let to = || std::fs::OpenOptions::new().append(true).create(true).open(&log).map(std::process::Stdio::from).unwrap_or(std::process::Stdio::null());
             loop {
                 let t = std::time::Instant::now();
-                let r = std::process::Command::new(&exe).args(["-I", py.to_str().unwrap()]).creation_flags(0x0800_0000).status();
+                let r = std::process::Command::new(&exe).args(["-I", py.to_str().unwrap()]).stdout(to()).stderr(to()).creation_flags(0x0800_0000).status();
                 match r { Ok(s) if s.code() == Some(0) => return, _ => {} } // 0: quit from the tray
                 std::thread::sleep(std::time::Duration::from_secs(if t.elapsed().as_secs() < 10 { 10 } else { 1 }));
             }

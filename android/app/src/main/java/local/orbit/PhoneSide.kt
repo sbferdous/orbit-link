@@ -569,6 +569,7 @@ object PhoneSide {
             "hotspot" -> PhoneControls.hotspotPrompt()
             "adb_wifi" -> PhoneControls.adbWifi()
             "mirror" -> Mirror.request(app, m)
+            "camera" -> Webcam.request(app, m)
             "gallery" -> PhoneControls.gallery(m.optInt("n", 12), m.optInt("offset").coerceAtLeast(0), m.optString("album"))
             "albums" -> PhoneControls.albums()
             "contact_photos" -> PhoneControls.contactPhotos(m.optJSONArray("numbers"))

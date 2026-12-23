@@ -1,0 +1,24 @@
+# Orbit Link Camera: the camera that Zoom, Teams, Chrome and other apps can pick on Windows. A DirectShow source filter
+# (works on Windows 10 and 11) that shows what the Webcam page puts in shared memory (desktop/camera.py).
+[package]
+name = "orbit-camera"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+crate-type = ["cdylib"]
+name = "orbit_camera"
+
+[target.'cfg(windows)'.dependencies]
+windows-core = "0.61"
+windows = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Media", "Win32_Media_DirectShow", "Win32_Media_KernelStreaming",
+  "Win32_Media_MediaFoundation", "Win32_Security", "Win32_System_Com", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Registry",
+  "Win32_System_SystemServices"] }
+
+[profile.release]
+opt-level = 2
+lto = true
+panic = "abort"
+strip = true
+
+[workspace]

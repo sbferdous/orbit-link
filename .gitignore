@@ -22,4 +22,5 @@ android/app/src/main/java/uniffi/
 desktop/orbit_core.py
 desktop/liborbit_core.so
 engine/target/
+engine/camera/target/
 desktop/orbit_core.dll

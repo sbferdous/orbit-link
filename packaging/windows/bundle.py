@@ -84,6 +84,7 @@ def main(root, engine, core, out):
     # Orbit Link itself
     for e in ("OrbitLink.exe", "orbit-engine.exe"):
         cp(os.path.join(engine, e), os.path.join(b, e))
+    cp(os.path.join(TOP, "engine", "camera", "target", *(("x86_64-pc-windows-gnullvm",) if os.name != "nt" else ()), "release", "orbit_camera.dll"), os.path.join(out, "camera", "orbit_camera.dll"))
     shutil.copytree(os.path.join(TOP, "desktop"), os.path.join(out, "desktop"), ignore=lambda _d, n: [x for x in n if x == "__pycache__" or x.endswith(".so")])
     cp(core, os.path.join(out, "desktop", "orbit_core.dll"))
     shutil.copytree(os.path.join(TOP, "assets"), os.path.join(out, "assets"))
