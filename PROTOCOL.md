@@ -76,7 +76,7 @@ Field details live in the handlers: `desktop/orbitd.py` (`Server.handler`, `Hub`
 | `sleep_in` | `{min}`: puts the computer to sleep after that many minutes; 0 cancels |
 | `sound` / `mic` / `output` | Controls panel: `{mic: {pct, muted}, outputs: [{id, name, on}]}`; `mic {v}` or `{mute}`; `output {sink}` picks where sound comes out |
 | `apps`, `launch`, `appicon`, `icon` | List and open the computer's apps |
-| `commands`, `command_save`, `command_delete`, `run` | Your command buttons |
+| `commands`, `command_save`, `command_delete {cmd}`, `run {cmd}` | Your command buttons |
 | `stats`, `top`, `kill`, `monitor`, `subscribe`, `unsubscribe` | CPU/RAM monitor and processes (`subscribe` starts a stats stream every 2 s, while the phone app is on screen; `unsubscribe` stops it) |
 | `insomnia`, `awake`, `hotspot` | Caffeine Mode (stay awake with the lid closed), joining the phone's hotspot |
 | `screen` | Phone as a second screen |

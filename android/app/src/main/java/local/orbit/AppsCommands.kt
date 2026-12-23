@@ -312,7 +312,7 @@ private fun CommandEditor(start: JSONObject, close: () -> Unit) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (!isNew) TextButton(onClick = {
                     busy = true
-                    OrbitLink.request(JSONObject().put("t", "command_delete").put("id", start.optString("id")), ::done)
+                    OrbitLink.request(JSONObject().put("t", "command_delete").put("cmd", start.optString("id")), ::done)
                 }, enabled = !busy) { Text("Delete", color = Orbit.Bad) }
                 Spacer(Modifier.weight(1f))
                 TextButton(onClick = close) { Text("Cancel") }

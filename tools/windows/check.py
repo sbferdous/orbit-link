@@ -223,8 +223,11 @@ def _():
     p.ask(t="note_save", note={"id": "wintest", "title": "From Windows test", "text": "ঘ", "time": int(time.time())})
     r = p.ask(t="notes")
     kept = win('[IO.File]::ReadAllText(' + CONF + '\\notes.json")')
-    p.ask(t="note_delete", id="wintest")
-    return "From Windows test" in json.dumps(r) and "From Windows test" in kept, ""
+    for n in r["notes"]:
+        if n.get("title") == "From Windows test":
+            p.ask(t="note_delete", id=n["id"])
+    gone = "From Windows test" not in json.dumps(p.ask(t="notes"))
+    return "From Windows test" in json.dumps(r) and "From Windows test" in kept and gone, ""
 
 
 @check("commands: run one with an answer; screenshot lands in Pictures")
@@ -232,11 +235,11 @@ def _():
     c = {"id": "verx", "name": "Version", "icon": "terminal", "cmd": "ver"}
     p.ask(t="command_save", command=c)
     r = p.ask(t="run", cmd="verx")
-    p.ask(t="command_delete", id="verx")
+    left = p.ask(t="command_delete", cmd="verx")["commands"]
     before = win('(Get-ChildItem "$([Environment]::GetFolderPath(\'MyPictures\'))" -Recurse -Filter *.png).Count')
     s = p.ask(t="run", cmd="screenshot")
     after = win('(Get-ChildItem "$([Environment]::GetFolderPath(\'MyPictures\'))" -Recurse -Filter *.png).Count')
-    return r["ok"] and "Windows" in r["msg"] and s["ok"] and int(after) == int(before) + 1, (r, s, before, after)
+    return not any(c["id"] == "verx" for c in left) and r["ok"] and "Windows" in r["msg"] and s["ok"] and int(after) == int(before) + 1, (r, s, before, after)
 
 
 @check("Caffeine Mode: Windows says it is kept awake, then not")
@@ -253,14 +256,14 @@ def _():
 
 @check("end a program from the monitor")
 def _():
-    win("Start-Process notepad; sleep 2")
+    win("Start-Process charmap; sleep 2")
     r = p.ask(t="top")
     time.sleep(1)
-    pid = int(win("(Get-Process notepad | select -first 1).Id"))
+    pid = int(win("(Get-Process charmap | select -first 1).Id"))
     k = p.ask(t="kill", pid=pid)
     time.sleep(1)
     system = p.ask(t="kill", pid=int(win("(Get-Process lsass).Id")))  # not ours
-    return k["ok"] and win("(Get-Process notepad -ErrorAction SilentlyContinue).Count") in ("0", "") and not system["ok"], (k, system)
+    return k["ok"] and win("(Get-Process charmap -ErrorAction SilentlyContinue).Count") in ("0", "") and not system["ok"], (k, system)
 
 
 @check("see the PC's screen: password, TLS, a full picture")

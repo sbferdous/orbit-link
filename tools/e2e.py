@@ -620,6 +620,10 @@ def main():
             check("whiteboard: a line drawn on the phone is on the laptop's board", on_laptop)
             p.adb("logcat", "-c")
             wb.ask(t="board_clear")
+            for pts in ([[.1, .1, 1], [.2, .2, 1]], [[.3, .3, 1]]):
+                w.ask(t="board_ink", stroke="mouse-1", dev="laptop", c="ink", w=.004, tool="pen", pts=pts, done=len(pts) == 1)
+            mine = [s for s in w.ask(t="board")["strokes"] if s["id"] == "mouse-1"]
+            check("whiteboard: a line drawn on the laptop stays one line", len(mine) == 1 and len(mine[0]["pts"]) == 3)
             check("whiteboard: clearing it on the laptop clears the phone's", until(lambda: "board_clear" in p.adb(
                 "logcat", "-d", "-s", "OrbitBoard", text=True).stdout, 10))
             wb.close()
@@ -683,7 +687,7 @@ def main():
         finally:
             svc.terminate()
             rest = svc.communicate()[0]
-            if len(results) < 54 or not all(results):
+            if len(results) < 55 or not all(results):
                 log.seek(0)
                 print("--- service\n" + rest[-3000:] + log.read()[-3000:])
                 print("--- phone's screen\n" + " | ".join(re.findall(r'text="([^"]+)"', p.screen_text())))

@@ -43,3 +43,13 @@ class UptimeTest {
         org.junit.Assert.assertEquals("3" to "days on", upFor(3 * 86_400 + 9))
     }
 }
+
+/** A request's "id" is its own number (OrbitLink.request sets it), so nothing may travel under that name. */
+class RequestIdTest {
+    @org.junit.Test fun nobodyUsesIt() {
+        val bad = java.io.File("src/main/java").walk().filter { it.extension == "kt" }.flatMap { f ->
+            f.readLines().filter { Regex("""\b(request|act)\(.*put\("id",""").containsMatchIn(it) && "Core.request" !in it }.map { "${f.name}: ${it.trim()}" }
+        }.toList()
+        org.junit.Assert.assertEquals(emptyList<String>(), bad)
+    }
+}

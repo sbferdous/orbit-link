@@ -134,7 +134,7 @@ def pickup_items(clips, media, now):
 def clean_ink(m):
     """A piece of a whiteboard stroke from a device: its id, who drew it, colour, width, tool, and new points
     [x, y, pressure], each 0..1 over the board. None when it isn't one."""
-    sid = str(m.get("id", ""))[:48]
+    sid = str(m.get("stroke") or m.get("id", ""))[:48]  # ("id" is the request's own number when the window asks)
     pts = []
     for q in (m.get("pts") or [])[:INK_MAX] if isinstance(m.get("pts"), list) else []:
         try:
@@ -568,6 +568,7 @@ def selftest():
         ("Web Content (x)", "S", 23, 99)
     hrs = battery_hours([(1000, 50.4, 2), (4000, 60, 1), (9000, 80, 2), (9100, 0, 0)], 10800, 4)
     assert hrs == [None, [50, False], [60, True], [80, False]], hrs
+    assert clean_ink({"id": 7, "stroke": "mine", "pts": [[0, 0, 1]], "dev": "d", "c": "ink", "w": 0.004, "tool": "pen"})["id"] == "mine"
     assert busy_hours({"1": [90, 3], "3": [10, 1]}, 3 * 3600 + 5, 4) == [None, [30, False], None, [10, False]]
     sinks = parse_sinks("Audio\n ├─ Sinks:\n │      51. Cannon HD Audio HDMI 3 Output [vol: 1.00]\n │  *   54. Cannon HD Audio Speaker [vol: 1.25 MUTED]\n"
                         " │  \n ├─ Sources:\n │  *   56. Cannon HD Audio Mic [vol: 1.00]\n")
@@ -2681,7 +2682,7 @@ class Server:
         elif t == "commands":
             return {"t": "commands", "commands": self.commands()}
         elif t in ("command_save", "command_delete"):  # the paired phone edits the laptop's list; the laptop is told
-            cmds = [c for c in self.commands() if c["id"] != (m.get("id") if t == "command_delete" else None)]
+            cmds = [c for c in self.commands() if c["id"] != (m.get("cmd") if t == "command_delete" else None)]
             if t == "command_save":
                 new = clean_command(m.get("command"), {c["id"] for c in cmds})
                 if not new:

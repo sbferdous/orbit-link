@@ -181,7 +181,7 @@ class Board(Gtk.Overlay):
         """Every 60 ms the new points go out, so the others see the line grow."""
         if self.cur and (self.pending or done):
             s = self.cur
-            self.request({"t": "board_ink", **{k: s[k] for k in ("id", "dev", "c", "w", "tool")}, "pts": self.pending,
+            self.request({"t": "board_ink", "stroke": s["id"], **{k: s[k] for k in ("dev", "c", "w", "tool")}, "pts": self.pending,
                           "done": done})
             self.pending = []
         return True

@@ -268,6 +268,7 @@ class Link:
             if cb:
                 cb({"ok": False, "msg": place.OFF})
             return
+        assert "id" not in msg, "a request's id is its own number: name yours something else"
         self.ids += 1
         if cb:
             self.cbs[self.ids] = cb
