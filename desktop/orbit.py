@@ -1030,8 +1030,9 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
         cur = self.stack.get_visible_child_name()
         for n, word in self.tab_names.items():
             word.set_reveal_child(n == cur or not self.tight)
-        if short != self.short:
-            self.short = short
+        was, self.short = self.short, short
+        self.show_banner()
+        if short != was:
             (self.add_css_class if short > 1 else self.remove_css_class)("short")
             for m in ("top", "bottom"):
                 getattr(self.md_body, f"set_margin_{m}")(9 if short > 1 else 16)
@@ -1085,8 +1086,14 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
         self.gallery_count, self.gallery_album, self.gallery_done, self.gallery_ids = 0, "", False, set()
         self.show_page(self.stack.get_visible_child_name() or "home")
 
+    def show_banner(self):
+        """"Not connected", above every page. Not on a short screen's Home: it says so twice already, and every line counts."""
+        said = self.short > 1 and self.daemon_up and self.stack.get_visible_child_name() == "home"
+        self.banner.set_revealed(not self.ph["online"] and not said)
+
     def show_page(self, name):
         self.stack.set_visible_child_name(name)
+        self.show_banner()
         for n, word in self.tab_names.items():
             word.set_reveal_child(n == name or not self.tight)
         if not self.tabs[name].get_active():
@@ -2172,7 +2179,7 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
         reachable = bool(ph["online"])
         name = tidy_name(ph["name"]) or "Phone"
         self.banner.set_title(place.OFF if not self.daemon_up else "Phone not connected. Open Orbit Link on the phone, on the same Wi-Fi")
-        self.banner.set_revealed(not reachable)
+        self.show_banner()
         self.live_dot.set_css_classes(["live-dot"] + ([] if reachable else ["off"]))
         self.pill_label.set_label(f"Live link · {ph['ip']}" if reachable else "No link")
         self.h_name.set_label(name)
