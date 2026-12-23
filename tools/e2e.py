@@ -564,6 +564,19 @@ def main():
             m.close()
             check("screen: closing the window stops the capture", until(
                 lambda: "MirrorService}" not in p.adb("shell", "dumpsys", "activity", "services", p.PKG, text=True).stdout))
+            sys.path.insert(0, os.path.join(ROOT, "desktop"))
+            import camera
+            dial = camera.place.dial
+            camera.place.dial, camera.driver = lambda: dial(sock), lambda: None  # the test's service; no virtual camera needed
+            p.adb("shell", "pm", "grant", p.PKG, "android.permission.CAMERA")
+            p.adb("shell", "am", "start", "-W", "-n", f"{p.PKG}/local.orbit.MainActivity")
+            time.sleep(2)
+            seen, said = [], []
+            cam = camera.Camera(lambda yuv: seen.append(yuv[0].size), said.append)
+            cam.start(facing=0, max=1280, zoom=1)
+            check("webcam: the phone's camera arrives upright", until(lambda: len(seen) > 5, 40) and seen[-1][1] > seen[-1][0])
+            cam.stop()
+            check("webcam: stopping it here closes it on the phone", until(lambda: "webcam while this page" not in p.screen_text(), 15))
             p.adb("shell", "am", "start", "-W", "-n", f"{p.PKG}/local.orbit.MainActivity")
             time.sleep(2)
             no_freeze_box()
@@ -670,7 +683,7 @@ def main():
         finally:
             svc.terminate()
             rest = svc.communicate()[0]
-            if len(results) < 52 or not all(results):
+            if len(results) < 54 or not all(results):
                 log.seek(0)
                 print("--- service\n" + rest[-3000:] + log.read()[-3000:])
                 print("--- phone's screen\n" + " | ".join(re.findall(r'text="([^"]+)"', p.screen_text())))

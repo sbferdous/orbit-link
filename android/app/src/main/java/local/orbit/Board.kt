@@ -139,7 +139,7 @@ fun BoardScreen(close: () -> Unit, mode: (String) -> Unit) {
 private fun Board(modifier: Modifier, me: String, tool: String, colour: String) {
     val shape = RoundedCornerShape(16.dp)
     Canvas(modifier.clip(shape).background(Orbit.Surface).border(1.dp, Orbit.Line, shape)
-        .semantics { contentDescription = "Whiteboard: what you draw shows on the laptop" }
+        .semantics { contentDescription = "Whiteboard: what you draw shows on the computer" }
         .pointerInput(tool, colour) {
             awaitPointerEventScope {
                 while (true) {

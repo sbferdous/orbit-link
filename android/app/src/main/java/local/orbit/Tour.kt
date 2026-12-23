@@ -45,20 +45,20 @@ import kotlinx.coroutines.launch
 private data class Slide(val icon: ImageVector, val title: String, val text: String)
 
 private val SLIDES = listOf(
-    Slide(Icons.Rounded.Dashboard, "Your laptop at a glance",
-        "Home shows the laptop with its wallpaper, battery and state. Lock it, put it to sleep, mute it or control what's playing."),
-    Slide(Icons.Rounded.Notifications, "Your phone on the laptop",
-        "Notifications, texts, calls, photos and the clipboard show up in Orbit Link on the laptop. Reply from the keyboard."),
+    Slide(Icons.Rounded.Dashboard, "Your computer at a glance",
+        "Home shows the computer with its wallpaper, battery and state. Lock it, put it to sleep, mute it or control what's playing."),
+    Slide(Icons.Rounded.Notifications, "Your phone on the computer",
+        "Notifications, texts, calls, photos and the clipboard show up in Orbit Link on the computer. Reply from the keyboard."),
     Slide(Icons.Rounded.Mouse, "A touchpad and keyboard",
-        "Touchpad turns this phone into the laptop's mouse and keyboard, from across the room."),
-    Slide(Icons.Rounded.Speed, "What the laptop is doing",
-        "The icons under the laptop on Home change the panel: battery, system, music, controls, notes. Tap System for the full monitor."),
-    Slide(Icons.Rounded.Apps, "Laptop apps and your own buttons",
-        "Open the laptop's apps from here. In Commands, make buttons for anything: a command, a website, an app."),
+        "Touchpad turns this phone into the computer's mouse and keyboard, from across the room."),
+    Slide(Icons.Rounded.Speed, "What the computer is doing",
+        "The icons under the computer on Home change the panel: battery, system, music, controls, notes. Tap System for the full monitor."),
+    Slide(Icons.Rounded.Apps, "Its apps and your own buttons",
+        "Open the computer's apps from here. In Commands, make buttons for anything: a command, a website, an app."),
     Slide(Icons.Rounded.Coffee, "Caffeine Mode",
-        "In Home's drawer of shortcuts: keep the laptop awake with the lid closed. Hold it to use this phone's hotspot too."),
+        "In Home's drawer of shortcuts: keep the computer awake with the lid closed. Hold it to use this phone's hotspot too."),
     Slide(Icons.Rounded.Share, "Send anything",
-        "Share → Orbit Link sends files and links to the laptop. Notes on Home can be edited on both sides."),
+        "Share → Orbit Link sends files and links to the computer. Notes on Home can be edited on both sides."),
 )
 
 /** A swipeable look at what the app does: once after pairing, and from Settings → Feature tour. */

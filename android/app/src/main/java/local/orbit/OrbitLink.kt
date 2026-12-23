@@ -205,7 +205,7 @@ object OrbitLink {
                     LinkService.start(app)
                 } else {
                     state.value = LinkState.Unpaired
-                    done(false, "The code was wrong or expired. Make a new one on the laptop.")
+                    done(false, "The code was wrong or expired. Make a new one on the computer.")
                 }
             }
 
@@ -391,7 +391,7 @@ object OrbitLink {
                 notes.value = m.optJSONArray("notes").objects()
                 Clock.notes(notes.value)
                 notes.value.firstOrNull { it.optString("id") == m.optString("fresh") }?.let {
-                    PhoneSide.alert("Note from your laptop", it.optString("title").ifBlank { it.optString("text") })
+                    PhoneSide.alert("Note from your computer", it.optString("title").ifBlank { it.optString("text") })
                 }
             }
             "file_begin", "file_chunk", "file_end" -> PhoneSide.fileEvent(m)
@@ -403,7 +403,7 @@ object OrbitLink {
                 val cb = synchronized(pending) { pending.remove(m.optInt("id", -1)) }
                 cb?.invoke(m)
                 if (cb == null && m.optString("t") == "ack" && !m.optBoolean("ok", true)) {
-                    toast.value = m.optString("msg").ifEmpty { "The laptop couldn't do that" }
+                    toast.value = m.optString("msg").ifEmpty { "The computer couldn't do that" }
                 }
             }
         }
@@ -542,7 +542,7 @@ object OrbitLink {
     }
 
     fun act(m: JSONObject, ok: String? = null) = request(m) { r ->
-        toast.value = if (r.optBoolean("ok", true)) ok else r.optString("msg").ifEmpty { "The laptop couldn't do that" }
+        toast.value = if (r.optBoolean("ok", true)) ok else r.optString("msg").ifEmpty { "The computer couldn't do that" }
     }
 
     fun icon(name: String) {
@@ -589,7 +589,7 @@ object OrbitLink {
         if (!force && prefs().getString("wall_hash", "") == hash) return
         request(JSONObject().put("t", "wallpaper").put("data", Base64.encodeToString(bytes, Base64.NO_WRAP))) { r ->
             if (r.optBoolean("ok")) prefs().edit { putString("wall_hash", hash) }
-            if (force) toast.value = if (r.optBoolean("ok")) "Wallpaper sent" else "Laptop refused the image"
+            if (force) toast.value = if (r.optBoolean("ok")) "Wallpaper sent" else "The computer refused the image"
         }
     }
 

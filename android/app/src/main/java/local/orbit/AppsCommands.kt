@@ -95,11 +95,11 @@ fun AppsScreen() {
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
         OutlinedTextField(
             value = q, onValueChange = { q = it }, singleLine = true, modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
-            leadingIcon = { Icon(Icons.Rounded.Search, null) }, placeholder = { Text("Search laptop apps") },
+            leadingIcon = { Icon(Icons.Rounded.Search, null) }, placeholder = { Text("Search its apps") },
             shape = RoundedCornerShape(18.dp),
         )
         Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf(true to "Open on phone", false to "Open on laptop").forEach { (phone, label) ->
+            listOf(true to "Open on phone", false to "Open on computer").forEach { (phone, label) ->
                 Pill(Modifier.weight(1f), if (phone) Icons.Rounded.PhoneAndroid else Icons.Rounded.Laptop, label, primary = onPhone == phone) {
                     onPhone = phone; prefs.edit().putBoolean("apps_on_phone", phone).apply()
                 }
@@ -153,9 +153,9 @@ private data class Kind(val id: String, val label: String, val field: String, va
 
 private val KINDS = listOf(
     Kind("shell", "Command", "Command", "Runs quietly; you get a note when it's done", "terminal"),
-    Kind("terminal", "Terminal", "Command", "Opens a terminal on the laptop and runs it there", "code"),
-    Kind("url", "Website", "Address", "Opens in the laptop's browser", "language"),
-    Kind("app", "App", "App", "Opens a laptop app", "apps"),
+    Kind("terminal", "Terminal", "Command", "Opens a terminal on the computer and runs it there", "code"),
+    Kind("url", "Website", "Address", "Opens in the computer's browser", "language"),
+    Kind("app", "App", "App", "Opens a computer app", "apps"),
 )
 
 /** One tap fills the editor with something useful to start from. */
@@ -215,7 +215,7 @@ fun CommandsScreen() {
         AlertDialog(
             onDismissRequest = { confirm = null },
             title = { Text("${c.optString("name")}?") },
-            text = { Text("This runs on the laptop right away.") },
+            text = { Text("This runs on the computer right away.") },
             confirmButton = { TextButton(onClick = { run(c); confirm = null }) { Text(c.optString("name"), color = Orbit.Bad) } },
             dismissButton = { TextButton(onClick = { confirm = null }) { Text("Cancel") } },
             containerColor = Orbit.Surface,
@@ -243,7 +243,7 @@ private fun CommandEditor(start: JSONObject, close: () -> Unit) {
             OrbitLink.commands.value = r.optJSONArray("commands").objects()
             haptic.performHapticFeedback(HapticFeedbackType.Confirm)
             close()
-        } else OrbitLink.toast.value = r.optString("msg").ifEmpty { "The laptop couldn't save that" }
+        } else OrbitLink.toast.value = r.optString("msg").ifEmpty { "The computer couldn't save that" }
     }
     ModalBottomSheet(onDismissRequest = close, containerColor = Orbit.Surface) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)
@@ -328,7 +328,7 @@ private fun CommandEditor(start: JSONObject, close: () -> Unit) {
                     },
                 ) { Text("Save") }
             }
-            if (kind != "url" && kind != "app") Text("It runs as you on the laptop, so it can do anything you can.",
+            if (kind != "url" && kind != "app") Text("It runs as you on the computer, so it can do anything you can.",
                 color = Orbit.Dim, style = MaterialTheme.typography.labelSmall)
         }
     }

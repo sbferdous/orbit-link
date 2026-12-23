@@ -291,7 +291,7 @@ private fun PairScreen() {
         Text("Welcome to Orbit Link", style = MaterialTheme.typography.headlineMedium)
         Spacer(Modifier.height(8.dp))
         Text(
-            "On the laptop open Orbit Link → Settings → Pair phone, then scan the code.",
+            "On the computer open Orbit Link → Settings → Pair phone, then scan the code.",
             color = Orbit.Dim, textAlign = TextAlign.Center,
         )
         Spacer(Modifier.height(28.dp))
@@ -343,8 +343,8 @@ private fun SettingsSheet(openTour: () -> Unit, onDismiss: () -> Unit) {
             }
             if (OrbitLink.canReadWallpaper()) {
                 ListItem(
-                    headlineContent = { Text("Send wallpaper to laptop") },
-                    supportingContent = { Text("Shown on the phone card in Orbit Link on the laptop") },
+                    headlineContent = { Text("Send wallpaper to the computer") },
+                    supportingContent = { Text("Shown on the phone card in Orbit Link on the computer") },
                     leadingContent = { BadgeIcon(Icons.Rounded.Wallpaper) }, colors = colors,
                     modifier = Modifier.clip(RoundedCornerShape(16.dp)).clickableRow { OrbitLink.sendWallpaper() },
                 )
@@ -376,7 +376,7 @@ private fun SettingsSheet(openTour: () -> Unit, onDismiss: () -> Unit) {
             LaunchedEffect(Unit) { DeskSetup.load(ctx) }
             Text("A tap on the clock opens", Modifier.padding(start = 16.dp, bottom = 8.dp), style = MaterialTheme.typography.titleSmall)
             Choice(DeskSetup.AFTER, DeskSetup.after) { DeskSetup.after(ctx, it) }
-            Text(when (DeskSetup.after) { "deck" -> "Two knobs and a page of buttons for the laptop"; "shelf" -> "The clock stays big, with a row of cards under it"; else -> "Music, battery and more beside the clock" },
+            Text(when (DeskSetup.after) { "deck" -> "Two knobs and a page of buttons for the computer"; "shelf" -> "The clock stays big, with a row of cards under it"; else -> "Music, battery and more beside the clock" },
                 Modifier.padding(start = 16.dp, top = 8.dp), color = Orbit.Dim, style = MaterialTheme.typography.bodySmall)
             ListItem(headlineContent = { Text("Red in the dark") }, supportingContent = { Text("The clock turns dim red when the lights go out") }, colors = colors,
                 trailingContent = { androidx.compose.material3.Switch(DeskSetup.red, { DeskSetup.red(ctx, it) }) })
@@ -395,7 +395,7 @@ private fun SettingsSheet(openTour: () -> Unit, onDismiss: () -> Unit) {
             Section("Phone features")
             PhoneFeatures(colors)
             ListItem(
-                headlineContent = { Text("Forget this laptop", color = Orbit.Bad) },
+                headlineContent = { Text("Forget this computer", color = Orbit.Bad) },
                 supportingContent = { Text("You'll need to scan a new code to connect again") },
                 leadingContent = { BadgeIcon(Icons.Rounded.LinkOff, Orbit.Bad) }, colors = colors,
                 modifier = Modifier.clip(RoundedCornerShape(16.dp)).clickableRow { OrbitLink.forget(); onDismiss() },
@@ -517,7 +517,7 @@ private fun PhoneFeatures(colors: androidx.compose.material3.ListItemColors) {
             modifier = Modifier.clip(RoundedCornerShape(16.dp)).clickableRow { if (!ok) onClick() },
         )
 
-    Feature(Icons.Rounded.Notifications, "Notifications on the laptop", "Needs notification access. $restricted",
+    Feature(Icons.Rounded.Notifications, "Notifications on the computer", "Needs notification access. $restricted",
         tick >= 0 && PhoneSide.listenerEnabled()) {
         ctx.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
     }
@@ -526,12 +526,12 @@ private fun PhoneFeatures(colors: androidx.compose.material3.ListItemColors) {
         "screen. It does nothing at other times. Turn on Orbit Link in the list that opens. $restricted", control) {
         ctx.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
     }
-    Feature(Icons.Rounded.Sms, "Text messages on the laptop", "Read and send SMS, show contact names",
+    Feature(Icons.Rounded.Sms, "Text messages on the computer", "Read and send SMS, show contact names",
         has(Manifest.permission.READ_SMS, Manifest.permission.SEND_SMS, Manifest.permission.READ_CONTACTS)) {
         ask.launch(arrayOf(Manifest.permission.READ_SMS, Manifest.permission.SEND_SMS, Manifest.permission.RECEIVE_SMS,
             Manifest.permission.READ_CONTACTS))
     }
-    Feature(Icons.Rounded.PhotoLibrary, "Photos on the laptop", "Your newest photos and screenshots on the laptop's Home",
+    Feature(Icons.Rounded.PhotoLibrary, "Photos on the computer", "Your newest photos and screenshots on the computer's Home",
         has(PhoneControls.PHOTOS)) {
         ask.launch(arrayOf(PhoneControls.PHOTOS))
     }
@@ -557,7 +557,7 @@ private fun PhoneFeatures(colors: androidx.compose.material3.ListItemColors) {
             modifier = Modifier.clip(RoundedCornerShape(16.dp)).clickableRow { turn(!on) },
         )
     }
-    Feature(Icons.Rounded.Call, "Calls on the laptop", "Recent and missed calls, call back from the laptop",
+    Feature(Icons.Rounded.Call, "Calls on the computer", "Recent and missed calls, call back from the computer",
         has(Manifest.permission.READ_CALL_LOG, Manifest.permission.CALL_PHONE)) {
         ask.launch(arrayOf(Manifest.permission.READ_CALL_LOG, Manifest.permission.CALL_PHONE))
     }
@@ -572,10 +572,10 @@ private fun PhoneFeatures(colors: androidx.compose.material3.ListItemColors) {
         trailingContent = { androidx.compose.material3.Switch(shares, { shares = it; Peers.setShares(ctx, it) }) },
         modifier = Modifier.clip(RoundedCornerShape(16.dp)).clickableRow { shares = !shares; Peers.setShares(ctx, shares) },
     )
-    Feature(Icons.Rounded.SignalCellularAlt, "Network type", "Show LTE / 5G on the laptop", has(Manifest.permission.READ_PHONE_STATE)) {
+    Feature(Icons.Rounded.SignalCellularAlt, "Network type", "Show LTE / 5G on the computer", has(Manifest.permission.READ_PHONE_STATE)) {
         ask.launch(arrayOf(Manifest.permission.READ_PHONE_STATE))
     }
-    Feature(Icons.Rounded.NotificationsActive, "Alerts from the laptop", "Battery warnings, received files, find my phone",
+    Feature(Icons.Rounded.NotificationsActive, "Alerts from the computer", "Battery warnings, received files, find my phone",
         android.os.Build.VERSION.SDK_INT < 33 || has(Manifest.permission.POST_NOTIFICATIONS)) {  // a runtime permission only from 13
         ask.launch(arrayOf(Manifest.permission.POST_NOTIFICATIONS))
     }
@@ -595,7 +595,7 @@ private fun PhoneFeatures(colors: androidx.compose.material3.ListItemColors) {
     var clip by remember { mutableStateOf(prefs.getBoolean("clip_auto", true)) }
     ListItem(
         headlineContent = { Text("Share clipboard") },
-        supportingContent = { Text("Send what you copied to the laptop when you open Orbit Link") },
+        supportingContent = { Text("Send what you copied to the computer when you open Orbit Link") },
         leadingContent = { BadgeIcon(Icons.Rounded.ContentPaste) }, colors = colors,
         trailingContent = {
             androidx.compose.material3.Switch(clip, onCheckedChange = { clip = it; prefs.edit().putBoolean("clip_auto", it).apply() })

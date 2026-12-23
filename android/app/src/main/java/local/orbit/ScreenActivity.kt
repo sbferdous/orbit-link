@@ -149,10 +149,10 @@ class ScreenActivity : ComponentActivity() {
             }
             launched = inApp
             if (viewing && !r.optBoolean("viewing")) {
-                status = r.optString("error").ifEmpty { "Couldn't show the laptop's screen" }; return@request
+                status = r.optString("error").ifEmpty { "Couldn't show the computer's screen" }; return@request
             }
             if (!viewing && !inApp && !r.optBoolean("on")) { status = "The second screen is off. Turn it on from Home."; return@request }
-            val tls = OrbitLink.pinnedTls() ?: run { status = "Pair with the laptop first"; return@request }
+            val tls = OrbitLink.pinnedTls() ?: run { status = "Pair with the computer first"; return@request }
             thread(name = "rfb") {
                 val c = Rfb(OrbitLink.host(), r.optInt("port", 47393), r.optString("user"), r.optString("password"), tls)
                 try {
@@ -195,7 +195,7 @@ class ScreenActivity : ComponentActivity() {
     }
 
     private fun screenDo(m: JSONObject) = OrbitLink.request(m.put("t", "screen")) { r ->
-        if (!r.optBoolean("ok")) OrbitLink.toast.value = r.optString("error").ifEmpty { "The laptop couldn't do that" }
+        if (!r.optBoolean("ok")) OrbitLink.toast.value = r.optString("error").ifEmpty { "The computer couldn't do that" }
     }
 
     private fun showPad(on: Boolean) {
@@ -232,7 +232,7 @@ class ScreenActivity : ComponentActivity() {
                     if (adjusting) "Done adjusting" else "Move and resize the controls", adjusting) { adjusting = !adjusting }
                 Tool(Icons.Rounded.Keyboard, "Keyboard") { fb.keyboard() }
                 if (!viewing && !inApp) Tool(Icons.Rounded.Terminal, "Open a terminal here") { screenDo(JSONObject().put("do", "terminal")) }
-                if (!viewing && !inApp) Tool(Icons.AutoMirrored.Rounded.OpenInNew, "Move the laptop's window here") { screenDo(JSONObject().put("do", "move")) }
+                if (!viewing && !inApp) Tool(Icons.AutoMirrored.Rounded.OpenInNew, "Move the computer's window here") { screenDo(JSONObject().put("do", "move")) }
                 if (!viewing && !inApp) Tool(Icons.Rounded.TextFields, "Text size") {
                     val next = mapOf("S" to "M", "M" to "L", "L" to "S")[layout.optString("text", "M")] ?: "M"
                     layout.put("text", next)

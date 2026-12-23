@@ -440,7 +440,7 @@ object PhoneControls {
     fun hotspotPrompt(): JSONObject {
         val tether = Intent().setComponent(ComponentName("com.android.settings", "com.android.settings.TetherSettings"))
         val target = if (tether.resolveActivity(app.packageManager) != null) tether else Intent(Settings.ACTION_WIRELESS_SETTINGS)
-        return show(target, "Turn on the hotspot for your laptop", "Tap, then switch Wi-Fi hotspot on")
+        return show(target, "Turn on the hotspot for your computer", "Tap, then switch Wi-Fi hotspot on")
     }
 
     /** Puts one of the phone's screens in front, asked from the computer. Android lets an app do that from the background

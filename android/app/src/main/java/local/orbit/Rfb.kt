@@ -54,14 +54,14 @@ class Rfb(
         val n = i.readUnsignedByte()
         if (n == 0) throw IOException(reason(i))
         val types = ByteArray(n).also { i.readFully(it) }.map { it.toInt() and 0xff }
-        if (19 !in types) throw IOException("The laptop's screen sharing doesn't offer encryption")
+        if (19 !in types) throw IOException("The computer's screen sharing doesn't offer encryption")
         o.writeByte(19); o.flush()
         i.readUnsignedByte(); i.readUnsignedByte() // VeNCrypt 0.2
         o.writeByte(0); o.writeByte(2); o.flush()
         if (i.readUnsignedByte() != 0) throw IOException("VeNCrypt version refused")
         val k = i.readUnsignedByte()
         val subs = (0 until k).map { i.readInt() }
-        if (262 !in subs) throw IOException("The laptop doesn't offer certificate login")
+        if (262 !in subs) throw IOException("The computer doesn't offer certificate login")
         o.writeInt(262); o.flush()
         if (i.readUnsignedByte() != 1) throw IOException("Certificate login refused")
         val s = tls.socketFactory.createSocket(raw, host, port, true) as SSLSocket
@@ -71,7 +71,7 @@ class Rfb(
         o = DataOutputStream(BufferedOutputStream(s.outputStream))
         val u = user.toByteArray(); val p = password.toByteArray()
         o.writeInt(u.size); o.writeInt(p.size); o.write(u); o.write(p); o.flush()
-        if (i.readInt() != 0) throw IOException("The laptop refused the password; turn the second screen off and on")
+        if (i.readInt() != 0) throw IOException("The computer refused the password; turn the second screen off and on")
         o.writeByte(1); o.flush() // shared
         width = i.readUnsignedShort(); height = i.readUnsignedShort()
         i.skipBytes(16)

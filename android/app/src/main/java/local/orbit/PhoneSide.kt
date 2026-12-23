@@ -62,7 +62,7 @@ object PhoneSide {
         Clock.init(app)
         val nm = app.getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(NotificationChannel(CH_LINK, "Connection", NotificationManager.IMPORTANCE_MIN))
-        nm.createNotificationChannel(NotificationChannel(CH_ALERT, "From the laptop", NotificationManager.IMPORTANCE_DEFAULT))
+        nm.createNotificationChannel(NotificationChannel(CH_ALERT, "From the computer", NotificationManager.IMPORTANCE_DEFAULT))
         nm.createNotificationChannel(NotificationChannel(CH_RING, "Find my phone", NotificationManager.IMPORTANCE_HIGH))
     }
 
@@ -393,7 +393,7 @@ object PhoneSide {
         val stop = PendingIntent.getService(app, 1, Intent(app, LinkService::class.java).setAction(LinkService.STOP_RING),
             PendingIntent.FLAG_IMMUTABLE)
         notify(7, Notification.Builder(app, CH_RING).setSmallIcon(R.drawable.ic_stat_orbit)
-            .setContentTitle("Your laptop is looking for this phone").setContentText("Tap to stop ringing")
+            .setContentTitle("Your computer is looking for this phone").setContentText("Tap to stop ringing")
             .setContentIntent(stop).setDeleteIntent(stop).setOngoing(true).build())
     }
 
@@ -434,7 +434,7 @@ object PhoneSide {
 
     private fun setClip(text: String) {
         lastClip = text
-        main.post { app.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("From laptop", text)) }
+        main.post { app.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("From the computer", text)) }
     }
 
     // ---------------- files ----------------

@@ -176,7 +176,7 @@ private fun Laptop(width: androidx.compose.ui.unit.Dp, wall: android.graphics.Bi
                 .border(1.dp, Color(0xFF3A3D42), LID).padding(6.dp),
         ) {
             val shape = RoundedCornerShape(4.dp)
-            if (wall != null) Image(wall.asImageBitmap(), "The laptop's wallpaper", Modifier.fillMaxSize().clip(shape),
+            if (wall != null) Image(wall.asImageBitmap(), "The computer's wallpaper", Modifier.fillMaxSize().clip(shape),
                 contentScale = ContentScale.Crop)
             else Box(Modifier.fillMaxSize().clip(shape).background(Orbit.SurfaceHigh))
         }

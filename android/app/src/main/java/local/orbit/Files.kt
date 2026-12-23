@@ -199,7 +199,7 @@ fun FilesScreen() {
         item {
             Card(Modifier.fillMaxWidth()) {
                 Column {
-                    Text("Send to the laptop", style = MaterialTheme.typography.titleSmall)
+                    Text("Send to the computer", style = MaterialTheme.typography.titleSmall)
                     Text("Into ${here.substringAfterLast('/').ifEmpty { "Downloads/Orbit" }}", color = Orbit.Dim,
                         style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Spacer(Modifier.height(12.dp))
@@ -254,7 +254,7 @@ fun FilesScreen() {
             Pill(Modifier.weight(2f), Icons.Rounded.Download, "Get ${picked.size} to phone", primary = true) {
                 OrbitLink.request(JSONObject().put("t", "lpull").put("paths", JSONArray(picked.toList()))) { r ->
                     OrbitLink.toast.value = if (r.optBoolean("ok")) "Getting ${r.optInt("n")} files · Download/Orbit"
-                    else r.optString("msg").ifEmpty { "The laptop couldn't send those" }
+                    else r.optString("msg").ifEmpty { "The computer couldn't send those" }
                 }
                 picked = emptySet()
             }

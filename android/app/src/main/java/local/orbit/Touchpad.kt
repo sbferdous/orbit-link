@@ -153,7 +153,7 @@ fun TouchpadScreen() {
                 text = if (new.text.length > 40) TextFieldValue(new.text.takeLast(20), TextRange(20)) else new
             },
             modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp),
-            leadingIcon = { Icon(Icons.Rounded.Keyboard, null) }, placeholder = { Text("Type on the laptop") },
+            leadingIcon = { Icon(Icons.Rounded.Keyboard, null) }, placeholder = { Text("Type on the computer") },
             singleLine = true,
         )
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {

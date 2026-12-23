@@ -96,7 +96,7 @@ fun MonitorScreen() {
                 Icon(if (paused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause, if (paused) "Resume" else "Pause", tint = Orbit.Dim)
             }
         }
-        if (s == null) { Text("Asking the laptop…", color = Orbit.Dim); return@Column }
+        if (s == null) { Text("Asking the computer…", color = Orbit.Dim); return@Column }
 
         Card(Modifier.fillMaxWidth()) {
             Column {

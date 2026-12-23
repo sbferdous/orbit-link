@@ -153,7 +153,7 @@ private fun PenScreen(close: () -> Unit, mode: (String) -> Unit) {
                 .border(1.dp, Orbit.Line, RoundedCornerShape(16.dp)), contentAlignment = Alignment.Center) {
                 Box(Modifier.padding(11.dp).aspectRatio(aspect, matchHeightConstraintsFirst = true)
                     .clip(RoundedCornerShape(8.dp)).background(Orbit.Navy).border(1.5.dp, Orbit.Line, RoundedCornerShape(8.dp))
-                    .semantics { contentDescription = "Drawing area: the laptop's screen" }
+                    .semantics { contentDescription = "Drawing area: the computer's screen" }
                     .pointerInput(penOnly, eraser) {
                         awaitPointerEventScope {
                             while (true) {
@@ -183,7 +183,7 @@ private fun PenScreen(close: () -> Unit, mode: (String) -> Unit) {
                         }
                     },
                     contentAlignment = Alignment.Center) {
-                    Text("Draw here: this box is the laptop's screen\nA stylus hovering moves the pointer",
+                    Text("Draw here: this box is the computer's screen\nA stylus hovering moves the pointer",
                         color = Orbit.Text.copy(alpha = .3f), style = MaterialTheme.typography.labelMedium,
                         textAlign = androidx.compose.ui.text.style.TextAlign.Center)
                 }

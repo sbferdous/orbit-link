@@ -251,7 +251,7 @@ fun DashboardScreen(openMonitor: () -> Unit, openScreen: () -> Unit) {
         Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
             CircularProgressIndicator(color = Orbit.Violet)
             Spacer(Modifier.height(12.dp))
-            Text("Waiting for the laptop…", color = soft)
+            Text("Waiting for the computer…", color = soft)
         }
         return
     }
@@ -395,7 +395,7 @@ internal fun rememberPower(): Power {
         val was = mode
         mode = m
         OrbitLink.request(JSONObject().put("t", "power_mode").put("mode", m)) { r ->
-            if (!r.optBoolean("ok")) { mode = was; OrbitLink.toast.value = r.optString("msg").ifEmpty { "The laptop couldn't change its power mode" } }
+            if (!r.optBoolean("ok")) { mode = was; OrbitLink.toast.value = r.optString("msg").ifEmpty { "The computer couldn't change its power mode" } }
         }
     }
 }
@@ -576,7 +576,7 @@ internal fun LoadChart(modifier: Modifier) {
 @Composable
 private fun SystemPanel(openMonitor: () -> Unit) {
     val t = rememberTop()
-    if (t == null) { Text("Asking the laptop…", color = soft); return }
+    if (t == null) { Text("Asking the computer…", color = soft); return }
     Column(Modifier.fillMaxSize().clickable(remember { androidx.compose.foundation.interaction.MutableInteractionSource() }, null,
         onClickLabel = "Open the full monitor", onClick = openMonitor), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(Modifier.fillMaxWidth()) {
@@ -633,7 +633,7 @@ internal fun MusicPanel(m: JSONObject?) {
         Box(Modifier.fillMaxWidth().weight(1f).clickable(remember { androidx.compose.foundation.interaction.MutableInteractionSource() }, null,
             enabled = song.has, onClickLabel = "Open the player") { full = true }, contentAlignment = Alignment.CenterStart) {
             when {
-                !song.has -> Text("Nothing playing. Start something on the laptop and it shows here.", color = soft)
+                !song.has -> Text("Nothing playing. Start something on the computer and it shows here.", color = soft)
                 f != null && f.synced.isNotEmpty() -> LyricStage(f.synced, song.now, Modifier.fillMaxSize())
                 !song.allowed -> Column {
                     Text("See the words as the song plays?", style = MaterialTheme.typography.titleMedium)
@@ -656,7 +656,7 @@ internal fun MusicPanel(m: JSONObject?) {
             }
             Column(Modifier.weight(1f).padding(start = 11.dp)) {
                 Text(if (song.has) m!!.optString("title") else "Nothing playing", style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(if (song.has) m!!.optString("artist").ifEmpty { player.removePrefix("org.mpris.MediaPlayer2.").substringBefore('.') } else "on the laptop",
+                Text(if (song.has) m!!.optString("artist").ifEmpty { player.removePrefix("org.mpris.MediaPlayer2.").substringBefore('.') } else "on the computer",
                     color = Orbit.Text.copy(alpha = .65f), style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             IconButton(onClick = { act("Previous") }, enabled = song.has, modifier = Modifier.size(42.dp)) { Icon(Icons.Rounded.SkipPrevious, "Previous") }
@@ -704,7 +704,7 @@ private fun ControlsPanel(st: JSONObject, volumeHere: Boolean, short: Boolean) {
                 Row(Modifier.height(40.dp).clip(RoundedCornerShape(13.dp)).background(Orbit.Text.copy(alpha = if (on) .17f else .06f))
                     .clickable(onClickLabel = "Play sound here") {
                         OrbitLink.request(JSONObject().put("t", "output").put("sink", o.optInt("id"))) { r ->
-                            if (!r.optBoolean("ok")) OrbitLink.toast.value = r.optString("msg").ifEmpty { "The laptop couldn't switch" }
+                            if (!r.optBoolean("ok")) OrbitLink.toast.value = r.optString("msg").ifEmpty { "The computer couldn't switch" }
                             load()
                         }
                     }.semantics { selected = on }.padding(horizontal = 13.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -790,12 +790,12 @@ internal fun shortcuts(st: JSONObject, openMonitor: () -> Unit, openScreen: () -
     var micOff by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { OrbitLink.request(JSONObject().put("t", "sound")) { r -> micOff = r.optJSONObject("mic")?.optBoolean("muted") == true } }
     val files = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-        if (uris.isNotEmpty()) { Transfers.send(uris, ""); OrbitLink.toast.value = "Sending ${uris.size} to the laptop" }
+        if (uris.isNotEmpty()) { Transfers.send(uris, ""); OrbitLink.toast.value = "Sending ${uris.size} to the computer" }
     }
     fun run(id: String, done: String? = null) = OrbitLink.act(JSONObject().put("t", "run").put("cmd", id), done)
     fun caffeine(want: Boolean) {
         awake = want
-        OrbitLink.act(JSONObject().put("t", "insomnia").put("on", want), if (want) "Caffeine Mode on: the laptop stays awake with the lid closed" else "Caffeine Mode off")
+        OrbitLink.act(JSONObject().put("t", "insomnia").put("on", want), if (want) "Caffeine Mode on: the computer stays awake with the lid closed" else "Caffeine Mode off")
     }
     fun hotspot(want: Boolean) {
         hotspot = want
@@ -811,11 +811,11 @@ internal fun shortcuts(st: JSONObject, openMonitor: () -> Unit, openScreen: () -
     fun shot() = run("screenshot", "Screenshot taken")
     val muted = st.optJSONObject("volume")?.optBoolean("muted") == true
     val built = listOf(
-        Shortcut("lock", if (st.optBoolean("locked")) "Locked" else "Lock", Icons.Rounded.Lock, st.optBoolean("locked")) { run("lock", "Laptop locked") },
+        Shortcut("lock", if (st.optBoolean("locked")) "Locked" else "Lock", Icons.Rounded.Lock, st.optBoolean("locked")) { run("lock", "Computer locked") },
         Shortcut("sleep", if (slept && link != LinkState.Online) "Asleep" else "Sleep", Icons.Rounded.Bedtime, slept && link != LinkState.Online) {
-            confirm("Put the laptop to sleep?", "Sleep") { OrbitLink.sleeping.value = true; run("sleep", "Laptop is going to sleep") }
+            confirm("Put the computer to sleep?", "Sleep") { OrbitLink.sleeping.value = true; run("sleep", "The computer is going to sleep") }
         },
-        Shortcut("view", "Screen", Icons.Rounded.ScreenShare, more = listOf("See the laptop's screen" to ::view, "Use as a second screen" to openScreen)) { view() },
+        Shortcut("view", "Screen", Icons.Rounded.ScreenShare, more = listOf("See the computer's screen" to ::view, "Use as a second screen" to openScreen)) { view() },
         Shortcut("screenshot", "Screenshot", Icons.Rounded.Screenshot, more = listOf("Now" to ::shot, "In 3 seconds" to { scope.launch { delay(3000); shot() } })) { shot() },
         Shortcut("caffeine", "Caffeine", Icons.Rounded.Coffee, awake, listOf("Just stay awake" to { caffeine(true) }, "Stay awake on this phone's hotspot" to { caffeine(true); hotspot(true) })) {
             if (awake) { caffeine(false); if (hotspot) hotspot(false) } else caffeine(true)
@@ -846,7 +846,7 @@ private fun Drawer(st: JSONObject, openMonitor: () -> Unit, openScreen: () -> Un
     val all = shortcuts(st, openMonitor, openScreen) { q, yes, act -> ask = Triple(q, yes, act) }
     ask?.let { (q, yes, act) ->
         AlertDialog({ ask = null }, { TextButton({ ask = null; act() }) { Text(yes) } }, dismissButton = { TextButton({ ask = null }) { Text("Cancel") } },
-            title = { Text(q) }, text = if (yes == "Sleep") ({ Text("Orbit Link disconnects until the laptop wakes up.") }) else null, containerColor = Orbit.Surface)
+            title = { Text(q) }, text = if (yes == "Sleep") ({ Text("Orbit Link disconnects until the computer wakes up.") }) else null, containerColor = Orbit.Surface)
     }
     val ctx = LocalContext.current
     val prefs = remember { ctx.getSharedPreferences("orbit", Context.MODE_PRIVATE) }

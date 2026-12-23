@@ -57,7 +57,7 @@ class LinkService : Service() {
     }
 
     private fun note(s: LinkState): Notification {
-        val name = OrbitLink.laptopName.value.ifEmpty { "your laptop" }
+        val name = OrbitLink.laptopName.value.ifEmpty { "your computer" }
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
         return Notification.Builder(this, PhoneSide.CH_LINK).setSmallIcon(R.drawable.ic_stat_orbit)
             .setContentTitle(if (s == LinkState.Online) "Connected to $name" else "Looking for $name…")
@@ -143,20 +143,20 @@ class ShareActivity : Activity() {
         val text = intent.getStringExtra(Intent.EXTRA_TEXT)
         if (!OrbitLink.online) {
             OrbitLink.connect()
-            Toast.makeText(this, "Not connected to the laptop. Open Orbit Link and try again.", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, "Not connected to the computer. Open Orbit Link and try again.", Toast.LENGTH_LONG).show()
             finish(); return
         }
         if (uris.isEmpty() && !text.isNullOrBlank()) {
             OrbitLink.send(JSONObject().put("t", "clip").put("text", text))
-            Toast.makeText(this, "Copied to the laptop's clipboard", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Copied to the computer's clipboard", Toast.LENGTH_SHORT).show()
             finish(); return
         }
-        Toast.makeText(this, "Sending ${uris.size} file${if (uris.size == 1) "" else "s"} to the laptop…", Toast.LENGTH_SHORT).show()
+        Toast.makeText(this, "Sending ${uris.size} file${if (uris.size == 1) "" else "s"} to the computer…", Toast.LENGTH_SHORT).show()
         val ctx = applicationContext
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             val ok = uris.count { runCatching { PhoneSide.sendFile(it) }.getOrDefault(false) }
             withContext(Dispatchers.Main) {
-                Toast.makeText(ctx, if (ok == uris.size) "Sent to the laptop" else "Sent $ok of ${uris.size}", Toast.LENGTH_SHORT).show()
+                Toast.makeText(ctx, if (ok == uris.size) "Sent to the computer" else "Sent $ok of ${uris.size}", Toast.LENGTH_SHORT).show()
                 finish() // stay open (invisible) until done: the read grant on shared files ends with this activity
             }
         }

@@ -288,7 +288,7 @@ private fun DeskScreen(night: Boolean) {
             }
         }) {
             Box(Modifier.offset(x, y).size(cw.coerceAtLeast(1.dp), ch.coerceAtLeast(1.dp)).graphicsLayer {
-                translationX = creep * 3.dp.toPx(); translationY = pull.value + creep * 2.dp.toPx(); clip = true; shape = RoundedCornerShape(round)
+                translationX = creep * 3.dp.toPx(); translationY = pull.value + creep * 2.dp.toPx(); clip = true; shape = RoundedCornerShape(round.coerceAtLeast(0.dp))  // the spring swings a little past square
             }.background(back)) {
                 AnimatedContent(kind, transitionSpec = {
                     (slideInVertically(tween(620, easing = OUT)) { (it * .46f * dir).roundToInt() } + fadeIn(tween(420)) + scaleIn(tween(620, easing = OUT), 1.08f)) togetherWith
@@ -352,7 +352,7 @@ private fun DeskScreen(night: Boolean) {
         val prefs = remember { ctx.getSharedPreferences("orbit", Context.MODE_PRIVATE) }
         var tip by remember { mutableStateOf(prefs.getInt("desk_tips", 0) < 3 && !Demo.on) }
         LaunchedEffect(Unit) { if (tip) { prefs.edit { putInt("desk_tips", prefs.getInt("desk_tips", 0) + 1) }; delay(6000); tip = false } }
-        AnimatedVisibility(tip && !open && !edit, Modifier.align(Alignment.BottomCenter).padding(bottom = 26.dp), enter = fadeIn(), exit = fadeOut(tween(600))) {
+        AnimatedVisibility(tip && !open && !edit, Modifier.align(Alignment.TopCenter).padding(top = 22.dp), enter = fadeIn(), exit = fadeOut(tween(600))) {
             Text("Tap for more · swipe for another clock · hold to change its looks", Modifier.clip(CircleShape).background(Color(0xE6222428)).padding(horizontal = 16.dp, vertical = 9.dp),
                 color = Color(0xFFECECEC), style = MaterialTheme.typography.labelMedium)
         }
@@ -491,7 +491,7 @@ private fun Widget(id: String) {
 }
 
 @Composable
-private fun Away() = Text("The laptop isn't connected.", color = Orbit.Dim, style = MaterialTheme.typography.bodyMedium)
+private fun Away() = Text("The computer isn't connected.", color = Orbit.Dim, style = MaterialTheme.typography.bodyMedium)
 
 /** What's coming: the phone's next alarm (Android tells it without a permission) and notes with a reminder. */
 @Composable
