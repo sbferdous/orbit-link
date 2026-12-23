@@ -40,6 +40,7 @@ CSS = """
 .player .pp image { -gtk-icon-size: 26px; }
 .player .skip image { -gtk-icon-size: 22px; }
 .lyrics, .lyrics > viewport { background: none; }
+.lyrics undershoot { background: none; box-shadow: none; }
 .ly { font-size: 30px; font-weight: 700; letter-spacing: -0.4px; color: alpha(var(--o-ink), 0.28);
       padding: 7px 4px; transition: color 300ms; }
 .ly.past { color: alpha(var(--o-ink), 0.42); }
@@ -193,7 +194,7 @@ class Bars(Gtk.Widget):
     down after a peak. "wave" draws the same bands as a smooth mirrored shape."""
 
     def __init__(self):
-        super().__init__(hexpand=True, height_request=120)
+        super().__init__(hexpand=True)
         self.want = [0.0] * BANDS
         self.now = [0.0] * BANDS  # one per bar drawn: the 32 bands spread over as many thin bars as fit
         self.caps = [0.0] * BANDS
@@ -205,6 +206,9 @@ class Bars(Gtk.Widget):
         self.colors[0].parse("#ff5a1f")
         self.colors[1].parse("#ff9a5a")
         self.tick = 0
+
+    def do_measure(self, orientation, _for_size):
+        return (0, 0, -1, -1) if orientation == Gtk.Orientation.HORIZONTAL else (48, 120, -1, -1)  # low screens: lower bars
 
     def feed(self, bands):
         self.want = [max(0.0, min(1.0, b / 255)) for b in bands[:BANDS]] + [0.0] * (BANDS - len(bands[:BANDS]))
@@ -275,6 +279,15 @@ class Bars(Gtk.Widget):
             snap.append_color(top, Graphene.Rect().init(x, max(0, cy), bw, 3))
 
 
+def stamp(path):
+    """What tells one cover from the next: the service writes every song's cover to the same file."""
+    try:
+        s = os.stat(path)
+    except (OSError, TypeError):
+        return None
+    return path, s.st_mtime_ns, s.st_size
+
+
 def art_colors(path):
     """Two colours from the cover (its top and bottom halves), for the bars and the glow behind the page."""
     try:
@@ -316,6 +329,27 @@ class Glow(Gtk.Widget):
 
 # ---------------- the page ----------------
 
+class Square(Gtk.Widget):
+    """A square as big as there's room for, up to `most`: on a low screen the cover gives way, so the volume and the
+    bars under it stay in the window."""
+
+    def __init__(self, child, least, most):
+        super().__init__()
+        self.child, self.least, self.most = child, least, most
+        child.set_parent(self)
+
+    def do_measure(self, _orientation, _for_size):
+        return self.least, self.most, -1, -1
+
+    def do_size_allocate(self, w, h, _baseline):
+        side = min(w, h, self.most)
+        self.child.allocate(side, side, -1, None)
+
+    def do_dispose(self):
+        if self.child.get_parent():
+            self.child.unparent()
+
+
 class Player(Gtk.Overlay):
     """`act(name)` plays/pauses/skips, `seek(ms)` and `volume(0..100)` reach the phone, `cover(path, w, h)` makes
     a paintable, `settings` is the window's (saved by `save`)."""
@@ -332,11 +366,11 @@ class Player(Gtk.Overlay):
 
         left = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, valign=Gtk.Align.CENTER, width_request=360)
         self.pic = Gtk.Picture(css_classes=["cover"], content_fit=Gtk.ContentFit.COVER, overflow=Gtk.Overflow.HIDDEN,
-                               width_request=340, height_request=340, halign=Gtk.Align.START, can_shrink=True)
-        left.append(self.pic)
+                               can_shrink=True)
+        left.append(Square(self.pic, 160, 340))
         self.title = Gtk.Label(xalign=0, css_classes=["pl-title"], ellipsize=3, margin_top=20, max_width_chars=22)
         self.artist = Gtk.Label(xalign=0, css_classes=["pl-artist"], ellipsize=3, max_width_chars=30)
-        self.source = Gtk.Label(xalign=0, css_classes=["pl-from"], ellipsize=3)
+        self.source = Gtk.Label(xalign=0, css_classes=["pl-from"], ellipsize=3, max_width_chars=30)
         for w in (self.title, self.artist, self.source):
             left.append(w)
         seek = Gtk.Box(spacing=10, margin_top=16)
@@ -360,7 +394,8 @@ class Player(Gtk.Overlay):
         self.vol.set_range(0, 100)
         self.vol.connect("change-value", self.on_volume)
         vol.append(self.vol)
-        vol.append(Gtk.Image(icon_name="ph-speaker-high-symbolic", css_classes=["sub"]))
+        vol.append(Gtk.Image(icon_name="ph-speaker-high-symbolic", css_classes=["sub"], valign=Gtk.Align.END,
+                             margin_bottom=2))
         left.append(vol)
         body.append(left)
 
@@ -450,9 +485,8 @@ class Player(Gtk.Overlay):
         for b in self.btns:
             b.set_sensitive(has)
         art = md.get("art") if has else None
-        if art != self.art or (art and os.path.exists(art) and os.path.getmtime(art) != getattr(self, "art_t", 0)):
-            self.art = art
-            self.art_t = os.path.getmtime(art) if art and os.path.exists(art) else 0
+        if stamp(art) != self.art:
+            self.art = stamp(art)
             self.pic.set_paintable(self.cover(art, 340, 340) if art else None)
             colors = art_colors(art) if art else None
             self.glow.color = colors[0] if colors else None
@@ -516,13 +550,13 @@ class Player(Gtk.Overlay):
         if lines:
             for ms, words in lines:
                 b = Gtk.Button(css_classes=["lyline"], halign=Gtk.Align.START)
-                b.set_child(Gtk.Label(label=words or "♪", xalign=0, wrap=True, css_classes=["ly"], max_width_chars=38))
+                b.set_child(Gtk.Label(label=words or "♪", xalign=0, wrap=True, wrap_mode=2, css_classes=["ly"], max_width_chars=38))
                 b.connect("clicked", lambda _b, t=ms: self.md and self.md.get("seek") and self.seek_to(t))
                 self.ly_box.append(b)
             self.ly_stack.set_visible_child_name("lines")
         elif plain:
             for words in plain.splitlines():
-                self.ly_box.append(Gtk.Label(label=words or " ", xalign=0, wrap=True, css_classes=["ly", "plain"]))
+                self.ly_box.append(Gtk.Label(label=words or " ", xalign=0, wrap=True, wrap_mode=2, css_classes=["ly", "plain"]))
             self.ly_stack.set_visible_child_name("lines")
             self.ly_scroll.get_vadjustment().set_value(0)
 
@@ -596,6 +630,13 @@ def selftest():
     assert lines == [(1000, "one"), (3500, "two"), (10000, "two"), (62250, "three")], lines
     assert [line_at(lines, t) for t in (0, 1000, 3499, 3500, 99999)] == [-1, 0, 0, 1, 3]
     assert line_at([], 5) == -1
+    import tempfile
+    with tempfile.NamedTemporaryFile() as f:  # a new cover in the old file is a new cover
+        first = stamp(f.name)
+        f.write(b"next")
+        f.flush()
+        assert first and stamp(f.name) != first
+    assert stamp("") is None and stamp(None) is None
     assert parse_cava("0;12;255;\n") == [0, 12, 255] and parse_cava("") == []
     assert all(0.04 <= v <= 1 for t in (0, 1.7, 99) for v in pattern(t)) and len(pattern(0)) == BANDS
     print("player selftest ok")

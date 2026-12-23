@@ -10,6 +10,7 @@ import asyncio
 import base64
 import datetime
 import errno
+import functools
 import glob
 import hashlib
 import hmac
@@ -17,6 +18,7 @@ import json
 import os
 import re
 import urllib.parse
+import urllib.request
 import secrets
 import shutil
 import socket
@@ -353,10 +355,66 @@ def selftest():
         reader.feed_data(b'{"t": "phone_stats", "id": 1}\n{"t": "snapshot", "id": 2}\n')
         reader.feed_eof()
         await hub.local_client(reader, Out())
-        return [json.loads(x) for x in Out.lines[1:]]
+        return sorted((json.loads(x) for x in Out.lines[1:]), key=lambda r: r["id"])
     if websockets:
         first, second = asyncio.run(dropped())
         assert first["id"] == 1 and first["ok"] is False and second["id"] == 2
+
+    async def no_queue():  # a phone slow to answer doesn't hold back the window's next request
+        class Slow:
+            async def send(self, m):
+                m = json.loads(m)
+                if "rid" in m:
+                    asyncio.get_running_loop().call_later(.2, hub.waiters[m["rid"]][0].set_result, {"ok": True})
+
+        class Out:
+            lines = []
+            write = lines.append
+
+            async def drain(self):
+                pass
+
+            def close(self):
+                pass
+        hub, reader = Hub(), asyncio.StreamReader()
+        hub.phones["p1"], hub.cur = Phone(Slow(), "p1", "Pixel", False), "p1"
+        reader.feed_data(b'{"t": "gallery", "id": 1}\n{"t": "snapshot", "id": 2}\n')
+        reader.feed_eof()
+        await hub.local_client(reader, Out())
+        return [json.loads(x)["id"] for x in Out.lines[1:]]
+    assert asyncio.run(no_queue()) == [2, 1]
+
+    async def link_kept():  # a request that fails on this computer answers so; a slow one lets the next through
+        class Ws:
+            got = []
+
+            async def send(self, m):
+                self.got.append(json.loads(m))
+        server, ws = Server(""), Ws()
+
+        async def dispatch(t, m, _ws):
+            if t == "key":
+                raise PermissionError("no uinput")
+            await asyncio.sleep(.1 if t == "screen" else 0)
+            return {"t": t}
+        server.dispatch = dispatch
+        await server.answer("key", {"id": 1}, ws)
+        slow = asyncio.ensure_future(server.answer("screen", {"id": 2}, ws))
+        await server.answer("ping", {"id": 3}, ws)
+        await slow
+        answered = [(r["id"], r.get("ok")) for r in ws.got]
+
+        async def stats():
+            return {"t": "stats"}
+        server.laptop.stats, ws.got = stats, []
+        watch = asyncio.ensure_future(server.push_stats(ws))
+        await asyncio.sleep(.05)
+        await server.answer("volume", {}, ws)
+        await asyncio.sleep(.4)  # well before the next one on the clock
+        watch.cancel()
+        assert [r["t"] for r in ws.got] == ["stats", "volume", "stats"], ws.got
+        return answered
+    assert asyncio.run(link_kept()) == [(1, False), (3, None), (2, None)]
 
     async def two_phones():  # A asks B something through the laptop, and sends B a file; the windows can switch
         class Ws:
@@ -481,7 +539,24 @@ def selftest():
         assert hub.board == [] and read_json(BOARD, None) == [] and heard[-1] == {"t": "board_clear"}
         assert [e["t"] for e in heard] == ["board_ink", "board_ink", "board_ink", "board_erase", "board_clear"]
 
+    async def covers(d):  # each cover its own file, so a window sees the change; the phone's id can't leave the folder
+        hub = Hub()
+        hub.broadcast = lambda ev: asyncio.sleep(0)
+        hub.phones["p"], hub.cur = Phone(None, "p", "Pixel", False), "p"
+        jpg, got = base64.b64encode(b"\xff\xd8\xff\xe0x").decode(), []
+        for art_id in ("aa11", "bb22", "../.."):
+            await hub.event("media", {"t": "media", "art_id": art_id, "art": jpg})
+            got.append(hub.media["art"])
+        assert got == [os.path.join(d, "art-aa11.jpg"), os.path.join(d, "art-bb22.jpg"), ""], got
+
     import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        was_run = RUN_DIR
+        globals().update(RUN_DIR=d)
+        try:
+            asyncio.run(covers(d))
+        finally:
+            globals().update(RUN_DIR=was_run)
     with tempfile.TemporaryDirectory() as d:
         was_board = BOARD
         globals().update(BOARD=os.path.join(d, "board.json"))
@@ -881,14 +956,17 @@ class Laptop:
             vals = list(map(int, f.readline().split()[1:]))
         return vals[3] + vals[4], sum(vals)
 
+    cpu_at, cpu_pct = 0.0, 0
+
     def cpu(self):
+        if time.monotonic() - self.cpu_at < 1:  # an extra push just after the last: too short to measure anything
+            return self.cpu_pct
         idle, total = self.cpu_ticks()
-        pct = 0
         if self.prev_cpu:
             di, dt = idle - self.prev_cpu[0], total - self.prev_cpu[1]
-            pct = round(100 * (1 - di / dt)) if dt else 0
-        self.prev_cpu = (idle, total)
-        return pct
+            self.cpu_pct = round(100 * (1 - di / dt)) if dt else 0
+        self.prev_cpu, self.cpu_at = (idle, total), time.monotonic()
+        return self.cpu_pct
 
     @staticmethod
     def memory():
@@ -946,12 +1024,18 @@ class Laptop:
             return []
 
     async def media(self):
+        # D-Bus calls that block: a player that hangs (a suspended browser) would stall every phone for a second each
+        return await asyncio.to_thread(self._media)
+
+    last_player = None
+
+    def _media(self):
         from gi.repository import Gio, GLib
         try:
             bus = Gio.bus_get_sync(Gio.BusType.SESSION)
             names = bus.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "ListNames",
                                   None, None, Gio.DBusCallFlags.NONE, 1000, None).unpack()[0]
-            best = None
+            found = []
             for n in (x for x in names if x.startswith("org.mpris.MediaPlayer2.") and "kdeconnect" not in x):
                 props = bus.call_sync(n, "/org/mpris/MediaPlayer2", "org.freedesktop.DBus.Properties", "GetAll",
                                       GLib.Variant("(s)", ("org.mpris.MediaPlayer2.Player",)), None,
@@ -961,50 +1045,50 @@ class Laptop:
                 item = {"player": n, "status": props.get("PlaybackStatus", ""), "title": md.get("xesam:title", ""),
                         "artist": ", ".join(md.get("xesam:artist", []) or []), "album": md.get("xesam:album", "") or "",
                         "pos": int(props.get("Position", 0) or 0) // 1000, "len": int(md.get("mpris:length", 0) or 0) // 1000,
-                        "art": hashlib.sha256(art.encode()).hexdigest()[:12] if art.startswith("file://") else "",
+                        # Spotify gives a web address, browsers a file
+                        "art": hashlib.sha256(art.encode()).hexdigest()[:12] if art.startswith(("file://", "https://", "http://")) else "",
                         "seek": bool(props.get("CanSeek")) and bool(md.get("mpris:trackid"))}
                 self.art_urls[item["art"]] = art
-                if item["status"] == "Playing" or best is None:
-                    best = item
+                found.append(item)
                 if item["status"] == "Playing":
                     break
-            return best
+            # nothing playing: the one that played last, not whichever comes first (an old paused video)
+            best = next((x for x in found if x["status"] == "Playing"), None)
+            if best:
+                self.last_player = best["player"]
+            return best or next((x for x in found if x["player"] == self.last_player), found[0] if found else None)
         except Exception:  # noqa: BLE001 -- a misbehaving player must not break the dashboard
             return None
 
     async def media_art(self, aid):
         """The laptop player's cover (by the id in stats media.art) as a small base64 JPEG."""
-        url = self.art_urls.get(str(aid or ""), "")
         try:
-            from urllib.parse import unquote, urlparse
-            import gi
-            gi.require_version("GdkPixbuf", "2.0")
-            from gi.repository import GdkPixbuf
-            pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(unquote(urlparse(url).path), 320, 320, True)
-            ok, buf = pb.save_to_bufferv("jpeg", ["quality"], ["85"])
-            return {"id": aid, "data": base64.b64encode(bytes(buf)).decode() if ok else ""}
+            data = await asyncio.to_thread(cover_jpeg, self.art_urls.get(str(aid or ""), ""))
         except Exception:  # noqa: BLE001 -- a missing or odd cover just shows the note icon
-            return {"id": aid, "data": ""}
+            data = ""
+        return {"id": aid, "data": data}
 
     async def media_seek(self, player, ms):
         if not player.startswith("org.mpris.MediaPlayer2."):
             return False
         from gi.repository import Gio, GLib
         bus = Gio.bus_get_sync(Gio.BusType.SESSION)
-        md = bus.call_sync(player, "/org/mpris/MediaPlayer2", "org.freedesktop.DBus.Properties", "Get",
-                           GLib.Variant("(ss)", ("org.mpris.MediaPlayer2.Player", "Metadata")), None,
-                           Gio.DBusCallFlags.NONE, 1000, None).unpack()[0]
-        bus.call_sync(player, "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "SetPosition",
-                      GLib.Variant("(ox)", (md["mpris:trackid"], int(ms) * 1000)), None, Gio.DBusCallFlags.NONE, 2000, None)
+
+        def seek():
+            md = bus.call_sync(player, "/org/mpris/MediaPlayer2", "org.freedesktop.DBus.Properties", "Get",
+                               GLib.Variant("(ss)", ("org.mpris.MediaPlayer2.Player", "Metadata")), None,
+                               Gio.DBusCallFlags.NONE, 1000, None).unpack()[0]
+            bus.call_sync(player, "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "SetPosition",
+                          GLib.Variant("(ox)", (md["mpris:trackid"], int(ms) * 1000)), None, Gio.DBusCallFlags.NONE, 2000, None)
+        await asyncio.to_thread(seek)
         return True
 
     async def media_action(self, player, action):
         from gi.repository import Gio
         if action not in ("PlayPause", "Next", "Previous") or not player.startswith("org.mpris.MediaPlayer2."):
             return False
-        Gio.bus_get_sync(Gio.BusType.SESSION).call_sync(player, "/org/mpris/MediaPlayer2",
-                                                        "org.mpris.MediaPlayer2.Player", action, None, None,
-                                                        Gio.DBusCallFlags.NONE, 2000, None)
+        await asyncio.to_thread(Gio.bus_get_sync(Gio.BusType.SESSION).call_sync, player, "/org/mpris/MediaPlayer2",
+                                "org.mpris.MediaPlayer2.Player", action, None, None, Gio.DBusCallFlags.NONE, 2000, None)
         return True
 
     async def set_volume(self, v):
@@ -1062,6 +1146,10 @@ class Laptop:
         return int(float(open("/proc/uptime").read().split()[0]))
 
     async def apps(self):
+        return await asyncio.to_thread(self._apps)
+
+    @staticmethod
+    def _apps():
         from gi.repository import Gio
         out = []
         for a in Gio.AppInfo.get_all():
@@ -1073,8 +1161,11 @@ class Laptop:
 
     async def icon_png(self, icon, size=96):
         """Icon name or path -> base64 PNG (cached). Phones can't draw SVG themes, so render here."""
-        if icon in self.icon_cache:
-            return self.icon_cache[icon]
+        if icon not in self.icon_cache:
+            self.icon_cache[icon] = await asyncio.to_thread(self._render_icon, icon, size)
+        return self.icon_cache[icon]
+
+    def _render_icon(self, icon, size):
         path = icon if icon.startswith("/") and os.path.exists(icon) else self._find_icon(icon)
         data = None
         if path:
@@ -1087,7 +1178,6 @@ class Laptop:
                 data = base64.b64encode(buf).decode() if ok else None
             except Exception:  # noqa: BLE001 -- broken icon files are common; show a letter instead
                 data = None
-        self.icon_cache[icon] = data
         return data
 
     @staticmethod
@@ -1157,14 +1247,38 @@ class Laptop:
         return self.wall
 
     async def stats(self):
+        wall = (await asyncio.to_thread(self.wallpaper))[0]  # may run gsettings, and renders a new wallpaper
         # all at once: on a machine where some tool is slow or missing, the wait is the slowest, not the sum
         insomnia, volume, locked, brightness, monitors, media, screen = await asyncio.gather(
             self.insomnia(), self.volume(), self.locked(), self.brightness(), self.monitors(), self.media(),
             self.screen_on())
-        return {"t": "stats", "host": socket.gethostname(), "model": self.model(), "wall": self.wallpaper()[0], "cpu": self.cpu(), "mem": self.memory(),
+        return {"t": "stats", "host": socket.gethostname(), "model": self.model(), "wall": wall, "cpu": self.cpu(), "mem": self.memory(),
                 "battery": self.battery(), "uptime": self.uptime(), "kind": "laptop" if self.battery() or place.is_laptop() else "desktop",
                 "insomnia": insomnia, "volume": volume, "locked": locked, "brightness": brightness, "monitors": monitors,
                 "media": media, "screen": screen}
+
+
+@functools.lru_cache(maxsize=8)
+def cover_jpeg(url):
+    """A player's cover (a file or web address) -> base64 JPEG, at most 320 px. Raises when it can't (not cached)."""
+    import gi
+    gi.require_version("GdkPixbuf", "2.0")
+    from gi.repository import GdkPixbuf
+    u = urllib.parse.urlsplit(url)
+    if u.scheme in ("http", "https"):
+        with urllib.request.urlopen(url, timeout=5) as r:
+            loader = GdkPixbuf.PixbufLoader()
+            loader.write(r.read(5 << 20))
+            loader.close()
+        pb = loader.get_pixbuf()
+        k = min(1, 320 / max(pb.get_width(), pb.get_height()))
+        pb = pb.scale_simple(max(1, round(pb.get_width() * k)), max(1, round(pb.get_height() * k)), GdkPixbuf.InterpType.BILINEAR)
+    elif u.scheme == "file":
+        pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(urllib.parse.unquote(u.path), 320, 320, True)
+    else:
+        raise ValueError(url)
+    ok, buf = pb.save_to_bufferv("jpeg", ["quality"], ["85"])
+    return base64.b64encode(bytes(buf)).decode() if ok else ""
 
 
 # ---------------- the phone's Battery and Controls panels ----------------
@@ -1445,7 +1559,21 @@ TO_PHONE = {"sms_threads", "sms_thread", "sms_send", "ring", "ring_stop", "notif
             "adb_wifi", "gallery", "photo", "calls", "call", "albums", "app_icons", "contact_photos", "files", "pull",
             "backup", "timer", "alarm", "stream_vol", "storage_detail", "storage_settings", "cleanup", "cleanup_free",
             "saver", "wifi_scan", "wifi_allow", "wifi_pick", "net_panel"}
-ART = os.path.join(RUN_DIR, "art.jpg")
+
+
+def art_path(art_id):
+    """A file per cover: with one name for all, the window kept showing the previous song's picture."""
+    return os.path.join(RUN_DIR, f"art-{art_id}.jpg")
+
+
+def save_art(art_id, data):
+    os.makedirs(RUN_DIR, exist_ok=True)
+    with open(art_path(art_id) + ".tmp", "wb") as f:
+        f.write(data)
+    os.replace(art_path(art_id) + ".tmp", art_path(art_id))
+    for old in sorted(glob.glob(art_path("*")), key=os.path.getmtime)[:-8]:
+        os.remove(old)
+
 
 
 FILE_KINDS = ("file_begin", "file_chunk", "file_end")
@@ -1727,6 +1855,8 @@ class Hub:
         self.bat_said = ""
         self.mirror = None  # the window showing the phone's screen (desktop/mirror.py): its stream writer
         self.clips = []  # what crossed between the two devices; memory only, it may hold secrets
+        # the windows' requests that must run one after another: files as picked, and switches flipped twice
+        self.lanes = {t: asyncio.Lock() for t in ("send_file", "screen", "away")}
         self.board = None  # the whiteboard's strokes, read from BOARD the first time someone asks
 
     # the phone the windows show; code written for one phone keeps working through these
@@ -1948,11 +2078,13 @@ class Hub:
     async def broadcast(self, ev):
         line = (json.dumps(ev) + "\n").encode()
         for w in list(self.locals):
-            try:
-                w.write(line)
-                await w.drain()
-            except (ConnectionError, RuntimeError):
+            # never wait on a window: a busy or hung one would hold up the phone that's being read
+            transport = getattr(w, "transport", None)
+            if transport and transport.get_write_buffer_size() > 16 << 20:
                 self.locals.discard(w)
+                w.close()
+                continue
+            w.write(line)
 
     async def alert(self, title, text):
         await notify(title, text)
@@ -2107,23 +2239,19 @@ class Hub:
             if p.notifs.pop(clip(m.get("key"), 300), None) and shown:
                 await self.broadcast({"t": "notif_gone", "key": clip(m.get("key"), 300)})
         elif t == "media" and "a" not in m:  # what the phone plays ("a": a button for this computer's music, see dispatch)
-            art_id = clip(m.get("art_id"), 40)
-            if m.get("art") and shown:  # sent only when the cover changes; one cover file, for the phone shown
+            art_id = re.sub(r"[^0-9a-f]", "", clip(m.get("art_id"), 40))  # it names a file
+            if m.get("art") and art_id:  # sent only when the cover changes, so kept for a phone not shown too
                 try:
                     data = base64.b64decode(m["art"], validate=True)
                 except ValueError:
                     data = b""
                 if image_kind(data) and len(data) < 1024 * 1024:
-                    os.makedirs(RUN_DIR, exist_ok=True)
-                    with open(ART + ".tmp", "wb") as f:
-                        f.write(data)
-                    os.replace(ART + ".tmp", ART)
-                    self.art_id = art_id
+                    save_art(art_id, data)
             p.media = None if m.get("none") else {
                 "title": clip(m.get("title"), 200), "artist": clip(m.get("artist"), 200), "album": clip(m.get("album"), 200),
                 "playing": bool(m.get("playing")), "pos": int(m.get("pos") or 0), "dur": int(m.get("dur") or 0),
                 "app": clip(m.get("app"), 80), "at": time.time(),
-                "art": ART if art_id and art_id == getattr(self, "art_id", "") else "",
+                "art": art_path(art_id) if art_id and os.path.exists(art_path(art_id)) else "",
                 "vol": int(m.get("vol", -1)), "seek": bool(m.get("seek"))}
             if shown:
                 await self.broadcast({"t": "media", "media": self.media})
@@ -2267,8 +2395,25 @@ class Hub:
                 return
 
     # ----- the Orbit window side (unix socket, newline JSON) -----
+    async def local_reply(self, m, writer):
+        try:
+            try:
+                async with self.lanes.get(m.get("t")) or asyncio.Lock():
+                    reply = await self.local(m)
+            except websockets.ConnectionClosed:  # the phone's link, not this window's: answer, don't hang up
+                reply = {"ok": False, "msg": "The phone disconnected. Try again in a moment."}
+            except Exception as e:  # noqa: BLE001 -- the window still hears back
+                print(f"orbitd: {m.get('t')}: {e!r}", file=sys.stderr, flush=True)
+                reply = {"ok": False, "msg": "That didn't work"}
+            reply["id"] = m.get("id")
+            writer.write((json.dumps(reply) + "\n").encode())
+            await writer.drain()
+        except (ConnectionError, RuntimeError):
+            pass
+
     async def local_client(self, reader, writer):
         self.locals.add(writer)
+        jobs = set()
         try:
             writer.write((json.dumps(self.snapshot()) + "\n").encode())
             while line := await reader.readline():
@@ -2279,13 +2424,11 @@ class Hub:
                 if m.get("t") in ("mirror", "camera"):  # from here on this connection carries video, not events
                     self.locals.discard(writer)
                     return await self.mirror_session(m, reader, writer)
-                try:
-                    reply = await self.local(m)
-                except websockets.ConnectionClosed:  # the phone's link, not this window's: answer, don't hang up
-                    reply = {"ok": False, "msg": "The phone disconnected. Try again in a moment."}
-                reply["id"] = m.get("id")
-                writer.write((json.dumps(reply) + "\n").encode())
-                await writer.drain()
+                # not awaited: the next request (pause, ring) must not queue behind a slow gallery or a sleeping phone
+                job = background(self.local_reply(m, writer))
+                jobs.add(job)
+                job.add_done_callback(jobs.discard)
+            await asyncio.gather(*jobs)
         except (ConnectionError, asyncio.IncompleteReadError, websockets.ConnectionClosed):
             pass
         finally:
@@ -2382,6 +2525,12 @@ class Hub:
 
 
 # ---------------- server ----------------
+# requests that can take from a tenth of a second to half a minute: answered beside the others
+SLOW = {"screen", "run", "launch", "apps", "icon", "lapart", "power_info", "sound", "lfiles"}
+# the phone's buttons that change what the stats say
+CHANGES = {"media", "volume", "brightness", "mic", "output", "run", "monitor", "insomnia"}
+
+
 class Server:
     def __init__(self, fingerprint):
         self.fp = fingerprint
@@ -2393,6 +2542,9 @@ class Server:
         self.laptop.hub = self.hub
         self.hub.server = self
         self.monitor = Monitor()
+        # one at a time each, in the order asked (an older cover must not arrive after a newer one)
+        self.lanes = {t: asyncio.Lock() for t in ("screen", "icon", "lapart")}
+        self.pokes = {}  # ws of a phone watching stats → set to push them now
 
     core = None  # (node, bridge) when the Rust core is built (corelink.py)
     away = False  # it's reachable from other networks too
@@ -2503,6 +2655,7 @@ class Server:
                         device = self.authorize(msg.get("token"))
                         await ws.send(json.dumps({"t": "hello", "ok": bool(device), "host": socket.gethostname(),
                                                   "bin": True, **({"far": far_ip()} if device and far_ip() else {}),
+                                                  **(self.wall_have(device["pid"]) if device else {}),
                                                   **(self.core_hello(msg, msg.get("token"), ws) if device else {})}))
                         if not device:
                             return
@@ -2518,23 +2671,28 @@ class Server:
                         self.strangers -= 1
                         stranger = False
                     continue
-                if "peer" in msg and "re" not in msg:  # for another phone
-                    reply = await self.hub.relay(self.hub.by_ws(ws), msg)
-                    if reply is not None and "id" in msg:
-                        await ws.send(json.dumps({**reply, "id": msg["id"]}))
+                try:
+                    if "peer" in msg and "re" not in msg:  # for another phone
+                        reply = await self.hub.relay(self.hub.by_ws(ws), msg)
+                        if reply is not None and "id" in msg:
+                            await ws.send(json.dumps({**reply, "id": msg["id"]}))
+                        continue
+                    if await self.hub.event(t, msg, ws):
+                        continue
+                except websockets.ConnectionClosed:
+                    raise
+                except Exception as e:  # noqa: BLE001 -- one bad message must not drop the link
+                    print(f"orbitd: {t}: {e!r}", file=sys.stderr, flush=True)
                     continue
-                if await self.hub.event(t, msg, ws):
-                    continue
-                reply = await self.dispatch(t, msg, ws)
+                if t in SLOW:  # touchpad, buttons and pings keep flowing meanwhile
+                    background(self.answer(t, msg, ws))
+                else:
+                    await self.answer(t, msg, ws)
                 if t == "subscribe" and (stats_task is None or stats_task.done()):
                     stats_task = asyncio.create_task(self.push_stats(ws))
                 elif t == "unsubscribe" and stats_task:  # the phone's app went to the background: save both batteries
                     stats_task.cancel()
                     stats_task = None
-                if reply is not None:
-                    if "id" in msg:
-                        reply["id"] = msg["id"]
-                    await ws.send(json.dumps(reply))
         except websockets.ConnectionClosed:
             pass
         except Exception as e:  # noqa: BLE001 -- one bad client must not take the daemon down
@@ -2545,10 +2703,43 @@ class Server:
                 self.strangers -= 1
             if stats_task:
                 stats_task.cancel()
+            self.pokes.pop(ws, None)
             await self.hub.detach(ws)
+
+    async def answer(self, t, msg, ws):
+        try:
+            async with self.lanes.get(t) or asyncio.Lock():
+                reply = await self.dispatch(t, msg, ws)
+        except websockets.ConnectionClosed:
+            return
+        except Exception as e:  # noqa: BLE001 -- say it failed; dropping the link over it would be worse
+            print(f"orbitd: {t}: {e!r}", file=sys.stderr, flush=True)
+            reply = {"t": "ack", "ok": False, "msg": "The computer couldn't do that"}
+        if t in CHANGES and ws in self.pokes:
+            self.pokes[ws].set()
+        if reply is None:
+            return
+        if "id" in msg:
+            reply["id"] = msg["id"]
+        try:
+            await ws.send(json.dumps(reply))
+        except websockets.ConnectionClosed:
+            pass
+
+    def wall_have(self, pid):
+        """Which of the phone's wallpapers is on this computer, so the phone sends it again when the copy here is old
+        or gone. Only with one phone: they share the one file."""
+        if any(p != pid for p in self.hub.phones):
+            return {}
+        try:
+            with open(WALLPAPER, "rb") as f:
+                return {"wall_have": hashlib.sha256(f.read()).hexdigest()}
+        except OSError:
+            return {"wall_have": ""}
 
     async def push_stats(self, ws):
         said = False
+        poke = self.pokes[ws] = asyncio.Event()
         while True:
             try:
                 await ws.send(json.dumps(await self.laptop.stats()))
@@ -2558,7 +2749,12 @@ class Server:
                 if not said:
                     print(f"orbitd: stats: {e!r}", file=sys.stderr, flush=True)
                     said = True
-            await asyncio.sleep(2)
+            try:  # every 2 s, and right after the phone changed something, so its slider or button is confirmed
+                await asyncio.wait_for(poke.wait(), 2)
+                poke.clear()
+                await asyncio.sleep(.15)  # a player takes a moment to say it paused
+            except asyncio.TimeoutError:
+                pass
 
     sleep_at, sleeper = 0, None
 

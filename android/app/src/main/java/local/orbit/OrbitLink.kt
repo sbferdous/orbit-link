@@ -70,6 +70,7 @@ object OrbitLink {
     @Volatile private var misses = 0  // failed tries in a row: the background retry slows down (dropped)
     private val ids = AtomicInteger(1)
     private val pending = HashMap<Int, (JSONObject) -> Unit>()
+    private val waiting = ArrayList<String>()  // asked while still connecting: sent once the computer has said hello
     var foreground = false
         private set
     /** True while LinkService runs: stay connected with the screen off. */
@@ -342,10 +343,20 @@ object OrbitLink {
     private fun listener(token: String) = object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) = hello(webSocket, token)
 
-            override fun onMessage(webSocket: WebSocket, text: String) = handle(webSocket, JSONObject(text))
+            // thrown to OkHttp, one bad message (or a full disk) would end the link: log it and keep going
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                runCatching { handle(webSocket, JSONObject(text)) }.onFailure { android.util.Log.w("OrbitLink", "a message failed", it) }
+            }
 
             override fun onMessage(webSocket: WebSocket, bytes: okio.ByteString) {  // a file chunk: 12-byte id, then data
-                if (bytes.size > 12) PhoneSide.chunk(bytes.substring(0, 12).utf8(), bytes.toByteArray(), 12)
+                if (bytes.size > 12) runCatching { PhoneSide.chunk(bytes.substring(0, 12).utf8(), bytes.toByteArray(), 12) }
+                    .onFailure { android.util.Log.w("OrbitLink", "a file chunk failed", it) }
+            }
+
+            // the computer closing its end: answer, or OkHttp never reports it closed and the app believes in a dead link
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                webSocket.close(1000, null)
+                dropped(webSocket, false)
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) = dropped(webSocket, true)
@@ -369,15 +380,19 @@ object OrbitLink {
                 movedToCore(m.optString("core_id"), m.optString("core"))
                 prefs().edit { m.optString("far").takeIf { it.isNotEmpty() }?.let { putString("far", it) } ?: remove("far") }
                 state.value = LinkState.Online
+                synchronized(pending) { waiting.toList().also { waiting.clear() } }.forEach { socket.send(it) }
+                // what the computer really has, so a lost or overwritten copy there is sent again
+                if (m.has("wall_have")) prefs().edit { putString("wall_hash", m.optString("wall_have")) }
                 misses = 0
                 sleeping.value = false
                 wallAsked = "" // a fetch cut off by the last disconnect may be retried
                 PhoneSide.init(app)
                 PhoneSide.onConnected()
                 if (foreground) send(JSONObject().put("t", "subscribe"))
-                request(JSONObject().put("t", "commands")) { r -> commands.value = r.optJSONArray("commands").objects() }
-                request(JSONObject().put("t", "notes")) { r -> notes.value = r.optJSONArray("notes").objects(); Clock.notes(notes.value) }
-                request(JSONObject().put("t", "apps")) { r -> apps.value = r.optJSONArray("apps").objects() }
+                // only real lists: a request cut off by a dropped link answers {ok: false}, which must not empty anything
+                request(JSONObject().put("t", "commands")) { r -> if (r.has("commands")) commands.value = r.optJSONArray("commands").objects() }
+                request(JSONObject().put("t", "notes")) { r -> if (r.has("notes")) { notes.value = r.optJSONArray("notes").objects(); Clock.notes(notes.value) } }
+                request(JSONObject().put("t", "apps")) { r -> if (r.has("apps")) apps.value = r.optJSONArray("apps").objects() }
                 scope.launch { sendWallpaperIfChanged() }
                 PhotoBackup.kick()
             } else if (socket === ws) {  // a late answer on an old connection must not undo a newer pairing
@@ -427,7 +442,7 @@ object OrbitLink {
     private fun dropped(socket: WebSocket, failed: Boolean) {
         if (ws !== socket) return
         ws = null
-        peers.value = emptyList()
+        forgetLive()
         PhoneSide.dropAllIncoming()
         Mirror.stop(app)  // nobody is watching any more
         if (state.value == LinkState.Unpaired) return
@@ -439,7 +454,7 @@ object OrbitLink {
             if (failed && !rediscover()) prefs().getString("far", null)?.let { far -> prefs().edit { putString("host", far) } }
             // in the background a laptop that's away shouldn't drain the phone: 2.5 s, 5, 10 … then once a minute
             // (a network change or opening the app still tries at once)
-            delay(if (foreground) 2500L else minOf(60_000L, 2500L shl minOf(misses, 5)))
+            delay(if (!foreground) minOf(60_000L, 2500L shl minOf(misses, 5)) else if (failed && misses == 0) 300L else 2500L)
             if (failed) misses++
             if ((foreground || keepAlive) && ws == null) connect()
         }
@@ -449,11 +464,21 @@ object OrbitLink {
         reconnect?.cancel()
         ws?.close(1000, null)
         ws = null
-        peers.value = emptyList()
+        forgetLive()
         PhoneSide.dropAllIncoming()  // the closed socket's own callback no longer cleans up (ws is null by then)
         Mirror.stop(app)
         if (state.value != LinkState.Unpaired) state.value = LinkState.Offline
     }
+
+    /** The link is gone: nobody waits for an answer that won't come, and no old song stays on the cards. */
+    private fun forgetLive() {
+        peers.value = emptyList()
+        stats.value?.let { stats.value = JSONObject(it.toString()).apply { remove("media") } }
+        val lost = synchronized(pending) { waiting.clear(); pending.values.toList().also { pending.clear() } }
+        if (lost.isNotEmpty()) scope.launch { lost.forEach { it(gone()) } }
+    }
+
+    private fun gone() = JSONObject().put("ok", false).put("msg", "The computer isn't connected")
 
     /** The laptop's IP may have changed: ask the LAN, and accept only a reply carrying our pinned fingerprint. */
     private fun rediscover(): Boolean {
@@ -516,14 +541,15 @@ object OrbitLink {
     }
 
     @Volatile var laptopBin = false  // the laptop takes file chunks as binary frames
+    private const val QUEUE = 1L * 1024 * 1024  // of a file, waiting to go out
 
     /** A binary file chunk: `head` (the 12-byte id) then n bytes of buf; waits like sendQueued. */
     suspend fun sendBytes(head: ByteArray, buf: ByteArray, n: Int): Boolean {
         val frame = okio.Buffer().write(head).write(buf, 0, n).readByteString()
         while (true) {
             val s = ws ?: return false
-            if (s.queueSize() < 4L * 1024 * 1024) return s.send(frame)
-            delay(15)
+            if (s.queueSize() < QUEUE) return s.send(frame)
+            delay(10)
         }
     }
 
@@ -535,16 +561,21 @@ object OrbitLink {
     suspend fun sendQueued(m: JSONObject): Boolean {
         while (true) {
             val s = ws ?: return false
-            if (s.queueSize() < 4L * 1024 * 1024) return s.send(m.toString())
-            delay(40)
+            if (s.queueSize() < QUEUE) return s.send(m.toString())
+            delay(10)
         }
     }
 
     fun request(m: JSONObject, cb: (JSONObject) -> Unit) {
         if (Demo.on) { Demo.answer(m)?.let { r -> android.os.Handler(android.os.Looper.getMainLooper()).post { cb(r) } }; return }
         val id = ids.getAndIncrement()
-        synchronized(pending) { pending[id] = cb }
-        send(m.put("id", id))
+        synchronized(pending) {
+            pending[id] = cb
+            m.put("id", id)
+            // the computer ignores all but hello until it's said: sent before, a card would wait for its next refresh
+            if (state.value == LinkState.Connecting) { waiting.add(m.toString()); return }
+        }
+        if (ws?.send(m.toString()) != true) synchronized(pending) { pending.remove(id) }?.let { scope.launch { it(gone()) } }
     }
 
     fun act(m: JSONObject, ok: String? = null) = request(m) { r ->
@@ -570,7 +601,9 @@ object OrbitLink {
     @Suppress("MissingPermission")
     private fun wallpaper(): Bitmap? {
         if (!canReadWallpaper()) return null
-        val d = runCatching { android.app.WallpaperManager.getInstance(app).drawable }.getOrNull() ?: return null
+        val d = runCatching {  // forget first: Android keeps the last one it loaded, which may be the old wallpaper
+            android.app.WallpaperManager.getInstance(app).run { forgetLoadedWallpaper(); drawable }
+        }.getOrNull() ?: return null
         return (d as? BitmapDrawable)?.bitmap ?: Bitmap.createBitmap(
             d.intrinsicWidth.coerceAtLeast(1), d.intrinsicHeight.coerceAtLeast(1), Bitmap.Config.ARGB_8888
         ).also { b -> Canvas(b).let { d.setBounds(0, 0, it.width, it.height); d.draw(it) } }
@@ -602,7 +635,7 @@ object OrbitLink {
     fun sendWallpaper() = scope.launch { sendWallpaperIfChanged(force = true) }
 
     /** The phone's wallpaper changed: the laptop draws it on its phone, so send the new one. */
-    fun wallpaperChanged() { ownWall.value = null; if (online) scope.launch { sendWallpaperIfChanged() } }
+    fun wallpaperChanged() { if (ownWall.value != null) loadOwnWall(); if (online) scope.launch { sendWallpaperIfChanged() } }
 }
 
 /** Whether two addresses share their first `bits` bits (the same subnet). */

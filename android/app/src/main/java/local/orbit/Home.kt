@@ -151,7 +151,6 @@ import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.layout.positionOnScreen
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -216,7 +215,7 @@ fun DeviceBar(state: LinkState, goHome: () -> Unit, onSettings: () -> Unit) {
 
 @Composable
 private fun DeviceChip(icon: ImageVector, name: String, on: Boolean, status: String?, tap: () -> Unit) {
-    val haptic = LocalHapticFeedback.current
+    val haptic = rememberHaptic()
     Row(Modifier.height(42.dp).clip(RoundedCornerShape(14.dp)).background(if (on) Orbit.Text.copy(alpha = .11f) else Color.Transparent)
         .clickable { haptic.performHapticFeedback(HapticFeedbackType.SegmentTick); tap() }.semantics { selected = on }.padding(horizontal = 14.dp),
         verticalAlignment = Alignment.CenterVertically) {
@@ -234,6 +233,15 @@ val drawerUp = mutableFloatStateOf(0f)
 /** The last minute of the laptop's processor and memory (percent), kept while Home is open so the graph is there at once. */
 internal val load = mutableStateListOf<Pair<Float, Float>>()
 internal fun logLoad(cpu: Float, ram: Float) { load += cpu to ram; while (load.size > 32) load.removeAt(0) }
+
+/** Adds each new reading to the graph; whoever is on screen (Home, Desk mode) calls it. */
+@Composable
+internal fun LogLoad() {
+    val st by OrbitLink.stats.collectAsState()  // read here, so a new reading redraws nothing else
+    LaunchedEffect(st) {
+        st?.takeIf { !Demo.on && !it.has("assumed") }?.let { logLoad(it.optInt("cpu").toFloat(), it.optJSONObject("mem")?.optInt("pct")?.toFloat() ?: 0f) }
+    }
+}
 
 private class Panel(val icon: ImageVector, val label: String)
 private const val BATTERY = 0
@@ -255,7 +263,7 @@ fun DashboardScreen(openMonitor: () -> Unit, openScreen: () -> Unit) {
         }
         return
     }
-    LaunchedEffect(st) { if (!Demo.on) logLoad(st.optInt("cpu").toFloat(), st.optJSONObject("mem")?.optInt("pct")?.toFloat() ?: 0f) }
+    LogLoad()
     val media = st.optJSONObject("media")
     val playing = media?.optString("status") == "Playing"
     var loud by remember { mutableStateOf(playing) }  // a short pause doesn't make the bar jump away
@@ -277,7 +285,7 @@ fun DashboardScreen(openMonitor: () -> Unit, openScreen: () -> Unit) {
                 when (p) {
                     BATTERY -> BatteryPanel(bat)
                     1 -> SystemPanel(openMonitor)
-                    MUSIC -> MusicPanel(media)
+                    MUSIC -> MusicPanel(media) { chosen = MUSIC }  // used: pausing it mustn't swap the card (and close the player)
                     3 -> ControlsPanel(st, !loud || short || wide, short)
                     else -> NotesPanel()
                 }
@@ -308,15 +316,28 @@ private fun VolumeBar(st: JSONObject, alive: Boolean) {
     if (vol.isNull("pct")) return
     val muted = vol.optBoolean("muted")
     WaveBar(if (muted) Icons.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp, "Volume", vol.optInt("pct"), muted = muted, alive = alive && !muted,
-        iconLabel = if (muted) "Unmute" else "Mute", onIcon = { OrbitLink.act(JSONObject().put("t", "run").put("cmd", "mute")) }) {
-        OrbitLink.send(JSONObject().put("t", "volume").put("v", it))
-    }
+        iconLabel = if (muted) "Unmute" else "Mute", onIcon = { toggleMute() }) { setVolume(it) }
+}
+
+internal fun setVolume(v: Int) {
+    OrbitLink.send(JSONObject().put("t", "volume").put("v", v))
+    assume { it.optJSONObject("volume")?.put("pct", v) }
+}
+
+internal fun setBrightness(v: Int) {
+    OrbitLink.send(JSONObject().put("t", "brightness").put("v", v.coerceAtLeast(1)))
+    assume { it.put("brightness", v.coerceAtLeast(1)) }
+}
+
+private fun toggleMute() {
+    OrbitLink.act(JSONObject().put("t", "run").put("cmd", "mute"))
+    assume { st -> st.optJSONObject("volume")?.let { it.put("muted", !it.optBoolean("muted")) } }
 }
 
 /** Icons in a row; the picked one opens to show its name, with a pill that slides over to it. */
 @Composable
 private fun Dock(items: List<Panel>, at: Int, pick: (Int) -> Unit) {
-    val haptic = LocalHapticFeedback.current
+    val haptic = rememberHaptic()
     val spots = remember { mutableStateMapOf<Int, Pair<Float, Float>>() }
     val (x, w) = spots[at] ?: (0f to 0f)
     val px by animateFloatAsState(x, spring(.78f, 380f), label = "pill x")
@@ -345,7 +366,7 @@ private fun Dock(items: List<Panel>, at: Int, pick: (Int) -> Unit) {
 /** The big card under the dock. Swipe it to move along the dock. */
 @Composable
 private fun PanelHost(at: Int, n: Int, bare: Boolean, go: (Int) -> Unit, modifier: Modifier, content: @Composable (Int) -> Unit) {
-    val haptic = LocalHapticFeedback.current
+    val haptic = rememberHaptic()
     val now by rememberUpdatedState(at)
     val shape = RoundedCornerShape(24.dp)
     val plain = Orbit.wash == "plain"
@@ -392,21 +413,27 @@ internal class Power(val info: JSONObject?, val mode: String, val set: (String) 
     }
 }
 
+/** The last answers, with whose they are: a card that comes (back) on screen shows them at once, and all agree. */
+private var lastPower by mutableStateOf<Pair<String, JSONObject>?>(null)
+private var lastTop by mutableStateOf<Pair<String, JSONObject>?>(null)
+
 @Composable
 internal fun rememberPower(): Power {
-    var info by remember { mutableStateOf<JSONObject?>(null) }
-    var mode by remember { mutableStateOf("") }
-    LaunchedEffect(Unit) {
+    val who by OrbitLink.laptopName.collectAsState()
+    val link by OrbitLink.state.collectAsState()
+    LaunchedEffect(who, link) {
         while (true) {  // only while something showing it is on screen
-            OrbitLink.request(JSONObject().put("t", "power_info")) { r -> if (r.has("modes")) { info = r; mode = r.optString("mode") } }
+            OrbitLink.request(JSONObject().put("t", "power_info")) { r -> if (r.has("modes")) lastPower = who to r }
             delay(30_000)
         }
     }
-    return Power(info, mode) { m ->
-        val was = mode
-        mode = m
+    val info = lastPower?.takeIf { it.first == who }?.second
+    fun show(m: String) { lastPower = lastPower?.let { (w, i) -> w to JSONObject(i.toString()).put("mode", m) } }
+    return Power(info, info?.optString("mode").orEmpty()) { m ->
+        val was = info?.optString("mode").orEmpty()
+        show(m)
         OrbitLink.request(JSONObject().put("t", "power_mode").put("mode", m)) { r ->
-            if (!r.optBoolean("ok")) { mode = was; OrbitLink.toast.value = r.optString("msg").ifEmpty { "The computer couldn't change its power mode" } }
+            if (!r.optBoolean("ok")) { show(was); OrbitLink.toast.value = r.optString("msg").ifEmpty { "The computer couldn't change its power mode" } }
         }
     }
 }
@@ -509,14 +536,14 @@ internal fun PcFacts(info: JSONObject, size: Int) = Row(verticalAlignment = Alig
 /** "Sleep in": tap a time and the computer goes to sleep then, whatever happens to this phone; tap again to cancel. */
 @Composable
 internal fun SleepTimer(p: Power) {
-    val haptic = LocalHapticFeedback.current
+    val haptic = rememberHaptic()
     var at by remember(p.info?.optLong("sleep_at")) { mutableStateOf(p.info?.optLong("sleep_at") ?: 0L) }
     var now by remember { mutableStateOf(System.currentTimeMillis() / 1000) }
     LaunchedEffect(at) { while (at > 0) { now = System.currentTimeMillis() / 1000; if (now >= at) at = 0; delay(1000) } }
     fun set(min: Int) {
         haptic.performHapticFeedback(if (min > 0) HapticFeedbackType.Confirm else HapticFeedbackType.Reject)
         OrbitLink.request(JSONObject().put("t", "sleep_in").put("min", min)) { r ->
-            if (r.optBoolean("ok")) { at = r.optLong("sleep_at"); now = System.currentTimeMillis() / 1000 } else OrbitLink.toast.value = "This computer needs the newest Orbit Link for that"
+            if (r.optBoolean("ok")) { at = r.optLong("sleep_at"); now = System.currentTimeMillis() / 1000 } else OrbitLink.toast.value = r.optString("msg").ifEmpty { "This computer needs the newest Orbit Link for that" }
         }
     }
     Row(Modifier.fillMaxWidth().height(46.dp).clip(RoundedCornerShape(14.dp)).background(if (at > 0) Orbit.Indigo.copy(alpha = .18f) else Orbit.Navy.copy(alpha = .45f)).padding(3.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -541,14 +568,14 @@ internal fun SleepTimer(p: Power) {
 /** What the laptop is doing now ("top"), asked every `every` ms while something shows it. */
 @Composable
 internal fun rememberTop(every: Long = 2000): JSONObject? {
-    var top by remember { mutableStateOf<JSONObject?>(null) }
-    LaunchedEffect(Unit) {
+    val who by OrbitLink.laptopName.collectAsState()
+    LaunchedEffect(who) {
         while (true) {
-            OrbitLink.request(JSONObject().put("t", "top")) { r -> if (r.has("cores")) top = r }
+            OrbitLink.request(JSONObject().put("t", "top")) { r -> if (r.has("cores")) lastTop = who to r }
             delay(every)
         }
     }
-    return top
+    return lastTop?.takeIf { it.first == who }?.second
 }
 
 /** The last minute of the processor (filled) and the memory (a line); it glides, it doesn't jump. */
@@ -627,14 +654,15 @@ internal fun BigNumber(v: Int, label: String, dot: Color, modifier: Modifier = M
 }
 
 @Composable
-internal fun MusicPanel(m: JSONObject?) {
+internal fun MusicPanel(m: JSONObject?, used: () -> Unit = {}) {
     val song = rememberSong(m)
     val art = rememberArt(m)
-    val haptic = LocalHapticFeedback.current
+    val haptic = rememberHaptic()
     val player = m?.optString("player").orEmpty()
     fun act(a: String, ms: Long = 0) {
-        haptic.performHapticFeedback(HapticFeedbackType.VirtualKey)
-        OrbitLink.send(JSONObject().put("t", "media").put("player", player).put("a", a).apply { if (a == "seek") put("ms", ms) })
+        if (a != "seek") haptic.performHapticFeedback(HapticFeedbackType.VirtualKey)  // the seek bar and lyrics tick themselves
+        used()
+        mediaDo(player, a, ms)
     }
     var full by remember { mutableStateOf(false) }
     var at by remember { mutableStateOf(Rect.Zero) }
@@ -642,15 +670,15 @@ internal fun MusicPanel(m: JSONObject?) {
     val f = song.found
     Column(Modifier.fillMaxSize().onGloballyPositioned { at = Rect(it.positionOnScreen(), it.size.toSize()) }, verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Box(Modifier.fillMaxWidth().weight(1f).clickable(remember { androidx.compose.foundation.interaction.MutableInteractionSource() }, null,
-            enabled = song.has, onClickLabel = "Open the player") { full = true }, contentAlignment = Alignment.CenterStart) {
+            enabled = song.has, onClickLabel = "Open the player") { haptic.performHapticFeedback(HapticFeedbackType.ContextClick); used(); full = true }, contentAlignment = Alignment.CenterStart) {
             when {
                 !song.has -> Text("Nothing playing. Start something on the computer and it shows here.", color = soft)
-                f != null && f.synced.isNotEmpty() -> LyricStage(f.synced, song.now, Modifier.fillMaxSize())
+                f != null && f.synced.isNotEmpty() -> key(f) { LyricStage(f.synced, song.now, Modifier.fillMaxSize()) }
                 !song.allowed -> Column {
                     Text("See the words as the song plays?", style = MaterialTheme.typography.titleMedium)
                     Text("Orbit asks lrclib.net, sending only the song's name, artist and album.", color = soft, style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier.padding(top = 4.dp))
-                    TextButton(onClick = { song.allow(true) }, contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)) { Text("Show the words") }
+                    TextButton(onClick = { haptic.performHapticFeedback(HapticFeedbackType.ToggleOn); song.allow(true) }, contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)) { Text("Show the words") }
                 }
                 else -> Text(when {
                     song.looking -> "Looking for the words…"
@@ -692,21 +720,22 @@ internal fun MusicPanel(m: JSONObject?) {
 private fun ControlsPanel(st: JSONObject, volumeHere: Boolean, short: Boolean) {
     var sound by remember { mutableStateOf<JSONObject?>(null) }
     var micMuted by remember { mutableStateOf(false) }
+    fun change(edit: (JSONObject) -> Unit) { sound = sound?.let { JSONObject(it.toString()).also(edit) } }  // shown before the next poll
     fun load() = OrbitLink.request(JSONObject().put("t", "sound")) { r -> if (r.has("outputs")) { sound = r; micMuted = r.optJSONObject("mic")?.optBoolean("muted") == true } }
     LaunchedEffect(Unit) { while (true) { load(); delay(5000) } }
     Column(if (short) Modifier.fillMaxSize().verticalScroll(rememberScrollState()) else Modifier.fillMaxSize(),
         verticalArrangement = if (short) Arrangement.spacedBy(12.dp) else Arrangement.SpaceEvenly) {
         AnimatedVisibility(volumeHere) { VolumeBar(st, false) }
-        if (!st.isNull("brightness")) WaveBar(Icons.Rounded.BrightnessMedium, "Brightness", st.optInt("brightness")) {
-            OrbitLink.send(JSONObject().put("t", "brightness").put("v", it.coerceAtLeast(1)))
-        }
+        if (!st.isNull("brightness")) WaveBar(Icons.Rounded.BrightnessMedium, "Brightness", st.optInt("brightness"), onChange = ::setBrightness)
         sound?.optJSONObject("mic")?.let { mic ->
             WaveBar(if (micMuted) Icons.Rounded.MicOff else Icons.Rounded.Mic, "Microphone", mic.optInt("pct"), muted = micMuted,
                 iconLabel = if (micMuted) "Turn the microphone on" else "Mute the microphone",
                 onIcon = { micMuted = !micMuted; OrbitLink.send(JSONObject().put("t", "mic").put("mute", micMuted)) }) {
                 OrbitLink.send(JSONObject().put("t", "mic").put("v", it))
+                change { s -> s.optJSONObject("mic")?.put("pct", it) }
             }
         }
+        val haptic = rememberHaptic()
         val outs = sound?.optJSONArray("outputs").objects().sortedByDescending { it.optBoolean("on") }
         if (outs.size > 1) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             for (o in outs) key(o.optInt("id")) {
@@ -714,6 +743,8 @@ private fun ControlsPanel(st: JSONObject, volumeHere: Boolean, short: Boolean) {
                 val name = o.optString("name")
                 Row(Modifier.height(40.dp).clip(RoundedCornerShape(13.dp)).background(Orbit.Text.copy(alpha = if (on) .17f else .06f))
                     .clickable(onClickLabel = "Play sound here") {
+                        haptic.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                        change { s -> s.optJSONArray("outputs").objects().forEach { it.put("on", it.optInt("id") == o.optInt("id")) } }
                         OrbitLink.request(JSONObject().put("t", "output").put("sink", o.optInt("id"))) { r ->
                             if (!r.optBoolean("ok")) OrbitLink.toast.value = r.optString("msg").ifEmpty { "The computer couldn't switch" }
                             load()
@@ -799,13 +830,14 @@ internal fun shortcuts(st: JSONObject, openMonitor: () -> Unit, openScreen: () -
     var awake by remember(st.optBoolean("insomnia")) { mutableStateOf(st.optBoolean("insomnia")) }
     var hotspot by remember { mutableStateOf(prefs.getBoolean("hotspot_on", false)) }
     var micOff by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) { OrbitLink.request(JSONObject().put("t", "sound")) { r -> micOff = r.optJSONObject("mic")?.optBoolean("muted") == true } }
+    LaunchedEffect(link) { OrbitLink.request(JSONObject().put("t", "sound")) { r -> r.optJSONObject("mic")?.let { micOff = it.optBoolean("muted") } } }
     val files = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (uris.isNotEmpty()) { Transfers.send(uris, ""); OrbitLink.toast.value = "Sending ${uris.size} to the computer" }
     }
     fun run(id: String, done: String? = null) = OrbitLink.act(JSONObject().put("t", "run").put("cmd", id), done)
     fun caffeine(want: Boolean) {
         awake = want
+        assume { it.put("insomnia", want) }
         OrbitLink.act(JSONObject().put("t", "insomnia").put("on", want), if (want) "Caffeine Mode on: the computer stays awake with the lid closed" else "Caffeine Mode off")
     }
     fun hotspot(want: Boolean) {
@@ -822,7 +854,7 @@ internal fun shortcuts(st: JSONObject, openMonitor: () -> Unit, openScreen: () -
     fun shot() = run("screenshot", "Screenshot taken")
     val muted = st.optJSONObject("volume")?.optBoolean("muted") == true
     val built = listOf(
-        Shortcut("lock", if (st.optBoolean("locked")) "Locked" else "Lock", Icons.Rounded.Lock, st.optBoolean("locked")) { run("lock", "Computer locked") },
+        Shortcut("lock", if (st.optBoolean("locked")) "Locked" else "Lock", Icons.Rounded.Lock, st.optBoolean("locked")) { run("lock", "Computer locked"); assume { it.put("locked", true) } },
         Shortcut("sleep", if (slept && link != LinkState.Online) "Asleep" else "Sleep", Icons.Rounded.Bedtime, slept && link != LinkState.Online) {
             confirm("Put the computer to sleep?", "Sleep") { OrbitLink.sleeping.value = true; run("sleep", "The computer is going to sleep") }
         },
@@ -832,7 +864,7 @@ internal fun shortcuts(st: JSONObject, openMonitor: () -> Unit, openScreen: () -
             if (awake) { caffeine(false); if (hotspot) hotspot(false) } else caffeine(true)
         },
         Shortcut("mic", if (micOff) "Mic off" else "Mic", if (micOff) Icons.Rounded.MicOff else Icons.Rounded.Mic, micOff) { micOff = !micOff; OrbitLink.act(JSONObject().put("t", "mic").put("mute", micOff)) },
-        Shortcut("mute", if (muted) "Muted" else "Mute", Icons.Rounded.VolumeOff, muted) { run("mute") },
+        Shortcut("mute", if (muted) "Muted" else "Mute", Icons.Rounded.VolumeOff, muted) { toggleMute() },
         Shortcut("pen", "Pen", Icons.Rounded.Draw) { pen("Pen") },
         Shortcut("board", "Board", Icons.Rounded.Gesture) { pen("Board") },
         Shortcut("send", "Send files", Icons.Rounded.UploadFile) { files.launch(arrayOf("*/*")) },
@@ -867,7 +899,7 @@ private fun Drawer(st: JSONObject, peek: androidx.compose.ui.unit.Dp, openMonito
     val (shown, spare) = shortcutOrder(saved, all.map { it.id })
     var edit by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
-    val haptic = LocalHapticFeedback.current
+    val haptic = rememberHaptic()
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val rows = (shown.size + 3) / 4
         val cellH = 84.dp
@@ -919,7 +951,7 @@ private fun Drawer(st: JSONObject, peek: androidx.compose.ui.unit.Dp, openMonito
 /** Four across. While editing, drag one and the others make room; tap one to take it out. */
 @Composable
 private fun ShortcutGrid(items: List<Shortcut>, edit: Boolean, cellH: androidx.compose.ui.unit.Dp, up: Float, save: (List<String>) -> Unit, remove: (String) -> Unit) {
-    val haptic = LocalHapticFeedback.current
+    val haptic = rememberHaptic()
     BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 12.dp).height(cellH * maxOf(1, (items.size + 3) / 4))) {
         val (w, h) = with(LocalDensity.current) { (maxWidth / 4).toPx() to cellH.toPx() }
         var order by remember(items.map { it.id }) { mutableStateOf(items.map { it.id }) }
@@ -960,7 +992,7 @@ private fun ShortcutGrid(items: List<Shortcut>, edit: Boolean, cellH: androidx.c
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ShortcutButton(sc: Shortcut, modifier: Modifier, badge: ImageVector? = null, edit: Boolean = false, tap: () -> Unit) {
-    val haptic = LocalHapticFeedback.current
+    val haptic = rememberHaptic()
     var menu by remember { mutableStateOf(false) }
     val touch = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
     var down by remember { mutableStateOf(false) }

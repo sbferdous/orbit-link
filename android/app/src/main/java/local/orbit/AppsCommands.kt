@@ -49,7 +49,6 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.material.icons.rounded.Lock
@@ -92,6 +91,7 @@ fun AppsScreen() {
     val prefs = remember { ctx.getSharedPreferences("orbit", android.content.Context.MODE_PRIVATE) }
     var onPhone by remember { mutableStateOf(prefs.getBoolean("apps_on_phone", true)) }
     val shown = apps.filter { q.isBlank() || it.optString("name").contains(q.trim(), ignoreCase = true) }
+    val haptic = rememberHaptic()
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
         OutlinedTextField(
             value = q, onValueChange = { q = it }, singleLine = true, modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
@@ -112,6 +112,7 @@ fun AppsScreen() {
                 LaunchedEffect(icon) { OrbitLink.icon(icon) }
                 Column(
                     Modifier.clip(RoundedCornerShape(16.dp)).clickable {
+                        haptic.performHapticFeedback(HapticFeedbackType.VirtualKey)
                         if (onPhone) ctx.startActivity(android.content.Intent(ctx, ScreenActivity::class.java)
                             .putExtra("app", a.optString("id")).putExtra("title", a.optString("name")))
                         else OrbitLink.act(JSONObject().put("t", "launch").put("app", a.optString("id")), "Opening ${a.optString("name")}")
@@ -173,7 +174,7 @@ fun CommandsScreen() {
     val cmds by OrbitLink.commands.collectAsState()
     var confirm by remember { mutableStateOf<JSONObject?>(null) }
     var editing by remember { mutableStateOf<JSONObject?>(null) }
-    val haptic = LocalHapticFeedback.current
+    val haptic = rememberHaptic()
     fun run(c: JSONObject) = OrbitLink.act(JSONObject().put("t", "run").put("cmd", c.optString("id")),
         if (c.optString("kind") in listOf("url", "app", "terminal")) "Opening ${c.optString("name")}" else "${c.optString("name")}: done")
     LazyVerticalGrid(GridCells.Fixed(2), Modifier.fillMaxSize().padding(horizontal = 16.dp),
@@ -235,7 +236,7 @@ private fun CommandEditor(start: JSONObject, close: () -> Unit) {
     var ask by remember { mutableStateOf(start.optBoolean("confirm")) }
     var busy by remember { mutableStateOf(false) }
     val apps by OrbitLink.apps.collectAsState()
-    val haptic = LocalHapticFeedback.current
+    val haptic = rememberHaptic()
     val k = KINDS.first { it.id == kind }
     fun done(r: JSONObject) {
         busy = false

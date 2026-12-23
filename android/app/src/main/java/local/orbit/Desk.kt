@@ -107,6 +107,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -125,7 +126,6 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.contentDescription
@@ -143,8 +143,10 @@ import androidx.core.content.edit
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -209,6 +211,7 @@ class DeskActivity : ComponentActivity(), SensorEventListener {
 
     override fun onStart() {
         super.onStart()
+        Watching.start(this)  // without it the screen underneath, stopping, unsubscribes and every card freezes
         Orbit.desk = true
         getSystemService(SensorManager::class.java).run { getDefaultSensor(Sensor.TYPE_LIGHT)?.let { registerListener(this@DeskActivity, it, SensorManager.SENSOR_DELAY_NORMAL) } }
     }
@@ -216,6 +219,7 @@ class DeskActivity : ComponentActivity(), SensorEventListener {
     override fun onStop() {
         super.onStop()
         Orbit.desk = false
+        Watching.stop()
         getSystemService(SensorManager::class.java).unregisterListener(this)
     }
 
@@ -235,7 +239,7 @@ private val plain = @Composable { remember { MutableInteractionSource() } }
 @Composable
 private fun DeskScreen(night: Boolean) {
     val ctx = LocalContext.current
-    val haptic = LocalHapticFeedback.current
+    val haptic = rememberHaptic()
     val scope = rememberCoroutineScope()
     var open by remember { mutableStateOf(false) }
     var edit by remember { mutableStateOf(false) }
@@ -243,8 +247,11 @@ private fun DeskScreen(night: Boolean) {
     var dir by remember { mutableIntStateOf(1) }
     val ink = if (night) NIGHT else INKS[DeskSetup.ink]
     val back by animateColorAsState(ink.bg, tween(500), label = "back")
-    var photo by remember { mutableStateOf(DeskPhoto.load(ctx)) }
-    val pick = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri -> if (uri != null) photo = DeskPhoto.save(ctx, uri) ?: photo }
+    var photo by remember { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
+    LaunchedEffect(Unit) { photo = withContext(Dispatchers.IO) { DeskPhoto.load(ctx) } }
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) scope.launch { photo = withContext(Dispatchers.IO) { DeskPhoto.save(ctx, uri) } ?: photo }
+    }
     val sun = remember { zonePlace(ctx.resources.openRawResource(R.raw.zones).bufferedReader().readLines().asSequence(), java.util.TimeZone.getDefault().id)
         ?.let { sunTimes(java.time.ZonedDateTime.now(), it.first, it.second) } }
     fun turn(by: Int) { dir = by; haptic.performHapticFeedback(HapticFeedbackType.SegmentTick); DeskSetup.face(ctx, FACES[(at + by).mod(FACES.size)].id) }
@@ -255,6 +262,7 @@ private fun DeskScreen(night: Boolean) {
     val creep by animateFloatAsState(kotlin.math.sin(minute * .7f), tween(4000), label = "creep")
     val pull = remember { Animatable(0f) }
     val kind = FACES[at]
+    LogLoad()
     BoxWithConstraints(Modifier.fillMaxSize().background(if (night) Color.Black else Color(0xFF060607))) {
         val tall = maxWidth < maxHeight
         val cut = WindowInsets.displayCutout.asPaddingValues()
@@ -362,7 +370,7 @@ private fun DeskScreen(night: Boolean) {
 @Composable
 private fun Layouts() {
     val ctx = LocalContext.current
-    val haptic = LocalHapticFeedback.current
+    val haptic = rememberHaptic()
     for ((id, name) in DeskSetup.AFTER) Chip(name, id == DeskSetup.after) { haptic.performHapticFeedback(HapticFeedbackType.SegmentTick); DeskSetup.after(ctx, id) }
 }
 
@@ -386,11 +394,19 @@ private fun ColumnScope.Rise(i: Int, sideways: Boolean, content: @Composable Col
     }, content = content)
 }
 
+/** The computer's status while it is connected: a lost computer's last song and numbers aren't shown as now's. */
+@Composable
+private fun live(): JSONObject? {
+    val st by OrbitLink.stats.collectAsState()
+    val link by OrbitLink.state.collectAsState()
+    return st.takeIf { link == LinkState.Online }
+}
+
 /** The gauges on the Cockpit clock: the laptop's, or this phone's battery while it's away. */
 @Composable
 private fun gauges(): List<Triple<String, Float?, String>> {
-    val st by OrbitLink.stats.collectAsState()
-    val top = rememberTop(5000)
+    val st = live()
+    val top = rememberTop(5000).takeIf { st != null }
     val ctx = LocalContext.current
     val mine = remember(st) { ctx.getSystemService(android.os.BatteryManager::class.java).getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY).toFloat() }
     return listOf(Triple(if (st?.optJSONObject("battery") == null) "Phone" else "Battery", st?.optJSONObject("battery")?.optInt("pct")?.toFloat() ?: mine, "%"),
@@ -404,7 +420,7 @@ private fun gauges(): List<Triple<String, Float?, String>> {
 @Composable
 private fun Stack(ids: List<String>, modifier: Modifier = Modifier) {
     val pager = rememberPagerState { ids.size }
-    val haptic = LocalHapticFeedback.current
+    val haptic = rememberHaptic()
     LaunchedEffect(pager) { var first = true; snapshotFlow { pager.currentPage }.collect { if (!first) haptic.performHapticFeedback(HapticFeedbackType.SegmentTick); first = false } }
     Box(modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp))) {
         VerticalPager(pager, Modifier.fillMaxSize()) { i ->
@@ -444,12 +460,12 @@ private fun Head(icon: ImageVector, text: String, end: String = "") = Row(Modifi
 
 @Composable
 private fun Widget(id: String) {
-    val st by OrbitLink.stats.collectAsState()
+    val st = live()
     val media = st?.optJSONObject("media")
     val base = Modifier.fillMaxSize().background(Orbit.Surface)
     val pad = PaddingValues(start = 17.dp, top = 14.dp, end = 22.dp, bottom = 14.dp)
     when (id) {
-        "music" -> Box(base.wash(rememberWash(rememberArt(media))).padding(pad)) { MusicPanel(media) }
+        "music" -> Box(base.wash(rememberWash(rememberArt(media))).padding(pad)) { if (st == null) Away() else MusicPanel(media) }
         "battery" -> Column(base.padding(pad), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             val bat = st?.optJSONObject("battery")
             val power = rememberPower()
@@ -477,12 +493,12 @@ private fun Widget(id: String) {
             val top = rememberTop()
             Column(Modifier.padding(start = 17.dp, end = 22.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Head(Icons.Rounded.Memory, "System", top?.optJSONObject("temp")?.optInt("cpu")?.takeIf { it > 0 }?.let { "$it °C" }.orEmpty())
-                if (top == null) Away() else Row {
+                if (st == null) Away() else if (top == null) Text("Asking the computer…", color = Orbit.Dim, style = MaterialTheme.typography.bodyMedium) else Row {
                     BigNumber(load.lastOrNull()?.first?.roundToInt() ?: 0, "CPU", Orbit.Indigo, Modifier.weight(1f))
                     BigNumber(load.lastOrNull()?.second?.roundToInt() ?: 0, "RAM", Orbit.Text, Modifier.weight(1f))
                 }
             }
-            if (top != null) LoadChart(Modifier.fillMaxWidth().weight(1f).padding(top = 4.dp))
+            if (st != null && top != null) LoadChart(Modifier.fillMaxWidth().weight(1f).padding(top = 4.dp))
         }
         "next" -> Column(base.padding(pad)) { Next() }
         "chat" -> Column(base.padding(pad)) { Chat() }
@@ -522,9 +538,9 @@ private fun Next() {
 /** The newest message that can be answered, with a few quick answers. */
 @Composable
 private fun Chat() {
-    val haptic = LocalHapticFeedback.current
+    val haptic = rememberHaptic()
     var msg by remember { mutableStateOf<JSONObject?>(null) }
-    var gone by remember { mutableStateOf("") }
+    var gone by rememberSaveable { mutableStateOf("") }  // kept while the card is swiped away
     var on by remember { mutableStateOf(true) }
     LaunchedEffect(Unit) {
         while (true) {
@@ -561,18 +577,18 @@ private fun Quick(text: String, icon: ImageVector? = null, label: String = text,
 @Composable
 private fun Focus() {
     val ctx = LocalContext.current
-    val haptic = LocalHapticFeedback.current
-    var minutes by remember { mutableIntStateOf(25) }
+    val haptic = rememberHaptic()
+    var minutes by rememberSaveable { mutableIntStateOf(25) }
     var end by remember { mutableStateOf(Clock.runningTimer(ctx)) }
-    var whole by remember { mutableLongStateOf(maxOf(1L, (end?.first ?: 0L) - System.currentTimeMillis())) }
+    // the ring's full turn: taken again for each timer, so one the computer sets while the card shows empties too
+    val whole = remember(end?.first) { maxOf(1L, (end?.first ?: 0L) - System.currentTimeMillis()) }
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) { while (true) { now = System.currentTimeMillis(); if (!Demo.on) end = Clock.runningTimer(ctx); delay(1000 - now % 1000) } }
     val left = end?.let { ((it.first - now) / 1000.0).coerceAtLeast(0.0) }
     val part by animateFloatAsState(if (left == null) 1f else (left * 1000 / whole).toFloat().coerceIn(0f, 1f), tween(1000, easing = LinearEasing), label = "ring")
     fun start() {
         haptic.performHapticFeedback(HapticFeedbackType.Confirm)
-        whole = minutes * 60_000L
-        if (Demo.on) { end = System.currentTimeMillis() + whole to "Focus"; return }
+        if (Demo.on) { end = System.currentTimeMillis() + minutes * 60_000L to "Focus"; return }
         Clock.init(ctx)
         val r = Clock.timer(minutes * 60, "Focus")
         if (r.optBoolean("ok")) end = Clock.runningTimer(ctx) else OrbitLink.toast.value = r.optString("msg")
@@ -605,12 +621,10 @@ private fun Focus() {
 
 @Composable
 private fun androidx.compose.foundation.layout.RowScope.Knobs() {
-    val st by OrbitLink.stats.collectAsState()
+    val st = live()
     val vol = st?.optJSONObject("volume")
-    Knob("Volume", Icons.Rounded.VolumeUp, vol?.optInt("pct"), Modifier.weight(1f)) { OrbitLink.send(JSONObject().put("t", "volume").put("v", it)) }
-    Knob("Brightness", Icons.Rounded.BrightnessMedium, if (st?.isNull("brightness") == false) st!!.optInt("brightness") else null, Modifier.weight(1f)) {
-        OrbitLink.send(JSONObject().put("t", "brightness").put("v", it.coerceAtLeast(1)))
-    }
+    Knob("Volume", Icons.Rounded.VolumeUp, vol?.takeIf { !it.isNull("pct") }?.optInt("pct"), Modifier.weight(1f), ::setVolume)
+    Knob("Brightness", Icons.Rounded.BrightnessMedium, st?.takeIf { !it.isNull("brightness") }?.optInt("brightness"), Modifier.weight(1f), ::setBrightness)
 }
 
 /** How far (percent) a finger going round a knob turned it: the short way, over 270 degrees. */
@@ -623,7 +637,7 @@ internal fun knobTurn(from: Float, to: Float): Float {
 
 @Composable
 private fun Knob(label: String, icon: ImageVector, value: Int?, modifier: Modifier, change: (Int) -> Unit) {
-    val haptic = LocalHapticFeedback.current
+    val haptic = rememberHaptic()
     var held by remember { mutableStateOf(false) }
     var v by remember { mutableFloatStateOf(value?.toFloat() ?: 0f) }
     if (!held && value != null) v = value.toFloat()
@@ -720,7 +734,7 @@ private fun KeyRow(modifier: Modifier) {
 
 @Composable
 private fun Key(id: String, sc: Shortcut?, i: Int, modifier: Modifier, small: Boolean = false) {
-    val haptic = LocalHapticFeedback.current
+    val haptic = rememberHaptic()
     val p = remember { Animatable(if (i < 0) 1f else 0f) }
     LaunchedEffect(Unit) { if (i >= 0) { delay(60L + i * 22); p.animateTo(1f, spring(.72f, 260f)) } }
     val touch = remember { MutableInteractionSource() }
@@ -728,7 +742,7 @@ private fun Key(id: String, sc: Shortcut?, i: Int, modifier: Modifier, small: Bo
     val press by animateFloatAsState(if (down) .92f else 1f, spring(.45f, 600f), label = "press")
     val flash = remember { Animatable(0f) }
     val scope = rememberCoroutineScope()
-    val st by OrbitLink.stats.collectAsState()
+    val st = live()
     val power = if (id == "power") rememberPower() else null
     val on = sc?.on == true || power?.mode == "performance"
     val green = power?.mode == "power-saver"
@@ -741,7 +755,7 @@ private fun Key(id: String, sc: Shortcut?, i: Int, modifier: Modifier, small: Bo
         .clickable(touch, null, onClickLabel = name) {
             haptic.performHapticFeedback(if (sc != null) HapticFeedbackType.VirtualKey else HapticFeedbackType.Confirm)
             when (id) {
-                "music" -> OrbitLink.send(JSONObject().put("t", "media").put("player", media?.optString("player") ?: "").put("a", "PlayPause"))
+                "music" -> mediaDo(media?.optString("player").orEmpty(), "PlayPause")
                 "power" -> power?.modes?.takeIf { it.isNotEmpty() }?.let { m -> power.set(m[(m.indexOf(power.mode) + 1) % m.size]) }
                 "cpu" -> Unit
                 else -> { sc?.act?.invoke(); if (sc?.on != true) scope.launch { flash.snapTo(.9f); flash.animateTo(0f, tween(420)) } }
@@ -771,6 +785,7 @@ private fun Key(id: String, sc: Shortcut?, i: Int, modifier: Modifier, small: Bo
 @Composable
 private fun BoxScope.MusicKey(m: JSONObject?) {
     val art = rememberArt(m)
+    val title = m?.optString("title").orEmpty()
     val playing = m?.optString("status") == "Playing"
     if (art != null) Image(art.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
     Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = if (art == null) 0f else if (playing) .15f else .45f)))
@@ -780,4 +795,7 @@ private fun BoxScope.MusicKey(m: JSONObject?) {
             for (i in 0..2) { val h = size.height * (.35f + .6f * abs(kotlin.math.sin(beat * (i + 1) + i))); drawRoundRect(Color.White, Offset(i * size.width / 3, size.height - h), androidx.compose.ui.geometry.Size(size.width / 5, h), androidx.compose.ui.geometry.CornerRadius(3f)) }
         }
     } else Icon(if (m == null) Icons.Rounded.MusicNote else Icons.Rounded.PlayArrow, null, Modifier.align(Alignment.Center).size(34.dp), tint = if (art == null) Orbit.Text else Color.White)
+    if (playing && art == null) Icon(Icons.Rounded.Pause, null, Modifier.align(Alignment.Center).size(34.dp), tint = Orbit.Text)
+    if (art == null && title.isNotEmpty()) Text(title, Modifier.align(Alignment.TopStart).padding(12.dp), color = Orbit.Text.copy(alpha = .75f),
+        style = MaterialTheme.typography.labelMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
 }

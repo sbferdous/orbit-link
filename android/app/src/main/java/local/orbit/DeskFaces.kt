@@ -149,7 +149,7 @@ private class Block : Face(20) {
         val (w, h) = size
         val tall = w < h
         val tight = w >= h * 1.2f && w < 430.dp.toPx()
-        val px = if (tall) min(.72f * w, .50f * h) else min(.37f * w, (if (tight) .92f else 1.12f) * h)
+        val px = if (tall) min(.72f * w, .46f * h) else min(.37f * w, (if (tight) .92f else .94f) * h)  // a short one (the shelf) keeps off the date
         if (tall) {
             melt("h", t, t.hh, px, w / 2, h / 2 - px * .45f, ink.fg, spacing = -.065f)
             melt("m", t, t.mm, px, w / 2, h / 2 + px * .45f, ink.ac, spacing = -.065f)
@@ -280,8 +280,10 @@ private class Dots : Face(15) {
     private var shape = 0
     override fun DrawScope.paint(t: Now) {
         val (w, h) = size
-        val land = w > h; val cols = if (land) 31 else 15; val p = w / cols; val rows = (h / p).toInt().coerceAtLeast(1)
-        val oy = (h - (rows - 1) * p) / 2
+        val land = w > h; val cols = if (land) 31 else 15
+        val p = if (land) min(w / cols, h / 9) else w / cols  // short: smaller dots, so the seconds keep a row under the digits
+        val rows = (h / p + .01f).toInt().coerceAtLeast(1)
+        val ox = (w - (cols - 1) * p) / 2; val oy = (h - (rows - 1) * p) / 2
         if (shape != cols * 1000 + rows) { shape = cols * 1000 + rows; glow = FloatArray(cols * rows) }
         val on = ByteArray(cols * rows)
         fun put(c: Char, x0: Int, y0: Int, k: Int = 1) { if (c.isDigit()) GLYPHS[c - '0'].forEachIndexed { i, b -> val x = x0 + i % 5; val y = y0 + i / 5; if (b == '1' && x in 0 until cols && y in 0 until rows) on[y * cols + x] = k.toByte() } }
@@ -296,7 +298,7 @@ private class Dots : Face(15) {
             val v = glow[i]; val wave = .5f + .5f * sin(x * .42f + y * .3f - t.ms % 389557L / 620f)
             var a = mix(.075f + .05f * wave, .80f + .2f * wave, v); var r = p * mix(.13f, .40f + .035f * wave, v); var c = if (on[i] == 2.toByte()) ink.ac else ink.fg
             if (y == rows - 1 && x / cols.toFloat() <= t.s / 60) { a = .95f; c = ink.ac; r = p * .17f }
-            drawCircle(c, r, Offset(p / 2 + x * p, oy + y * p), a)
+            drawCircle(c, r, Offset(ox + x * p, oy + y * p), a)
         }
     }
 }

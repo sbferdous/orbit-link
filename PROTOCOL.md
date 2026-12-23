@@ -36,12 +36,18 @@ The phone connects only to the answer whose `fp` matches the pinned one.
 
 Until `hello` succeeds, the computer accepts only `hello` and `pair`.
 
+The `hello` answer also carries `"wall_have"`: the SHA-256 (hex) of the phone's wallpaper as the computer has it, empty
+if it has none (only while one phone is paired). The phone sends its wallpaper again when that differs from what it has.
+
 A phone with the core (core/) adds `"core": "<its core id>"` to `hello`. A computer with the core answers with
 `"core_id": "<its core id>"` and, if the phone isn't one of its core devices yet, `"core": "orbit://join?…"`: a
 private one-time code the phone joins with (no question asked). Then this whole protocol also runs inside a core
 tunnel (core/DESIGN.md, "Tunnels"), which reaches the computer from anywhere.
 
 ## Requests and replies
+
+A slow request must not hold up the others: replies can come back in a different order from the requests, so match them
+by `id`. File transfers, the screen and the away switch are still handled in order.
 - **Phone → computer:** the phone may add an `id`; the computer copies it into its reply.
 - **Computer → phone:** the computer adds `rid`; the phone copies it into its reply.
 - Messages without `id`/`rid` are one-way events.

@@ -98,6 +98,23 @@
                 <data android:mimeType="*/*" />
             </intent-filter>
         </activity>
+        <!-- "Send clipboard" in Quick Settings: an unseen screen reads it, as Android only lets the app in front -->
+        <activity
+            android:name=".ClipSendActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <service
+            android:name=".ClipTile"
+            android:exported="true"
+            android:icon="@drawable/ic_stat_orbit"
+            android:label="Send clipboard"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
         <service
             android:name=".LinkService"
             android:exported="false"

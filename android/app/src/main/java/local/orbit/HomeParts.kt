@@ -61,7 +61,6 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
@@ -97,7 +96,7 @@ internal fun waveGoal(i: Int, n: Int, level: Float, press: Float, ripple: Float)
 @Composable
 fun WaveBar(icon: ImageVector, label: String, value: Int, modifier: Modifier = Modifier, muted: Boolean = false, alive: Boolean = false,
             iconLabel: String? = null, onIcon: (() -> Unit)? = null, onChange: (Int) -> Unit) {
-    val haptic = LocalHapticFeedback.current
+    val haptic = rememberHaptic()
     val scope = rememberCoroutineScope()
     var held by remember { mutableStateOf(false) }
     var local by remember { mutableFloatStateOf(value.toFloat()) }
@@ -204,7 +203,7 @@ private const val BARS = 44
 /** Two to four choices with a thumb that slides to the picked one. */
 @Composable
 fun SlideSwitch(options: List<Pair<ImageVector, String>>, picked: Int, modifier: Modifier = Modifier, onPick: (Int) -> Unit) {
-    val haptic = LocalHapticFeedback.current
+    val haptic = rememberHaptic()
     BoxWithConstraints(modifier.fillMaxWidth().height(46.dp).clip(RoundedCornerShape(14.dp)).background(Orbit.Navy.copy(alpha = .45f)).padding(3.dp)) {
         val w = maxWidth / options.size
         val at by animateFloatAsState(picked.coerceAtLeast(0).toFloat(), spring(.72f, 420f), label = "thumb")

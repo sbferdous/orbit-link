@@ -194,9 +194,14 @@ class MirrorService : Service() {
         override fun onDisplayAdded(id: Int) {}
         override fun onDisplayRemoved(id: Int) {}
         override fun onDisplayChanged(id: Int) {
-            if (id == Display.DEFAULT_DISPLAY && codec != null && screen(this@MirrorService).let { it.widthPixels to it.heightPixels } != shown) open()
+            if (id == Display.DEFAULT_DISPLAY && codec != null && screen(this@MirrorService).let { it.widthPixels to it.heightPixels } != shown) {
+                // after the rotation animation: resized in the middle of it, the computer's picture stayed mostly black
+                work.removeCallbacks(turned)
+                work.postDelayed(turned, 600)
+            }
         }
     }
+    private val turned = Runnable { open() }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         @Suppress("DEPRECATION") val data = intent?.getParcelableExtra<Intent>("data")
@@ -243,8 +248,9 @@ class MirrorService : Service() {
             lag = Lag()
             shown = m.widthPixels to m.heightPixels
             announce(w, h)
-            // Android allows one virtual display per "Start now", so it's kept and resized
-            display?.let { it.resize(w, h, m.densityDpi); it.surface = surface }
+            // Android allows one virtual display per "Start now", so it's kept and resized. Without a surface meanwhile, so
+            // the new one gets the whole screen drawn into it, not only what changes next
+            display?.let { it.setSurface(null); it.resize(w, h, m.densityDpi); it.surface = surface }
                 ?: run { display = p.createVirtualDisplay("Orbit Link", w, h, m.densityDpi, DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, surface, null, work) }
             old?.let { runCatching { it.stop() }; it.release() }
             return

@@ -197,6 +197,14 @@ def run(argv, done=None):
     return p
 
 
+def in_thread(fn, done):
+    """fn() off the UI thread (it starts a program and waits for it); done(its result) back on it."""
+    def work():
+        got = fn()
+        GLib.idle_add(lambda: done(got) and False)
+    threading.Thread(target=work, daemon=True).start()
+
+
 def last_error(out):
     errs = [l.split("ERROR:", 1)[-1].strip() for l in out.splitlines() if "ERROR" in l]
     return errs[-1] if errs else (out.strip().splitlines() or ["failed"])[-1]
@@ -426,7 +434,7 @@ switch:checked slider { background: var(--o-on); }
 .minitile { background: alpha(var(--o-bg), 0.55); border-radius: 11px; padding: 9px 11px;
             box-shadow: inset 0 0 0 1px var(--o-line); }
 .pcard.media { padding: 0; }
-.minitile.pickup { padding: 10px 10px 10px 14px; }
+.minitile.pickup { padding: 10px 8px 10px 12px; }
 .lyric { font-size: 14px; font-weight: 600; color: var(--o-faint); }
 .lyric.now { font-size: 20px; font-weight: 700; letter-spacing: -0.4px; color: var(--o-ink); }
 .lyric.next { color: var(--o-muted); }
@@ -547,11 +555,12 @@ class Tint(Gtk.Widget):
 
 class Columns(Gtk.Widget):
     """The home page's three columns: the left one a share of the width (between `least` and `most`), the middle
-    one as wide as it asks, the right one the rest. Steady: nothing shifts while photos load or texts change."""
+    one as wide as it asks, the right one the rest. Where the right one would be squeezed, the left gives way, down
+    to `floor`. Steady: nothing shifts while photos load or texts change."""
 
-    def __init__(self, left, mid, right, share=0.24, least=330, most=470):
+    def __init__(self, left, mid, right, share=0.26, least=380, most=500, floor=340):
         super().__init__(hexpand=True, vexpand=True)
-        self.cols, self.share, self.least, self.most = (left, mid, right), share, least, most
+        self.cols, self.share, self.least, self.most, self.floor = (left, mid, right), share, least, most, floor
         for c in self.cols:
             c.set_parent(self)
 
@@ -561,13 +570,13 @@ class Columns(Gtk.Widget):
     def do_measure(self, orientation, for_size):
         sizes = [c.measure(orientation, -1) for c in self.cols]
         if orientation == Gtk.Orientation.HORIZONTAL:
-            return self.least + sizes[1][0] + sizes[2][0], self.least + sizes[1][1] + sizes[2][1], -1, -1
+            return self.floor + sizes[1][0] + sizes[2][0], self.least + sizes[1][1] + sizes[2][1], -1, -1
         return max(s[0] for s in sizes), max(s[1] for s in sizes), -1, -1
 
     def do_size_allocate(self, w, h, baseline):
         left, mid, right = self.cols
-        mw = mid.measure(Gtk.Orientation.HORIZONTAL, -1)[0]
-        lw = int(max(self.least, min(self.most, w * self.share)))
+        mw, rmin = (c.measure(Gtk.Orientation.HORIZONTAL, -1)[0] for c in (mid, right))
+        lw = int(max(self.floor, min(self.most, max(self.least, w * self.share), w - mw - rmin)))
         x = 0
         for c, cw in ((left, lw), (mid, mw), (right, max(1, w - lw - mw))):
             c.allocate(cw, h, -1, Gsk.Transform().translate(orbitmenu.point(x, 0)))
@@ -856,6 +865,7 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
                    "clips": [], "notes": []}
         self.notif_open, self.photo_wanted, self.calls, self.gallery_count = None, {}, [], 0
         self.gallery_album, self.gallery_busy, self.gallery_done, self.gallery_ids = "", False, False, set()
+        self.gallery_shown = ""  # the album whose photos the home grid holds ("" = all photos)
         self.photos, self.photos_asked = {}, set()
         self.daemon_up = True
         self.settings = load_settings()
@@ -867,9 +877,9 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
         self.messages = {}  # thread id -> {uid: message}
         self.addr_of = {}  # thread id -> phone number to reply to
         self.open_thread = None
-        self.apps = None
+        self.apps, self.apps_search, self.apps_loading = None, 0, False
         self.media_tick = 0
-        self.pstats, self.art_path, self.lap_wall = {}, None, ""
+        self.pstats, self.art_stamp, self.lap_wall = {}, None, ""
         self.layout = {"side": "right", "portrait": False, "text": "M"}
         self.screen_on, self.screen_size = False, ""
         self.lap_mon, self.touched = ("", ""), {}
@@ -922,6 +932,10 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
         space = Gtk.EventControllerKey(propagation_phase=Gtk.PropagationPhase.CAPTURE)  # before the focused button
         space.connect("key-pressed", self.on_space)
         self.add_controller(space)
+        press = Gtk.GestureClick(button=0, propagation_phase=Gtk.PropagationPhase.CAPTURE)
+        press.connect("pressed", self.on_press)
+        self.add_controller(press)
+        self.by_keys = False  # moving around with Tab and the arrows? then Space presses what they reached
         self.refresh_status()
         self.refresh_screen()
         self.poll_laptop()
@@ -1068,7 +1082,7 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
             if not self.threads:
                 self.load_threads()
             self.load_calls()
-        if name == "apps" and self.apps is None:
+        if name == "apps" and self.apps is None and not self.apps_loading:
             self.load_apps()
         if name == "settings":
             self.check_health()
@@ -1098,9 +1112,11 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
         """Everything orbitd pushes: the phone's state, notifications, media, files, Caffeine Mode."""
         t, ph = m.get("t"), self.ph
         if t == "daemon":
-            self.daemon_up = m.get("up")
+            changed, self.daemon_up = self.daemon_up != m.get("up"), m.get("up")
             if not self.daemon_up:
                 ph.update(online=False)
+            if changed:
+                self.refresh_devices()
             self.later("status", self.refresh_status)
         elif t == "snapshot":
             self.away_group.set_visible(bool(m.get("core")))
@@ -1119,8 +1135,9 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
             if ph["online"] and self.apps:
                 self.later("icons", self.fetch_app_icons, 1500)
             self.poll_phone(force=True)
-            if ph["online"] and self.stack.get_visible_child_name() == "messages":
-                self.load_threads()
+            if ph["online"]:  # ahead of time, so the page opens with them in it
+                self.later("sms", self.load_threads, 0 if self.stack.get_visible_child_name() == "messages" else 1500)
+                self.later("calls", self.load_calls, 1500)
         elif t == "phones":
             self.render_phones(m.get("phones") or [], m.get("cur"))
         elif t == "phone":
@@ -1137,7 +1154,7 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
             self.later("notifs", self.refresh_notifications)
         elif t == "media":
             ph["media"] = m.get("media")
-            self.later("media", self.refresh_media)
+            self.later("media", self.refresh_media, 40)
         elif t == "awake":
             ph["awake"] = m.get("on", False)
             self.refresh_awake()
@@ -1194,7 +1211,7 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
             return col
 
         left = column("From your phone", icon_button("ph-arrows-clockwise-symbolic", "Refresh photos and calls",
-                                                     self.load_extras), width_request=320)
+                                                     self.load_extras))
         slot = Gtk.Box(height_request=116)
         left.append(slot)
         self.hover.add(slot, self.clip_card(), width=lambda w: w + 90)
@@ -1230,7 +1247,8 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
         self.gallery = Gtk.FlowBox(min_children_per_line=3, max_children_per_line=3, homogeneous=True,
                                    selection_mode=Gtk.SelectionMode.NONE, column_spacing=6, row_spacing=6,
                                    valign=Gtk.Align.START)
-        self.gallery_note = Gtk.Label(xalign=0, wrap=True, css_classes=["empty"])
+        self.gallery_note = Gtk.Label(xalign=0, wrap=True, css_classes=["empty"],
+                                      label="Connect the phone to see its photos")
         inner = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         inner.append(self.gallery)
         inner.append(self.gallery_note)
@@ -1246,7 +1264,7 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
         # its natural width follows what it shows (photos still loading, long clips): held steady, so nothing shifts
         cols = [left]
 
-        stage = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, css_classes=["stage"], width_request=360)
+        stage = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, css_classes=["stage"], width_request=330)
         mid = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, valign=Gtk.Align.CENTER, halign=Gtk.Align.CENTER,
                       vexpand=True)
         mid.append(self.build_phone_mockup(250))
@@ -1297,6 +1315,7 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
         grid.attach(self.pickup_card(), 0, 3, 2, 1)
         right.append(grid)
         cols.append(right)
+        self.render_clips()  # its empty words, before (or without) the service's first answer
         root.append(Columns(*cols))
         self.hover.add(slots[0], self.battery_card(), width=lambda w: 2 * w + 14, opening=self.fetch_bat_log)
         self.hover.add(slots[1], self.sound_card(), width=lambda w: w + 80, right=True)
@@ -1390,16 +1409,34 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
         if key == Gdk.KEY_Escape and self.home_stack.get_visible_child_name() != "main" \
                 and not self.orbit_menu.get_can_target():
             self.unfocus()
+            GLib.idle_add(lambda: self.set_focus_visible(False))  # Esc is not moving around: no ring on the card
             return True
         return False
 
+    def on_press(self, g, _n, x, y):
+        """A click anywhere ends moving by keyboard (so Space is the music's again) and leaves a text field: GTK
+        alone keeps the cursor there after a click on bare window, and Space would be typed into it."""
+        self.by_keys = False
+        self.set_focus_visible(False)
+        f = self.get_focus()
+        if not isinstance(f, Gtk.Text) or g.get_last_event(g.get_current_sequence()).get_surface() != self.get_surface():
+            return  # (a popover has its own surface and coordinates: its fields keep the cursor)
+        hit, field = self.pick(x, y, Gtk.PickFlags.DEFAULT), f.get_parent()
+        if hit and not (hit == field or hit.is_ancestor(field)):
+            self.set_focus(None)
+
     def on_space(self, _c, key, _code, state):
-        """Space plays or pauses the phone's music, unless you're typing or moving around with the keyboard
-        (then it presses the button that has the focus ring, as usual)."""
+        """Space plays or pauses the phone's music, unless you're typing, or moving around with the keyboard on
+        something Space presses (then it presses that, as usual)."""
+        if key in hover.NAV or key == Gdk.KEY_Escape:  # (GTK's focus ring also comes on for Esc: not moving around)
+            self.by_keys = key != Gdk.KEY_Escape
         md = self.ph["media"] if self.ph["online"] else None
         mods = Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.ALT_MASK | Gdk.ModifierType.SUPER_MASK
-        if key != Gdk.KEY_space or state & mods or self.get_focus_visible() or not (md and (md.get("title") or md.get("app"))) \
-                or isinstance(self.get_focus(), (Gtk.Editable, Gtk.TextView)) or self.orbit_menu.get_can_target():
+        f = self.get_focus()
+        pressable = (Gtk.Button, Gtk.Switch, Gtk.CheckButton, Gtk.ListBoxRow, Gtk.FlowBoxChild)
+        if key != Gdk.KEY_space or state & mods or not (md and (md.get("title") or md.get("app"))) \
+                or isinstance(f, (Gtk.Editable, Gtk.TextView)) or self.orbit_menu.get_can_target() \
+                or (self.by_keys and isinstance(f, pressable)):
             return False
         self.media_action("PlayPause")
         return True
@@ -1649,6 +1686,9 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
                               self.wifi_box, self.wifi_note, chips])
 
     def scan_wifi(self):
+        if not self.wifi_box.get_first_child():
+            self.wifi_note.set_label("Looking for networks…" if self.ph["online"] else "Connect the phone to see its networks")
+            self.wifi_note.set_visible(True)
         if self.ph["online"]:
             self.link.request({"t": "wifi_scan"}, self.render_wifi)
 
@@ -1756,6 +1796,7 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
 
     PICKUP_ICONS = {"web": "ph-link-symbolic", "video": "ph-play-circle-symbolic", "music": "ph-music-notes-symbolic",
                     "map": "ph-compass-symbolic", "file": "ph-file-symbolic"}
+    PICKUP_EMPTY = "Play something or copy a link on the phone: it shows up here, ready to go on with on this computer"
 
     def pickup_card(self):
         """Pick up here: what you were just doing on the phone (a page, a video at its second, a route), one click
@@ -1763,7 +1804,8 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
         c = self.card("Pick up here", "ph-arrows-left-right-symbolic")
         c.get_first_child().append(Gtk.Label(label="what you were just doing on the phone", css_classes=["faint", "small"]))
         self.pickup_box = Gtk.Box(spacing=10, homogeneous=True, margin_top=10)
-        self.pickup_note = Gtk.Label(xalign=0, wrap=True, margin_top=10, visible=False, css_classes=["faint", "small"])
+        self.pickup_note = Gtk.Label(xalign=0, wrap=True, margin_top=10, css_classes=["faint", "small"],
+                                     label=self.PICKUP_EMPTY)
         c.append(self.pickup_box)
         c.append(self.pickup_note)
         self.pickup_card_box, self.pickup_seen = c, None
@@ -1783,7 +1825,7 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
         while (c := box.get_first_child()):
             box.remove(c)
         for i, it in enumerate(items):
-            tile = Gtk.Box(spacing=12, css_classes=["minitile", "pickup"])
+            tile = Gtk.Box(spacing=9, css_classes=["minitile", "pickup"])
             tile.append(Gtk.Image(icon_name=self.PICKUP_ICONS.get(it.get("kind"), "ph-arrow-square-out-symbolic"),
                                   pixel_size=20, valign=Gtk.Align.CENTER, css_classes=["acc-ink"] if i == 0 else ["sub"]))
             words = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, hexpand=True, valign=Gtk.Align.CENTER)
@@ -1800,8 +1842,7 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
             tile.append(go)
             box.append(tile)
         box.set_visible(bool(items))
-        msg = r.get("msg") or ("" if items else "Play something or copy a link on the phone: it shows up here, "
-                               "ready to go on with on this computer")
+        msg = r.get("msg") or ("" if items else self.PICKUP_EMPTY)
         self.pickup_note.set_label(msg)
         self.pickup_note.set_visible(bool(msg))
 
@@ -2213,6 +2254,8 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
             m.bar.set_fraction(used / total if total else 0)
             m.val.set_label(f"{gb(used):.0f} / {gb(total):.0f} GB" if total else "–")
         if not on:
+            while (c := self.wifi_box.get_first_child()):  # another day's networks: no buttons that can't work
+                self.wifi_box.remove(c)
             self.net_big.set_label("Offline")
             self.net_sub.set_label("Open Orbit Link on the phone")
             self.net_rate.set_label("")
@@ -2268,6 +2311,7 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
             flow = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, column_spacing=5, row_spacing=5, max_children_per_line=3)
             while (c := wide.get_first_child()):
                 wide.remove(c)
+                c.get_child().set_ellipsize(Pango.EllipsizeMode.END)  # an app's long action never widens the phone
                 flow.append(c)
             col.append(flow)
             return col
@@ -2368,6 +2412,13 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
             return
         self.gallery_busy = True
         album = self.gallery_album
+        if album != self.gallery_shown:  # not the other album's photos under this one's name while it loads
+            self.gallery_shown, self.gallery_count = album, 0
+            while (c := self.gallery.get_first_child()):
+                self.gallery.remove(c)
+        if not self.gallery_count:
+            self.gallery_note.set_label("Getting the photos…")
+            self.gallery_note.set_visible(True)
         self.link.request({"t": "gallery", "n": self.GALLERY_PAGE, "offset": self.gallery_count if more else 0,
                            "album": album}, lambda r: album == self.gallery_album and self.render_gallery(r, append=more))
 
@@ -2391,6 +2442,8 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
             self.album_grid.remove(c)
         if not r.get("ok"):
             self.album_grid.append(Gtk.Label(label=r.get("msg") or "Couldn't read albums", wrap=True, css_classes=["empty"]))
+        if r.get("ok") and not r.get("albums"):
+            self.album_grid.append(Gtk.Label(label="No albums on the phone yet", wrap=True, css_classes=["empty"]))
         for a in r.get("albums") or []:
             tile = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
             try:
@@ -2498,6 +2551,8 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
     def load_calls(self):
         if self.ph["online"]:
             self.link.request({"t": "calls", "n": 40}, self.render_calls)
+        elif not self.calls:
+            self.render_calls({"msg": "Phone not connected"})
 
     def msg_tab(self, key):
         self.msg_stack.set_visible_child_name(key)
@@ -2518,7 +2573,7 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
             mins, secs = divmod(int(c.get("secs") or 0), 60)
             sub = " · ".join(x for x in (kind, when(c.get("time", 0) * 1000), f"{mins}:{secs:02d}" if c.get("secs") else "",
                                          c.get("number") if c.get("name") else "") if x)
-            row = text_row(who, sub, subtitle_lines=1, activatable=True)
+            row = text_row(who, sub, title_lines=1, subtitle_lines=1, activatable=True)
             icon = {"in": "ph-phone-incoming-symbolic", "out": "ph-phone-outgoing-symbolic"}.get(c["type"], "ph-phone-x-symbolic")
             row.add_prefix(Gtk.Image(icon_name=icon, css_classes=["bad"] if c["type"] == "missed" else ["faint"]))
             if c["type"] == "missed":
@@ -2561,7 +2616,7 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
                 lambda r: r.get("ok") or self.toast(r.get("msg") or "Couldn't save")))
             row.append(chk)
             label = notepad.heading(n) + (f" · {notepad.progress(n['items'])}" if n.get("items") else "")
-            row.append(Gtk.Label(label=label, xalign=0, hexpand=True, wrap=True, wrap_mode=2,
+            row.append(Gtk.Label(label=label, xalign=0, hexpand=True, wrap=True, wrap_mode=2, lines=2, ellipsize=3,
                                  css_classes=["done"] if n.get("done") else []))
             row.append(icon_button("ph-x-symbolic", "Delete note",
                                    lambda i=n["id"]: self.link.request({"t": "note_delete", "nid": i}, lambda r: None)))
@@ -2692,7 +2747,7 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
             if q and q not in m["addr"].lower() and q not in m["body"].lower():
                 continue
             row = text_row(m["addr"], ("You: " if m["out"] else "") + plain(m["body"]),
-                           subtitle_lines=1, activatable=True)
+                           title_lines=1, subtitle_lines=1, activatable=True)
             av = Adw.Avatar(size=40, text=m["addr"], show_initials=True)
             av.set_custom_image(self.contact_photo(self.addr_of.get(m["thread"], "")))
             row.add_prefix(av)
@@ -2857,7 +2912,7 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
         self.app_flow.set_filter_func(self.app_filter)
         self.apps_stack = Gtk.Stack(vexpand=True)
         self.apps_stack.add_named(Gtk.ScrolledWindow(child=self.app_flow), "grid")
-        self.apps_status = Adw.StatusPage(icon_name="ph-squares-four-symbolic", title="Loading apps…")
+        self.apps_status = Adw.StatusPage(icon_name="ph-squares-four-symbolic")
         self.apps_btn = Gtk.Button(label="Set up mirroring", halign=Gtk.Align.CENTER,
                                    css_classes=["pill", "suggested-action"], visible=False)
         self.apps_btn.connect("clicked", lambda *_: self.with_adb(lambda s: self.load_apps()))
@@ -2873,30 +2928,51 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
         return (self.show_system.get_active() or not a["system"]) and (not q or q in a["name"].lower())
 
     def load_apps(self):
-        self.apps_status.set_title("Loading apps…")
-        self.apps_status.set_description("")
-        self.apps_btn.set_visible(False)
-        self.apps_stack.set_visible_child_name("status")
+        """The page answers at once: last time's list, or what is missing. The phone is looked for meanwhile (that
+        takes seconds when wireless debugging is off) and the page follows what turns up."""
+        cached = self.settings.get("apps_cache") or []
+        if cached:
+            self.apps = cached
+            self.render_apps()
+            self.apps_stack.set_visible_child_name("grid")
+            self.fetch_app_icons()
+        else:
+            self.apps_note("Looking for your phone…" if self.settings.get("apps_seen") else "Mirroring isn't set up")
+        self.apps_search, self.apps_loading = self.apps_search + 1, True
+        mine = self.apps_search  # after pairing or Refresh, an older search still on its way says nothing
 
         def got_serial(serial):
-            if not serial:
-                self.apps_status.set_title("Mirroring isn't set up")
-                self.apps_status.set_description("Apps open in their own windows through wireless debugging.")
-                self.apps_btn.set_visible(True)
+            if mine != self.apps_search:
                 return
-            run(["scrcpy", "-s", serial, "--list-apps"], listed)
+            if serial:
+                return run(["scrcpy", "-s", serial, "--list-apps"], listed)
+            self.apps_loading = False
+            if not cached:
+                self.apps_note("Mirroring isn't set up")
 
-        def listed(ok, out):
-            self.apps = parse_apps(out)
-            if not self.apps:
-                self.apps_status.set_title("Couldn't list apps")
-                self.apps_status.set_description(last_error(out))
-                self.apps_btn.set_visible(True)
+        def listed(_ok, out):
+            if mine != self.apps_search:
                 return
+            self.apps_loading = False
+            apps = parse_apps(out)
+            if not apps:
+                if not cached:
+                    self.apps = []
+                    self.apps_note("Couldn't list apps", last_error(out))
+                return
+            self.apps = apps
+            self.save("apps_cache", apps)
+            self.save("apps_seen", True)
             self.render_apps()
             self.apps_stack.set_visible_child_name("grid")
             self.fetch_app_icons()
         self.find_adb(got_serial)
+
+    def apps_note(self, title, text="Apps open in their own windows through wireless debugging."):
+        self.apps_status.set_title(title)
+        self.apps_status.set_description(text)
+        self.apps_btn.set_visible(True)
+        self.apps_stack.set_visible_child_name("status")
 
     def render_apps(self):
         pinned = self.settings.get("pinned_apps", [])
@@ -3054,17 +3130,18 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
         has = bool(md and (md.get("title") or md.get("app")))
         self.md_src.set_label(f"{md.get('app') or 'Media'} on the phone" if has else "Media")
         self.md_title.set_label((md.get("title") or "Unknown") if has else "Nothing playing")
-        self.md_artist.set_label(md.get("artist", "") if has else "Play something on the phone to control it here")
+        self.md_artist.set_label(md.get("artist", "") if has else "Play something on the phone")
         self.md_btns[1].set_icon_name("ph-pause-fill-symbolic" if has and md.get("playing") else "ph-play-fill-symbolic")
         for b in self.md_btns:
             b.set_sensitive(has)
         art = md.get("art") if has else ""
-        if art != self.art_path:
-            self.art_path = art
+        if player.stamp(art) != self.art_stamp:
+            self.art_stamp = player.stamp(art)
             self.art.set_paintable(Cover(art, 124, 124) if art else None)
             self.art_tint = player.art_colors(art) if art else None
         self.md_tint.set_colors(getattr(self, "art_tint", None), has and self.settings.get("wash") != "music")  # the whole window has them
         tint = getattr(self, "art_tint", None)
+        self.md_eq.set_visible(has)
         self.md_eq.set_playing(has and md.get("playing"), tint[0] if tint else None)
         self.vols["media"].scale.set_alive(bool(has and md.get("playing")))
         self.set_wash()
@@ -3157,7 +3234,18 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
         return False
 
     def media_action(self, a):
-        self.ask({"t": "media_ctl", "a": a})
+        md = self.ph["media"]
+        flip = a == "PlayPause" and bool(md) and self.ph["online"]
+        if flip:  # show it at once; the phone confirms with a media update
+            was = md.get("playing")
+            md.update(pos=self.media_now(md), at=time.time(), playing=not was)
+            self.refresh_media()
+
+        def done(r):
+            if flip and not r.get("ok") and self.ph["media"] is md:
+                md["playing"] = was
+                self.refresh_media()
+        self.ask({"t": "media_ctl", "a": a}, then=done)
 
     # ---------- files ----------
     FILE_ICONS = (("ph-file-image-symbolic", (".jpg", ".jpeg", ".png", ".webp", ".gif", ".heic")),
@@ -3245,15 +3333,19 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
         return root
 
     def load_phone_dir(self, path):
+        if path != self.phone_dir:  # the old folder's rows would open the wrong files
+            self.dir_list.remove_all()
+            self.dir_note.set_label("Loading…")
+            self.dir_note.set_visible(True)
         self.phone_dir = path
         self.dir_label.set_label("/" + path if path else "Phone storage")
         self.dir_up.set_sensitive(bool(path))
-        self.link.request({"t": "files", "path": path}, self.render_phone_dir)
+        self.link.request({"t": "files", "path": path}, lambda r: path == self.phone_dir and self.render_phone_dir(r))
 
     def render_phone_dir(self, r):
         self.dir_list.remove_all()
         self.dir_note.set_visible(not r.get("ok") or not r.get("files"))
-        self.dir_note.set_label(r.get("msg") or "Empty folder" if not r.get("ok") else "Empty folder")
+        self.dir_note.set_label("Empty folder" if r.get("ok") else r.get("msg") or "Couldn't read this folder")
         if not r.get("ok"):
             return
         self.phone_dir = r.get("path", self.phone_dir).strip(".")
@@ -3647,7 +3739,7 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
         ph = self.ph
         mark(self.h_link, ph["online"], f"Connected to {tidy_name(ph['name']) or 'the phone'}" if ph["online"]
              else "Phone not connected. Open Orbit Link on the phone, on the same Wi-Fi")
-        svc = place.service_running()
+        svc = self.daemon_up  # the window's own line to it: no need to ask systemd
         mark(self.h_svc, svc, "Running" if svc else "Off. " + ("Open Orbit Link again" if WIN else "Run: systemctl --user enable --now orbit-link"))
         self.h_adb.set_subtitle("Looking for the phone…" if probe else "Click Check to test")
         if probe:  # find_adb never prompts; it may reconnect on its own
@@ -3683,7 +3775,7 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
                 devices = json.load(f)
         except (OSError, ValueError):
             devices = {}
-        running = place.service_running()
+        running = self.daemon_up
         if not running:
             r = text_row("Background service is off", "Open Orbit Link again" if WIN else "systemctl --user enable --now orbit-link")
             r.add_prefix(badge_icon("ph-warning-symbolic", "violet"))
@@ -3714,10 +3806,24 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
         self.toast("Phone removed; it can't control this computer any more")
 
     def phone_pair_dialog(self):
-        try:
-            info = place.pair_info(ORBITD)
-        except (ValueError, subprocess.SubprocessError) as e:
-            return self.toast(f"Background service problem: {e}")
+        if getattr(self, "pairing_asked", False):
+            return  # a second click while the first is still on its way
+        self.pairing_asked = True
+
+        def ask():
+            try:
+                return place.pair_info(ORBITD)
+            except (OSError, ValueError, subprocess.SubprocessError) as e:
+                return e
+
+        def got(info):
+            self.pairing_asked = False
+            if isinstance(info, Exception):
+                return self.toast(f"Background service problem: {info}")
+            self.show_pair_dialog(info)
+        in_thread(ask, got)
+
+    def show_pair_dialog(self, info):
         os.makedirs(CONF_DIR, exist_ok=True)
 
         join = {"link": ""}
@@ -3792,9 +3898,13 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
         d.connect("closed", closed)
         GLib.timeout_add(1000, poll)
         d.present(self)
+        GLib.idle_add(typed.select_region, 0, 0)  # it takes the focus first, which would highlight all of it
 
     def refresh_hotspot_row(self):
-        self.hotspot_nets = ["Not set"] + place.saved_wifi()
+        in_thread(place.saved_wifi, self.fill_hotspot_row)
+
+    def fill_hotspot_row(self, nets):
+        self.hotspot_nets = ["Not set"] + nets
         cur = self.settings.get("hotspot", "")
         if cur and cur not in self.hotspot_nets:
             self.hotspot_nets.append(cur)
@@ -3884,7 +3994,9 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
         return pop
 
     def offer_hotspot(self):
-        nets = place.saved_wifi()
+        in_thread(place.saved_wifi, self.show_offer)
+
+    def show_offer(self, nets):
         cur = self.settings.get("hotspot", "")
         name = tidy_name(self.ph["name"]) or "the phone"
         if cur:

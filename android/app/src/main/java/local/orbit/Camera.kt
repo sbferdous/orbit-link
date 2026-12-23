@@ -138,10 +138,12 @@ class CameraActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        Watching.start(this)  // or the link drops under this page
         if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) work.post { open() }
     }
 
     override fun onStop() {  // covered or closed: Android takes the camera away then anyway
+        Watching.stop()
         super.onStop()
         work.post { close() }
         if (!isFinishing && !isChangingConfigurations) { Webcam.ended("The camera page was closed on the phone"); finish() }

@@ -82,7 +82,7 @@ fun PairDeviceSheet(close: () -> Unit) = ModalBottomSheet(onDismissRequest = clo
         r.contents?.let { busy = true; pairAny(it) { ok, msg -> busy = false; OrbitLink.toast.value = msg; if (ok) close() } }
     }
     val qr: Bitmap? = remember(link) { link?.let { runCatching { BarcodeEncoder().encodeBitmap(it, BarcodeFormat.QR_CODE, 720, 720) }.getOrNull() } }
-    Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp).padding(bottom = 28.dp),
+    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp).padding(bottom = 28.dp),
         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Text("Pair a device", style = MaterialTheme.typography.titleLarge)
         Text("On the other phone, tablet or computer open Orbit Link, choose Pair a device → Scan, and point it here.",

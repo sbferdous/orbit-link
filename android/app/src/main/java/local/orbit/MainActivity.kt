@@ -17,6 +17,9 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -87,7 +90,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextAlign
@@ -176,7 +178,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
-        OrbitLink.onForeground(true)
+        Watching.start(this)
         PhoneSide.stopRing() // opening Orbit answers "find my phone"
     }
 
@@ -187,9 +189,20 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
-        OrbitLink.onForeground(false)
+        Watching.stop()
         super.onStop()
     }
+}
+
+/** The screens that show or steer the computer. Android starts the next one before it stops the last, so they're
+ *  counted: only when the last one goes does the link go to the background (which stops the computer's status). */
+internal object Watching {
+    private var n = 0
+    fun start(ctx: android.content.Context) {
+        Core.init(ctx); OrbitLink.init(ctx); PhoneSide.init(ctx)  // a screen Android brought back on its own starts them too
+        if (n++ == 0) OrbitLink.onForeground(true)
+    }
+    fun stop() { if (--n == 0) OrbitLink.onForeground(false) }
 }
 
 private data class Tab(val label: String, val icon: androidx.compose.ui.graphics.vector.ImageVector)
@@ -199,6 +212,7 @@ private val TABS = listOf(
     Tab("Apps", Icons.Rounded.Apps), Tab("Commands", Icons.Rounded.Terminal),
 )
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun OrbitApp() {
     val state by OrbitLink.state.collectAsState()
@@ -208,6 +222,12 @@ fun OrbitApp() {
         toast?.let { snack.showSnackbar(it); OrbitLink.toast.value = null }
     }
     val mine by Core.devices.collectAsState()
+    // opened before the link was up: the window had its focus already, so what was copied is offered now
+    val activity = LocalContext.current as? android.app.Activity
+    LaunchedEffect(state) {
+        if (state == LinkState.Online && activity?.hasWindowFocus() == true && activity.getSharedPreferences("orbit", android.content.Context.MODE_PRIVATE).getBoolean("clip_auto", true))
+            PhoneSide.offerClipboard()
+    }
     if (state == LinkState.Unpaired) {
         Box(Modifier.fillMaxSize()) {
             if (mine.isEmpty()) PairScreen() else PhonesHome()  // no computer: the phone stands on its own
@@ -218,7 +238,7 @@ fun OrbitApp() {
     }
     var tab by rememberSaveable { mutableIntStateOf(0) }
     val ctx = LocalContext.current
-    val haptic = LocalHapticFeedback.current
+    val haptic = rememberHaptic()
     var settings by remember { mutableStateOf(false) }
     var notesOpen by remember { mutableStateOf(false) }
     val wantNotes by OrbitLink.openNotes.collectAsState()
@@ -249,7 +269,7 @@ fun OrbitApp() {
             }
         },
     ) { pad ->
-        Box(Modifier.padding(pad).fillMaxSize()) {
+        Box(Modifier.padding(pad).consumeWindowInsets(pad).imePadding().fillMaxSize()) {  // the keyboard pushes the page up, not over it
             when (tab) {
                 0 -> DashboardScreen(openMonitor = { tab = MONITOR }, openScreen = {
                     ctx.startActivity(android.content.Intent(ctx, ScreenActivity::class.java))
@@ -286,7 +306,8 @@ private fun PairScreen() {
         r.contents?.let(::tryPair)  // null when the user backs out
     }
     Column(
-        Modifier.fillMaxSize().background(Orbit.Hero).statusBarsPadding().navigationBarsPadding().padding(28.dp),
+        Modifier.fillMaxSize().background(Orbit.Hero).statusBarsPadding().navigationBarsPadding().imePadding()
+            .verticalScroll(androidx.compose.foundation.rememberScrollState()).padding(28.dp),
         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center,
     ) {
         Image(painterResource(R.drawable.orbit_logo), null, Modifier.size(96.dp).clip(RoundedCornerShape(28.dp)))
@@ -382,7 +403,10 @@ private fun SettingsSheet(openTour: () -> Unit, onDismiss: () -> Unit) {
             Text(when (DeskSetup.after) { "deck" -> "Two knobs and a page of buttons for the computer"; "shelf" -> "The clock stays big, with a row of cards under it"; else -> "Music, battery and more beside the clock" },
                 Modifier.padding(start = 16.dp, top = 8.dp), color = Orbit.Dim, style = MaterialTheme.typography.bodySmall)
             ListItem(headlineContent = { Text("Red in the dark") }, supportingContent = { Text("The clock turns dim red when the lights go out") }, colors = colors,
-                trailingContent = { androidx.compose.material3.Switch(DeskSetup.red, { DeskSetup.red(ctx, it) }) })
+                trailingContent = { TickSwitch(DeskSetup.red) { DeskSetup.red(ctx, it) } })
+            Section("Touch")
+            ListItem(headlineContent = { Text("Vibrate on touch") }, supportingContent = { Text("A small buzz under your finger on buttons, bars and knobs") }, colors = colors,
+                trailingContent = { TickSwitch(Haptics.on) { Haptics.set(ctx, it) } })
             Section("Touchpad")
             val speed by OrbitLink.pointerSpeed.collectAsState()
             Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -434,7 +458,7 @@ private fun MyDevices(colors: androidx.compose.material3.ListItemColors) {
         headlineContent = { Text("Away from home") },
         supportingContent = { Text("Reach your devices from other networks, if it's on there too. Goes through iroh's public servers: they can't read your data, but see your internet address") },
         leadingContent = { BadgeIcon(Icons.Rounded.Public) }, colors = colors,
-        trailingContent = { androidx.compose.material3.Switch(away, { Core.setAway(it) }) },
+        trailingContent = { TickSwitch(away) { Core.setAway(it) } },
     )
     if (pairing) PairDeviceSheet { pairing = false }
     removing?.let { d ->
@@ -492,7 +516,7 @@ private fun ThemePicker() {
 /** One of a few, side by side. */
 @Composable
 private fun Choice(options: List<Pair<String, String>>, picked: String, pick: (String) -> Unit) {
-    val haptic = LocalHapticFeedback.current
+    val haptic = rememberHaptic()
     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp).clip(RoundedCornerShape(Orbit.Radius))
         .background(Orbit.SurfaceHigh).padding(4.dp)) {
         options.forEach { (id, label) ->
@@ -505,6 +529,13 @@ private fun Choice(options: List<Pair<String, String>>, picked: String, pick: (S
             ) { Text(label, color = if (on) Orbit.Text else Orbit.Dim, style = MaterialTheme.typography.labelLarge) }
         }
     }
+}
+
+/** A switch that is felt. */
+@Composable
+private fun TickSwitch(on: Boolean, set: (Boolean) -> Unit) {
+    val haptic = rememberHaptic()
+    androidx.compose.material3.Switch(on, { set(it); haptic.performHapticFeedback(if (it) HapticFeedbackType.ToggleOn else HapticFeedbackType.ToggleOff) })
 }
 
 /** One row per permission Orbit needs to replace KDE Connect; each grants with one tap. */
@@ -563,7 +594,7 @@ private fun PhoneFeatures(colors: androidx.compose.material3.ListItemColors) {
                     "Pictures folder by themselves, over Wi-Fi. Your own copy, no cloud.", color = if (on) Orbit.Ok else Orbit.Dim)
             },
             leadingContent = { BadgeIcon(Icons.Rounded.Backup) }, colors = colors,
-            trailingContent = { androidx.compose.material3.Switch(on, ::turn) },
+            trailingContent = { TickSwitch(on, ::turn) },
             modifier = Modifier.clip(RoundedCornerShape(16.dp)).clickableRow { turn(!on) },
         )
     }
@@ -579,7 +610,7 @@ private fun PhoneFeatures(colors: androidx.compose.material3.ListItemColors) {
                 "photos and files. Ringing it and sending it files or links works either way.", color = Orbit.Dim)
         },
         leadingContent = { BadgeIcon(Icons.Rounded.PhoneAndroid) }, colors = colors,
-        trailingContent = { androidx.compose.material3.Switch(shares, { shares = it; Peers.setShares(ctx, it) }) },
+        trailingContent = { TickSwitch(shares) { shares = it; Peers.setShares(ctx, it) } },
         modifier = Modifier.clip(RoundedCornerShape(16.dp)).clickableRow { shares = !shares; Peers.setShares(ctx, shares) },
     )
     Feature(Icons.Rounded.SignalCellularAlt, "Network type", "Show LTE / 5G on the computer", has(Manifest.permission.READ_PHONE_STATE)) {
@@ -595,11 +626,11 @@ private fun PhoneFeatures(colors: androidx.compose.material3.ListItemColors) {
         supportingContent = { Text("Needed for notifications, messages and find my phone while Orbit Link is closed") },
         leadingContent = { BadgeIcon(Icons.Rounded.Sync) }, colors = colors,
         trailingContent = {
-            androidx.compose.material3.Switch(bg, onCheckedChange = {
+            TickSwitch(bg) {
                 bg = it
                 prefs.edit().putBoolean("background", it).apply()
                 if (it) LinkService.start(ctx) else LinkService.stop(ctx)
-            })
+            }
         },
     )
     var clip by remember { mutableStateOf(prefs.getBoolean("clip_auto", true)) }
@@ -607,8 +638,15 @@ private fun PhoneFeatures(colors: androidx.compose.material3.ListItemColors) {
         headlineContent = { Text("Share clipboard") },
         supportingContent = { Text("Send what you copied to the computer when you open Orbit Link") },
         leadingContent = { BadgeIcon(Icons.Rounded.ContentPaste) }, colors = colors,
-        trailingContent = {
-            androidx.compose.material3.Switch(clip, onCheckedChange = { clip = it; prefs.edit().putBoolean("clip_auto", it).apply() })
+        trailingContent = { TickSwitch(clip) { clip = it; prefs.edit().putBoolean("clip_auto", it).apply() } },
+    )
+    ListItem(
+        headlineContent = { Text("Send clipboard without opening the app") },
+        supportingContent = {
+            Text("Android lets an app read what you copied only while it is on screen. Copy, pull down Quick Settings and tap " +
+                "Send clipboard." + if (android.os.Build.VERSION.SDK_INT >= 33) " Tap here to add that tile." else " Add it with the pencil there.")
         },
+        leadingContent = { BadgeIcon(Icons.Rounded.ContentPaste) }, colors = colors,
+        modifier = Modifier.clip(RoundedCornerShape(16.dp)).clickableRow { ClipTile.add(ctx) },
     )
 }

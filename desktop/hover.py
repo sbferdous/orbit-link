@@ -3,6 +3,7 @@
 Each card lives in a Layer laid over the page; an empty slot in the page's own layout keeps its place. Closed, a
 card covers its slot exactly. Open, it grows by its own rule, on a spring that overshoots a little (the "stretch"),
 and its `more` part fades in. The others dim while one is open. Clicking also opens one (touchscreens).
+The window's pointer is watched too, so a card never stays open with the pointer elsewhere.
 Follows the desktop's "reduce animations" setting through libadwaita (it then just opens).
 """
 import os
@@ -11,14 +12,17 @@ import sys
 import gi
 
 gi.require_version("Gtk", "4.0")
+gi.require_version("Gdk", "4.0")
 gi.require_version("Adw", "1")
 gi.require_version("Gsk", "4.0")
-from gi.repository import Adw, GLib, Gsk, Gtk  # noqa: E402
+gi.require_version("Graphene", "1.0")
+from gi.repository import Adw, Gdk, GLib, Graphene, Gsk, Gtk  # noqa: E402
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))  # orbitmenu.py sits beside this file (python -I leaves it out)
 from orbitmenu import point  # noqa: E402  (keeps the handle Python would free)
 
 GAP = 8  # how close an open card may come to the page's edges
+NAV = (Gdk.KEY_Tab, Gdk.KEY_ISO_Left_Tab, Gdk.KEY_Up, Gdk.KEY_Down, Gdk.KEY_Left, Gdk.KEY_Right)
 
 
 def opened(closed, area, width, height, right=False, up=False):
@@ -84,6 +88,50 @@ class Layer(Gtk.Widget):
     def __init__(self):
         super().__init__()
         self.cards, self.dim_also = [], []
+        self.root, self.at = None, None
+        self.connect("map", lambda *_: self.watch())
+        self.connect("unmap", lambda *_: self.shut())
+
+    def watch(self):
+        """The window's pointer and keys. A card's own leave event can get lost (a drag, a page switch), and only
+        the keyboard may open a card by moving the focus: GTK also puts the focus back after a page switch."""
+        if self.root:
+            return
+        self.root = self.get_root()
+        motion = Gtk.EventControllerMotion(propagation_phase=Gtk.PropagationPhase.CAPTURE)
+        motion.connect("motion", self.moved)
+        motion.connect("leave", lambda c: self.moved(c, -1, -1))
+        self.root.add_controller(motion)
+        keys = Gtk.EventControllerKey(propagation_phase=Gtk.PropagationPhase.CAPTURE)
+        keys.connect("key-pressed", lambda _c, key, *_a: key in NAV and GLib.idle_add(self.tabbed) and False)
+        self.root.add_controller(keys)
+
+    def moved(self, controller, x, y):
+        if (x, y) == self.at or controller.get_current_event_state() & Gdk.ModifierType.BUTTON1_MASK:
+            return  # GTK repeats a still pointer; and a slider may be dragged out of its card
+        self.at = (x, y)
+        for st in self.cards:
+            if st["want"] and not st["timer"]:
+                ok, b = st["card"].compute_bounds(self.root)
+                if ok and not b.contains_point(Graphene.Point().init(x, y)):
+                    st["in"] = False
+                    self.later(st, False, 220)
+
+    def tabbed(self):
+        f = self.root.get_focus()
+        for st in self.cards:
+            if f and st["card"].get_mapped() and f.is_ancestor(st["card"]):
+                self.later(st, True, 0)
+        return False
+
+    def shut(self):
+        """Every card closed at once: the page went out of sight."""
+        for st in self.cards:
+            self.later(st, False, 0)
+            if st["anim"]:
+                st["anim"].pause()
+            st["in"], st["p"] = False, 0.0
+        self.queue_allocate()
 
     def do_contains(self, x, y):
         return False  # only its cards catch the pointer
@@ -102,8 +150,7 @@ class Layer(Gtk.Widget):
         motion.connect("enter", lambda *_: self.hover(st, True))
         motion.connect("leave", lambda *_: self.hover(st, False))
         card.add_controller(motion)
-        focus = Gtk.EventControllerFocus()
-        focus.connect("enter", lambda *_: card.get_root().get_focus_visible() and self.later(st, True, 0))
+        focus = Gtk.EventControllerFocus()  # opening by keyboard: tabbed()
         focus.connect("leave", lambda *_: st["in"] or self.later(st, False, 0))
         card.add_controller(focus)
         click = Gtk.GestureClick()

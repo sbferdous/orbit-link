@@ -1,6 +1,10 @@
 package local.orbit
 
 import android.content.Context
+import android.media.AudioAttributes
+import android.os.VibrationAttributes
+import android.os.VibrationEffect
+import android.os.Vibrator
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
@@ -17,6 +21,7 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -25,6 +30,9 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
@@ -78,6 +86,7 @@ object Orbit {
 
     fun load(ctx: Context) {
         mode = prefs(ctx).getString("mode", "system")!!.takeIf { it in MODES } ?: "system"
+        Haptics.on = prefs(ctx).getBoolean("haptics", true)
         wash = prefs(ctx).getString("wash", "music")!!.takeIf { it in WASHES } ?: "music"
         sysDark = (ctx.resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
             android.content.res.Configuration.UI_MODE_NIGHT_YES
@@ -162,3 +171,39 @@ fun BadgeIcon(icon: ImageVector, tint: Color = Orbit.Text, size: Dp = 40.dp) = B
     Modifier.size(size).clip(RoundedCornerShape(Orbit.Radius * .8f)).background(Orbit.SurfaceHigh),
     contentAlignment = Alignment.Center,
 ) { Icon(icon, null, tint = tint, modifier = Modifier.size(size * .5f)) }
+
+/** Touch feedback that is really felt. Android's own (View.performHapticFeedback, what Compose calls) is silent when
+ *  the phone's touch-vibration switch is off, and several of its newer kinds do nothing on some phones; so Orbit
+ *  drives the vibrator itself, as media, and Settings → Vibrate on touch turns it off. */
+object Haptics {
+    var on by mutableStateOf(true)
+
+    fun set(ctx: Context, v: Boolean) { on = v; ctx.getSharedPreferences("orbit", Context.MODE_PRIVATE).edit { putBoolean("haptics", v) } }
+
+    /** The phone's own effect for each kind of touch (these have a fallback on phones without them). */
+    internal fun effect(t: HapticFeedbackType): Int = when (t) {
+        HapticFeedbackType.SegmentFrequentTick -> VibrationEffect.EFFECT_TICK
+        HapticFeedbackType.LongPress, HapticFeedbackType.GestureThresholdActivate -> VibrationEffect.EFFECT_HEAVY_CLICK
+        HapticFeedbackType.Reject -> VibrationEffect.EFFECT_DOUBLE_CLICK
+        else -> VibrationEffect.EFFECT_CLICK
+    }
+
+    fun play(ctx: Context, t: HapticFeedbackType) {
+        if (!on) return
+        val v = ctx.getSystemService(Vibrator::class.java)?.takeIf { it.hasVibrator() } ?: return
+        val e = VibrationEffect.createPredefined(effect(t))
+        if (android.os.Build.VERSION.SDK_INT >= 33) v.vibrate(e, VibrationAttributes.createForUsage(VibrationAttributes.USAGE_MEDIA))
+        else @Suppress("DEPRECATION") v.vibrate(e, AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_GAME).build())
+    }
+}
+
+/** The one way screens vibrate: `rememberHaptic().performHapticFeedback(…)`, as Compose's own, but felt. */
+@Composable
+fun rememberHaptic(): HapticFeedback {
+    val ctx = LocalContext.current.applicationContext
+    return remember(ctx) {
+        object : HapticFeedback {
+            override fun performHapticFeedback(hapticFeedbackType: HapticFeedbackType) = Haptics.play(ctx, hapticFeedbackType)
+        }
+    }
+}

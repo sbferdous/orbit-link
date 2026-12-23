@@ -24,6 +24,7 @@ import androidx.compose.material.icons.rounded.BorderColor
 import androidx.compose.material.icons.rounded.Undo
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -39,6 +40,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.contentDescription
@@ -111,7 +113,9 @@ fun BoardScreen(close: () -> Unit, mode: (String) -> Unit) {
     val me = remember { android.provider.Settings.Global.getString(ctx.contentResolver, "device_name") ?: android.os.Build.MODEL }
     var tool by remember { mutableStateOf("pen") }
     var colour by remember { mutableStateOf(BOARD_COLOURS[2]) }  // phones start green, the laptop in ink: easy to tell apart
-    LaunchedEffect(Unit) { WhiteBoard.load() }
+    val link by OrbitLink.state.collectAsState()
+    LaunchedEffect(link) { if (link == LinkState.Online) WhiteBoard.load() }  // again after a reconnect: others drew meanwhile
+    val haptic = rememberHaptic()
     Row(Modifier.fillMaxSize().background(Orbit.Navy).padding(start = 30.dp, end = 14.dp, top = 12.dp, bottom = 12.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Column(Modifier.fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(7.dp, Alignment.CenterVertically)) {
@@ -126,7 +130,7 @@ fun BoardScreen(close: () -> Unit, mode: (String) -> Unit) {
                 Spacer(Modifier.weight(1f))
                 for (c in BOARD_COLOURS) Box(Modifier.size(26.dp).clip(CircleShape)
                     .border(if (c == colour) 2.dp else 0.dp, Orbit.Text, CircleShape).padding(4.dp).clip(CircleShape)
-                    .background(colourOf(c)).clickable(onClickLabel = "Colour") { colour = c; if (tool == "eraser") tool = "pen" })
+                    .background(colourOf(c)).clickable(onClickLabel = "Colour") { haptic.performHapticFeedback(HapticFeedbackType.SegmentTick); colour = c; if (tool == "eraser") tool = "pen" })
             }
             Box(Modifier.weight(1f).fillMaxSize(), contentAlignment = Alignment.Center) {
                 Board(Modifier.aspectRatio(BOARD_ASPECT, matchHeightConstraintsFirst = true), me, tool, colour)
@@ -210,9 +214,11 @@ private fun Board(modifier: Modifier, me: String, tool: String, colour: String) 
 }
 
 @Composable
-private fun BoardKey(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, on: Boolean = false, onClick: () -> Unit) =
+private fun BoardKey(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, on: Boolean = false, onClick: () -> Unit) {
+    val haptic = rememberHaptic()
     Box(Modifier.size(46.dp).clip(RoundedCornerShape(14.dp)).background(if (on) Orbit.Indigo else Orbit.Surface)
-        .clickable(onClickLabel = label, onClick = onClick).semantics { contentDescription = label },
+        .clickable(onClickLabel = label) { haptic.performHapticFeedback(HapticFeedbackType.VirtualKey); onClick() }.semantics { contentDescription = label },
         contentAlignment = Alignment.Center) {
         androidx.compose.material3.Icon(icon, null, tint = if (on) Orbit.OnAccent else Orbit.Text, modifier = Modifier.size(20.dp))
     }
+}

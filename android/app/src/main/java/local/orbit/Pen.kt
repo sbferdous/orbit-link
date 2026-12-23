@@ -41,6 +41,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.isSecondaryPressed
@@ -116,6 +117,9 @@ class PenActivity : ComponentActivity() {
             }
         }
     }
+
+    override fun onStart() { super.onStart(); Watching.start(this) }
+    override fun onStop() { Watching.stop(); super.onStop() }
 
     override fun onPause() {
         super.onPause()
@@ -193,12 +197,14 @@ private fun PenScreen(close: () -> Unit, mode: (String) -> Unit) {
 }
 
 @Composable
-private fun RailKey(icon: ImageVector, label: String, on: Boolean = false, onClick: () -> Unit) =
+private fun RailKey(icon: ImageVector, label: String, on: Boolean = false, onClick: () -> Unit) {
+    val haptic = rememberHaptic()
     Box(Modifier.size(46.dp).clip(RoundedCornerShape(14.dp)).background(if (on) Orbit.Indigo else Orbit.Surface)
-        .clickable(onClickLabel = label, onClick = onClick).semantics { contentDescription = label },
+        .clickable(onClickLabel = label) { haptic.performHapticFeedback(HapticFeedbackType.VirtualKey); onClick() }.semantics { contentDescription = label },
         contentAlignment = Alignment.Center) {
         Icon(icon, null, tint = if (on) Orbit.OnAccent else Orbit.Text, modifier = Modifier.size(20.dp))
     }
+}
 
 /** The Touchpad tab's modes: the touchpad itself, the pen tablet, or the whiteboard. */
 @Composable
@@ -208,9 +214,11 @@ fun PadModes(current: String, pick: (String) -> Unit) =
     }
 
 @Composable
-private fun Seg(label: String, on: Boolean, chip: Boolean, onClick: () -> Unit) =
+private fun Seg(label: String, on: Boolean, chip: Boolean, onClick: () -> Unit) {
+    val haptic = rememberHaptic()
     Text(label, color = if (on) Orbit.Text else Orbit.Dim, style = MaterialTheme.typography.labelLarge,
         modifier = Modifier.clip(RoundedCornerShape(9.dp))
             .background(if (on) (if (chip) Orbit.Surface else Orbit.SurfaceHigh) else Color.Transparent)
             .then(if (chip) Modifier.border(1.dp, Orbit.Line, RoundedCornerShape(9.dp)) else Modifier)
-            .clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 7.dp))
+            .clickable { haptic.performHapticFeedback(HapticFeedbackType.SegmentTick); onClick() }.padding(horizontal = 12.dp, vertical = 7.dp))
+}

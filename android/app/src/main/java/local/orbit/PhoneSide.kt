@@ -54,6 +54,8 @@ object PhoneSide {
     const val CH_RING = "ring"
     private lateinit var app: Context
     private val main = Handler(Looper.getMainLooper())
+    /** Pictures are scaled and compressed here: on the main thread the app's screens stuttered at every change. */
+    private val worker by lazy { Handler(android.os.HandlerThread("phone-side").apply { start() }.looper) }
 
     fun init(ctx: Context) {
         if (::app.isInitialized) return
@@ -69,19 +71,22 @@ object PhoneSide {
     fun granted(p: String) = ContextCompat.checkSelfPermission(app, p) == PackageManager.PERMISSION_GRANTED
 
     fun onConnected() {
-        lastPhone = ""
-        sentArt = ""
-        sentIcons.clear()
-        pushPhone()
-        pushAllNotifs()
-        pushMedia()
+        worker.post {  // not on the link's reader thread: icons and pictures would hold up what the computer sends
+            lastPhone = ""
+            lastMedia = ""
+            sentArt = ""
+            sentIcons.clear()
+            // here a failure would be a crash, where on the link's thread it wasn't
+            runCatching { sendPhone(); sendNotifs(); sendMedia() }.onFailure { android.util.Log.w("OrbitLink", "first news", it) }
+        }
     }
 
     // ---------------- battery and network ----------------
     private var lastPhone = ""
 
-    fun pushPhone() {
-        if (!::app.isInitialized) return
+    fun pushPhone() { if (::app.isInitialized) worker.post { sendPhone() } }
+
+    private fun sendPhone() {
         val b = app.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
         val level = b?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
         val scale = b?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100
@@ -113,7 +118,7 @@ object PhoneSide {
     // ---------------- notifications ----------------
     @Volatile var listener: NotifListener? = null
     private val active = ConcurrentHashMap<String, StatusBarNotification>()
-    private val sentIcons = HashSet<String>()
+    private val sentIcons: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
     fun listenerEnabled() = ::app.isInitialized &&
         androidx.core.app.NotificationManagerCompat.getEnabledListenerPackages(app).contains(app.packageName)
@@ -155,7 +160,9 @@ object PhoneSide {
         OrbitLink.send(JSONObject().put("t", "appicon").put("pkg", pkg).put("png", Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)))
     }
 
-    fun posted(sbn: StatusBarNotification) {
+    fun posted(sbn: StatusBarNotification) { worker.post { tellPosted(sbn) } }
+
+    private fun tellPosted(sbn: StatusBarNotification) {
         if (!worth(sbn)) return
         active[sbn.key] = sbn
         val m = describe(sbn).put("t", "notif")
@@ -165,7 +172,10 @@ object PhoneSide {
         OrbitLink.send(m)
     }
 
-    fun removed(sbn: StatusBarNotification) {
+    // the same thread as posted, so a notification gone at once isn't announced after its removal
+    fun removed(sbn: StatusBarNotification) { worker.post { tellRemoved(sbn) } }
+
+    private fun tellRemoved(sbn: StatusBarNotification) {
         if (active.remove(sbn.key) == null) return
         val m = JSONObject().put("t", "notif_gone").put("key", sbn.key)
         PhoneNotifs.tell(m)
@@ -184,7 +194,9 @@ object PhoneSide {
         return items
     }
 
-    fun pushAllNotifs() {
+    fun pushAllNotifs() { worker.post { sendNotifs() } }
+
+    private fun sendNotifs() {
         if (listener == null) return
         val items = notifList()
         active.values.map { it.packageName }.toSet().forEach { sendIcon(it) }
@@ -210,7 +222,7 @@ object PhoneSide {
     }
 
     // ---------------- media ----------------
-    private var controller: MediaController? = null
+    @Volatile private var controller: MediaController? = null
     private val mediaCallback = object : MediaController.Callback() {
         override fun onPlaybackStateChanged(state: PlaybackState?) = pushMedia()
         override fun onMetadataChanged(metadata: MediaMetadata?) = pushMedia()
@@ -220,8 +232,8 @@ object PhoneSide {
         val msm = app.getSystemService(MediaSessionManager::class.java)
         val comp = ComponentName(app, NotifListener::class.java)
         runCatching {
-            msm.addOnActiveSessionsChangedListener({ list -> pickController(list) }, comp, main)
-            pickController(msm.getActiveSessions(comp))
+            msm.addOnActiveSessionsChangedListener({ list -> pickController(list) }, comp, worker)
+            worker.post { runCatching { pickController(msm.getActiveSessions(comp)) } }
         }
     }
 
@@ -230,17 +242,25 @@ object PhoneSide {
         if (c?.sessionToken == controller?.sessionToken) return
         controller?.unregisterCallback(mediaCallback)
         controller = c
-        c?.registerCallback(mediaCallback, main)
+        c?.registerCallback(mediaCallback, worker)
         pushMedia()
     }
 
     private var sentArt = ""
+    private var lastMedia = ""
+    private var lastPos = 0L
+    private var lastPosAt = 0L
+    private val mediaNow = Runnable { sendMedia() }
 
-    fun pushMedia() {
+    /** Players report a change several times over: one push, a moment later, with how things ended up. */
+    fun pushMedia() { worker.removeCallbacks(mediaNow); worker.postDelayed(mediaNow, 60) }
+
+    private fun sendMedia() {
         if (!OrbitLink.online) return
         val c = controller
         val md = c?.metadata
         if (c == null || md == null) {
+            lastMedia = ""
             OrbitLink.send(JSONObject().put("t", "media").put("none", true)); return
         }
         val pm = app.packageManager
@@ -250,7 +270,7 @@ object PhoneSide {
         // position now, not at the player's last update; the laptop counts on from here
         val pos = ps?.let {
             it.position + if (playing) ((android.os.SystemClock.elapsedRealtime() - it.lastPositionUpdateTime) * it.playbackSpeed).toLong() else 0
-        } ?: 0
+        } ?: 0L
         val m = JSONObject().put("t", "media")
             .put("title", md.getString(MediaMetadata.METADATA_KEY_TITLE) ?: "")
             .put("artist", md.getString(MediaMetadata.METADATA_KEY_ARTIST) ?: md.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST) ?: "")
@@ -259,6 +279,8 @@ object PhoneSide {
             .put("app", label).put("vol", PhoneControls.mediaVolume())
             .put("seek", (ps?.actions ?: 0L) and PlaybackState.ACTION_SEEK_TO != 0L)
         val art = md.getBitmap(MediaMetadata.METADATA_KEY_ART) ?: md.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
+            ?: md.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON)
+        var cover = ""  // goes along only when it changed
         if (art != null) {
             val k = minOf(1f, 320f / maxOf(art.width, art.height))
             val small = Bitmap.createScaledBitmap(art, maxOf(1, (art.width * k).toInt()), maxOf(1, (art.height * k).toInt()), true)
@@ -267,8 +289,17 @@ object PhoneSide {
             val bytes = out.toByteArray()
             val id = java.security.MessageDigest.getInstance("SHA-1").digest(bytes).take(8).joinToString("") { "%02x".format(it) }
             m.put("art_id", id)
-            if (id != sentArt) { m.put("art", Base64.encodeToString(bytes, Base64.NO_WRAP)); sentArt = id }
+            if (id != sentArt) { cover = Base64.encodeToString(bytes, Base64.NO_WRAP); sentArt = id }
         }
+        // the computer counts the position on by itself: say nothing while only that moved, as expected
+        val now = android.os.SystemClock.elapsedRealtime()
+        val same = JSONObject(m.toString()).apply { remove("pos") }.toString()
+        val expected = lastPos + if (playing) now - lastPosAt else 0L
+        if (cover.isEmpty() && same == lastMedia && kotlin.math.abs(pos - expected) < 1500) return
+        lastMedia = same
+        lastPos = pos
+        lastPosAt = now
+        if (cover.isNotEmpty()) m.put("art", cover)
         OrbitLink.send(m)
     }
 
@@ -290,7 +321,7 @@ object PhoneSide {
     }
 
     // ---------------- SMS ----------------
-    private val names = HashMap<String, String>()
+    private val names = ConcurrentHashMap<String, String>()  // requests are answered side by side
 
     private fun contactName(address: String): String {
         if (address.isBlank() || !granted(Manifest.permission.READ_CONTACTS)) return ""
@@ -428,6 +459,12 @@ object PhoneSide {
             app.getSystemService(ClipboardManager::class.java).primaryClip?.getItemAt(0)?.coerceToText(app)?.toString()
         }.getOrNull() ?: return
         if (text.isBlank() || text == lastClip) return
+        sendClip(text)
+    }
+
+    /** Sends even what was sent before (the Quick Settings tile: a tap means now), and remembers it, so the next
+     *  time the app opens it doesn't send older text over something newer. */
+    fun sendClip(text: String) {
         lastClip = text
         OrbitLink.send(JSONObject().put("t", "clip").put("text", text.take(100_000)))
     }

@@ -10,7 +10,8 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Gdk", "4.0")
-from gi.repository import Gdk, GLib, Gtk  # noqa: E402
+gi.require_version("PangoCairo", "1.0")
+from gi.repository import Gdk, GLib, Gtk, PangoCairo  # noqa: E402
 
 ASPECT = 16 / 10
 INK = "#ececec"  # "ink": drawn dark on a light board
@@ -27,6 +28,12 @@ def fit(w, h, margin=14):
 def hits(stroke, x, y, r):
     """Does the eraser at x, y (0..1) with radius r touch this stroke?"""
     return any((px - x) ** 2 + ((py - y) / ASPECT) ** 2 <= r * r for px, py, _p in stroke["pts"])
+
+
+def who(dev):
+    """A name tag's words: Android says maker + model, which often repeats the maker."""
+    w = str(dev).split()
+    return " ".join(w[:1] + w[2:] if len(w) > 1 and w[0].lower() == w[1].lower() else w)[:40]
 
 
 def rgb(hexc, light):
@@ -88,6 +95,11 @@ class Board(Gtk.Overlay):
             corner.append(b)
         self.add_overlay(corner)
 
+        def inside(_a, w, h):  # Copy and Save sit in the board's corner, wherever the board lands
+            bx, by = fit(w, h)[:2]
+            GLib.idle_add(lambda: corner.set_margin_end(round(bx) + 10) or corner.set_margin_top(round(by) + 10))
+        self.area.connect("resize", inside)
+
         tools = Gtk.Box(spacing=4, halign=Gtk.Align.CENTER, valign=Gtk.Align.END, margin_bottom=24,
                         css_classes=["board-tools"])
         self.tool_btns = {}
@@ -117,7 +129,7 @@ class Board(Gtk.Overlay):
             tools.append(b)
         self.add_overlay(tools)
         self.connect("map", lambda _w: self.load())
-        GLib.timeout_add(60, self.flush)
+        self.sender = 0
 
     # ----- the board from orbitd, and others' strokes as they come -----
     def load(self):
@@ -160,6 +172,7 @@ class Board(Gtk.Overlay):
                     "pts": [[*self.spot(x, y), self.pressure(g)]]}
         self.strokes.append(self.cur)
         self.pending = list(self.cur["pts"])
+        self.sender = self.sender or GLib.timeout_add(60, self.flush)
         self.area.queue_draw()
 
     def update(self, g, dx, dy):
@@ -184,7 +197,12 @@ class Board(Gtk.Overlay):
             self.request({"t": "board_ink", "stroke": s["id"], **{k: s[k] for k in ("dev", "c", "w", "tool")}, "pts": self.pending,
                           "done": done})
             self.pending = []
-        return True
+        if self.cur and not done:
+            return True
+        if self.sender and done:
+            GLib.source_remove(self.sender)
+        self.sender = 0
+        return False
 
     def erase(self, x, y):
         bw = fit(self.area.get_width(), self.area.get_height())[2]
@@ -232,14 +250,15 @@ class Board(Gtk.Overlay):
         for dev, (when, (px, py, _p), c) in list(self.seen.items()):
             if now - when > 2:
                 continue
-            cr.set_source_rgb(*rgb(c, False if c != INK else light))
-            tx, ty = bx + px * bw + 10, by + py * bh - 26
-            cr.rectangle(tx, ty, 9 + 7 * len(dev), 20)
+            layout = self.area.create_pango_layout(who(dev))
+            tw, th = layout.get_pixel_size()
+            tx, ty = min(bx + px * bw + 10, bx + bw - tw - 10), max(by, by + py * bh - 26)
+            cr.set_source_rgb(*rgb(c, light))
+            cr.rectangle(tx, ty, tw + 10, th + 2)
             cr.fill()
-            cr.set_source_rgb(.07, .07, .07)
-            cr.move_to(tx + 5, ty + 14)
-            cr.set_font_size(11)
-            cr.show_text(dev)
+            cr.set_source_rgb(*((1, 1, 1) if light and c == INK else (.07, .07, .07)))
+            cr.move_to(tx + 5, ty + 1)
+            PangoCairo.show_layout(cr, layout)
 
     # ----- the board as a picture -----
     def picture(self, w=1920):
@@ -272,6 +291,7 @@ class Board(Gtk.Overlay):
 def selftest():
     assert fit(1000, 1000, 0) == (0, 187.5, 1000, 625)
     assert fit(1600, 500, 0) == (400, 0, 800, 500)
+    assert who("motorola motorola edge 50") == "motorola edge 50" and who("Pixel 8") == "Pixel 8"
     s = {"pts": [[.5, .5, .5]]}
     assert hits(s, .505, .5, .01) and not hits(s, .6, .5, .01)
     assert rgb(INK, True) == rgb("#1c1c1b", False) and rgb("#ff7a45", True) == rgb("#ff7a45", False)

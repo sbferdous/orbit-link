@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- what shows while the app starts: Theme.kt's light background -->
+    <color name="window_bg">#E4E3DF</color>
+</resources>

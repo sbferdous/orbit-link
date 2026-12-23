@@ -59,6 +59,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.LongState
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.key
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -71,6 +75,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -160,20 +165,48 @@ object Lyrics {
     }.getOrNull()
 }
 
+/** When each of the computer's readings was first looked at: every card counts a song on from the same moment. */
+private val seen = java.util.WeakHashMap<JSONObject, Long>()  // (main thread only; a JSONObject is only equal to itself)
+private fun arrived(m: JSONObject) = seen.getOrPut(m) { System.currentTimeMillis() }
+
+/** Shows a change before the computer's next status says so (every 2 s), on every card at once. Marked, so the load
+ *  graph doesn't count the reading twice. */
+internal fun assume(change: (JSONObject) -> Unit) {
+    if (Demo.on) return  // the made-up laptop answers at once by itself
+    OrbitLink.stats.value = OrbitLink.stats.value?.let { JSONObject(it.toString()).also(change).put("assumed", true) }
+}
+
+/** A button for the computer's player: sent, and shown without waiting. */
+internal fun mediaDo(player: String, a: String, ms: Long = 0) {
+    val before = OrbitLink.stats.value?.optJSONObject("media")
+    val playing = before?.optString("status") == "Playing"
+    val at = if (before == null) 0L else before.optLong("pos") + if (playing) System.currentTimeMillis() - arrived(before) else 0L
+    OrbitLink.send(JSONObject().put("t", "media").put("player", player).put("a", a).apply { if (a == "seek") put("ms", ms) })
+    if (a == "PlayPause" || a == "seek") assume { st ->
+        st.optJSONObject("media")?.apply {
+            put("pos", if (a == "seek") ms else at)
+            if (a == "PlayPause") put("status", if (playing) "Paused" else "Playing")
+        }
+    }
+}
+
 /** What's playing on the computer: where it is now (its own state, so only what reads it redraws) and its words. */
 class Song(val has: Boolean, val playing: Boolean, val len: Long, val now: androidx.compose.runtime.LongState,
            val found: Lyrics.Found?, val looking: Boolean, val allowed: Boolean, val allow: (Boolean) -> Unit)
+
+private var wordsAsked by mutableStateOf<Boolean?>(null)  // one answer for every card and the player
 
 @Composable
 fun rememberSong(m: JSONObject?): Song {
     val ctx = LocalContext.current
     val prefs = remember { ctx.getSharedPreferences("orbit", Context.MODE_PRIVATE) }
-    var allowed by remember { mutableStateOf(prefs.getBoolean("lyrics", false) || Lyrics.sample != null) }
+    val allowed = wordsAsked ?: (prefs.getBoolean("lyrics", false) || Lyrics.sample != null)
+    val link by OrbitLink.state.collectAsState()
     val has = m != null && m.optString("title").isNotEmpty()
-    val playing = m?.optString("status") == "Playing"
+    val playing = m?.optString("status") == "Playing" && link == LinkState.Online  // a lost computer's song doesn't run on
     val len = m?.optLong("len") ?: 0L
     // where the song is now: the computer says where it was when it last sent, the phone counts on from there
-    val got = remember(m) { System.currentTimeMillis() }
+    val got = remember(m) { m?.let(::arrived) ?: 0L }
     val now = remember { mutableLongStateOf(0L) }
     LaunchedEffect(m, playing) {
         do {
@@ -181,30 +214,32 @@ fun rememberSong(m: JSONObject?): Song {
             kotlinx.coroutines.delay(100)
         } while (playing)
     }
-    var found by remember { mutableStateOf<Lyrics.Found?>(null) }
-    var looking by remember { mutableStateOf(false) }
     val song = if (has) listOf(m!!.optString("artist"), m.optString("title"), m.optString("album")) else emptyList()
+    // words belong to one song: the next one starts blank, never with the last one's words
+    var found by remember(song, allowed) { mutableStateOf(Lyrics.sample) }
+    var looking by remember(song, allowed) { mutableStateOf(allowed && song.isNotEmpty() && Lyrics.sample == null) }  // not "none found" before asking
     LaunchedEffect(song, allowed) {
-        found = Lyrics.sample
         if (!allowed || song.isEmpty() || found != null) return@LaunchedEffect
         looking = true
         found = Lyrics.lookup(ctx, song[0], song[1], song[2], len)
         looking = false
     }
-    return Song(has, playing, len, now, found, looking, allowed) { allowed = it; prefs.edit().putBoolean("lyrics", it).apply() }
+    return Song(has, playing, len, now, found, looking, allowed) { wordsAsked = it; prefs.edit().putBoolean("lyrics", it).apply() }
 }
+
+private val covers = android.util.LruCache<String, android.graphics.Bitmap>(8)
 
 /** The computer's cover for what's playing. */
 @Composable
 fun rememberArt(m: JSONObject?): android.graphics.Bitmap? {
     val id = m?.optString("art").orEmpty()
-    var art by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
+    // a state per cover: an answer that arrives after the song changed lands in the old one, not on the new song
+    var art by remember(id) { mutableStateOf(if (id.isEmpty()) null else covers.get(id)) }
     LaunchedEffect(id) {
-        art = null
         if (id.isNotEmpty()) OrbitLink.request(JSONObject().put("t", "lapart").put("art", id)) { r ->
             val d = r.optString("data")
-            if (d.isNotEmpty()) art = android.util.Base64.decode(d, android.util.Base64.NO_WRAP)
-                .let { android.graphics.BitmapFactory.decodeByteArray(it, 0, it.size) }
+            if (d.isNotEmpty()) android.util.Base64.decode(d, android.util.Base64.NO_WRAP)
+                .let { android.graphics.BitmapFactory.decodeByteArray(it, 0, it.size) }?.let { covers.put(id, it); art = it }
         }
     }
     return art
@@ -223,7 +258,6 @@ fun LaptopPlayer(m: JSONObject?, art: android.graphics.Bitmap?, from: Rect, act:
         LaunchedEffect(Unit) { grow.animateTo(1f, spring(dampingRatio = 1f, stiffness = 380f)) }
         val s = rememberSong(m)
         val (has, playing, len) = Triple(s.has, s.playing, s.len)
-        val now = s.now.longValue
         val (found, looking, allowed) = Triple(s.found, s.looking, s.allowed)
         val song = if (has) listOf(m!!.optString("artist"), m.optString("title"), m.optString("album")) else emptyList()
         var origin by remember { mutableStateOf(Offset.Zero) }  // where this full-screen window starts on the screen
@@ -244,7 +278,8 @@ fun LaptopPlayer(m: JSONObject?, art: android.graphics.Bitmap?, from: Rect, act:
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = shut) { Icon(Icons.Rounded.KeyboardArrowDown, "Close the player") }
                 Text("On the computer", color = Orbit.Dim, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
-                IconButton(onClick = { s.allow(!allowed) }) {
+                val haptic = rememberHaptic()
+                IconButton(onClick = { haptic.performHapticFeedback(if (allowed) HapticFeedbackType.ToggleOff else HapticFeedbackType.ToggleOn); s.allow(!allowed) }) {
                     Icon(Icons.Rounded.Lyrics, if (allowed) "Hide the words" else "Show the words", tint = if (allowed) Orbit.Violet else Orbit.Dim)
                 }
             }
@@ -271,9 +306,9 @@ fun LaptopPlayer(m: JSONObject?, art: android.graphics.Bitmap?, from: Rect, act:
                             color = Orbit.Dim, modifier = Modifier.padding(vertical = 8.dp))
                         TextButton(onClick = { s.allow(true) }) { Text("Show the words") }
                     }
-                    f != null && f.synced.isNotEmpty() -> SyncedLines(f.synced, now) { ms -> act("seek", ms) }
-                    f != null && f.plain.isNotBlank() -> Text(f.plain, color = Orbit.Text,
-                        modifier = Modifier.align(Alignment.TopStart).verticalScroll(rememberScrollState()))
+                    f != null && f.synced.isNotEmpty() -> key(f) { SyncedLines(f.synced, s.now) { ms -> act("seek", ms) } }
+                    f != null && f.plain.isNotBlank() -> key(f) { Text(f.plain, color = Orbit.Text,
+                        modifier = Modifier.align(Alignment.TopStart).verticalScroll(rememberScrollState())) }
                     else -> Text(when {
                         !has -> ""
                         looking -> "Looking for the words…"
@@ -283,17 +318,7 @@ fun LaptopPlayer(m: JSONObject?, art: android.graphics.Bitmap?, from: Rect, act:
                 }
                 if (allowed && f != null) Text("Words from LRCLIB", color = Orbit.Dim, fontSize = 11.sp, modifier = Modifier.align(Alignment.BottomEnd))
             }
-            if (len > 0) {
-                var drag by remember { mutableStateOf<Float?>(null) }
-                val pos = drag ?: (now.toFloat() / len).coerceIn(0f, 1f)
-                Slider(pos, { drag = it }, enabled = m?.optBoolean("seek") == true, modifier = Modifier.height(30.dp),
-                    onValueChangeFinished = { drag?.let { act("seek", (it * len).toLong()) }; drag = null },
-                    colors = SliderDefaults.colors(thumbColor = Orbit.Text, activeTrackColor = Orbit.Text, inactiveTrackColor = Orbit.Line))
-                Row {
-                    Text(clockText(pos * len), fontFamily = Orbit.Mono, fontSize = 11.sp, color = Orbit.Dim, modifier = Modifier.weight(1f))
-                    Text(clockText(len.toFloat()), fontFamily = Orbit.Mono, fontSize = 11.sp, color = Orbit.Dim)
-                }
-            }
+            if (len > 0) SeekRow(s.now, len, m?.optBoolean("seek") == true, act)
             Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = { act("Previous", 0) }, enabled = has) { Icon(Icons.Rounded.SkipPrevious, "Previous", Modifier.size(32.dp)) }
@@ -312,19 +337,34 @@ fun LaptopPlayer(m: JSONObject?, art: android.graphics.Bitmap?, from: Rect, act:
     }
 }
 
+@Composable
+private fun SeekRow(now: LongState, len: Long, can: Boolean, act: (String, Long) -> Unit) {
+    var drag by remember { mutableStateOf<Float?>(null) }
+    val pos = drag ?: (now.longValue.toFloat() / len).coerceIn(0f, 1f)
+    val haptic = rememberHaptic()
+    Slider(pos, { drag = it }, enabled = can, modifier = Modifier.height(30.dp),
+        onValueChangeFinished = { drag?.let { haptic.performHapticFeedback(HapticFeedbackType.VirtualKey); act("seek", (it * len).toLong()) }; drag = null },
+        colors = SliderDefaults.colors(thumbColor = Orbit.Text, activeTrackColor = Orbit.Text, inactiveTrackColor = Orbit.Line))
+    Row {
+        Text(clockText(pos * len), fontFamily = Orbit.Mono, fontSize = 11.sp, color = Orbit.Dim, modifier = Modifier.weight(1f))
+        Text(clockText(len.toFloat()), fontFamily = Orbit.Mono, fontSize = 11.sp, color = Orbit.Dim)
+    }
+}
+
 private fun clockText(ms: Float): String { val s = (ms / 1000).toInt(); return "%d:%02d".format(s / 60, s % 60) }
 
 /** The words, the line being sung lit and kept a third of the way down; tap a line to jump there. */
 @Composable
-private fun SyncedLines(lines: List<Pair<Long, String>>, now: Long, seek: (Long) -> Unit) {
-    val cur = Lyrics.lineAt(lines, now + 250)
+private fun SyncedLines(lines: List<Pair<Long, String>>, now: LongState, seek: (Long) -> Unit) {
+    val cur by remember(lines) { derivedStateOf { Lyrics.lineAt(lines, now.longValue + 250) } }
     val list = rememberLazyListState()
+    val haptic = rememberHaptic()
     LaunchedEffect(cur) { if (cur >= 0) list.animateScrollToItem(maxOf(0, cur - 2)) }
     LazyColumn(state = list, verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxSize()) {
         itemsIndexed(lines) { i, (ms, words) ->
             val a by animateFloatAsState(if (i == cur) 1f else if (i < cur) .35f else .55f, label = "line")
             Text(words.ifEmpty { "♪" }, fontSize = 24.sp, fontWeight = FontWeight.SemiBold, lineHeight = 30.sp,
-                color = Orbit.Text.copy(alpha = a), modifier = Modifier.fillMaxWidth().clickable(onClickLabel = "Play from here") { seek(ms) })
+                color = Orbit.Text.copy(alpha = a), modifier = Modifier.fillMaxWidth().clickable(onClickLabel = "Play from here") { haptic.performHapticFeedback(HapticFeedbackType.VirtualKey); seek(ms) })
         }
     }
 }

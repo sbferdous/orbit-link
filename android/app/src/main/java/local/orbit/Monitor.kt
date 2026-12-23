@@ -46,7 +46,6 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import org.json.JSONObject
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalHapticFeedback
 
 /** Bytes -> "9.1 GB" / "612 MB". */
 fun human(b: Long): String = when {
@@ -65,7 +64,7 @@ fun MonitorScreen() {
     var paused by remember { mutableStateOf(false) }
     var byMem by remember { mutableStateOf(false) }
     var picked by remember { mutableStateOf(-1) }
-    val haptic = LocalHapticFeedback.current
+    val haptic = rememberHaptic()
     LaunchedEffect(paused) {
         while (!paused) {
             OrbitLink.request(JSONObject().put("t", "top")) { r ->
@@ -92,7 +91,7 @@ fun MonitorScreen() {
                         color = Orbit.Dim, style = MaterialTheme.typography.labelMedium)
                 }
             }
-            IconButton(onClick = { paused = !paused }) {
+            IconButton(onClick = { haptic.performHapticFeedback(HapticFeedbackType.VirtualKey); paused = !paused }) {
                 Icon(if (paused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause, if (paused) "Resume" else "Pause", tint = Orbit.Dim)
             }
         }
@@ -183,7 +182,7 @@ fun MonitorScreen() {
                             color = if (byMem == m) Orbit.Navy else Orbit.Dim,
                             modifier = Modifier.padding(start = 6.dp).clip(RoundedCornerShape(6.dp))
                                 .background(if (byMem == m) Orbit.Text else Orbit.SurfaceHigh)
-                                .clickable { byMem = m }.padding(horizontal = 8.dp, vertical = 3.dp))
+                                .clickable { haptic.performHapticFeedback(HapticFeedbackType.SegmentTick); byMem = m }.padding(horizontal = 8.dp, vertical = 3.dp))
                     }
                 }
                 val procs = s.optJSONArray("procs")
@@ -225,7 +224,7 @@ private fun kill(pid: Int, force: Boolean) =
 
 @Composable
 private fun Chip(label: String, primary: Boolean, onClick: () -> Unit) {
-    val haptic = LocalHapticFeedback.current
+    val haptic = rememberHaptic()
     Text(label, fontSize = 11.sp, fontWeight = FontWeight.W600, color = if (primary) Orbit.OnAccent else Orbit.Text,
     modifier = Modifier.padding(start = 6.dp).clip(RoundedCornerShape(6.dp))
         .background(if (primary) Orbit.Indigo else Orbit.SurfaceHigh)

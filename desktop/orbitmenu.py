@@ -389,6 +389,8 @@ class OrbitMenu(Gtk.Widget):
         GLib.idle_add(lambda: setattr(self, "dragging", False))  # the click after a drag is not a pick
 
     def on_key(self, _c, keyval, _code, _state):
+        if not self.is_open:  # it keeps the focus after closing: Esc and the arrows belong to the page again
+            return False
         if keyval in (Gdk.KEY_Right, Gdk.KEY_Down, Gdk.KEY_Tab):
             self.select(1)
         elif keyval in (Gdk.KEY_Left, Gdk.KEY_Up):

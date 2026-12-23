@@ -35,6 +35,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntOffset
@@ -126,6 +127,8 @@ class ScreenActivity : ComponentActivity() {
         root.addView(fb, FrameLayout.LayoutParams(-1, -1).apply { if (inApp) { topMargin = (54 * d).toInt(); bottomMargin = (46 * d).toInt() } })
         root.addView(ComposeView(this).apply { setContent { Overlay() } })
         setContentView(root)
+        OrbitLink.init(this)
+        OrbitLink.connect()  // brought back by Android on its own: what's asked below waits for the link
         if (inApp) {
             requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LOCKED  // the app's screen was made this way up
             status = "Opening ${intent.getStringExtra("title") ?: "the app"}…"
@@ -174,6 +177,9 @@ class ScreenActivity : ComponentActivity() {
             }
         }
     }
+
+    override fun onStart() { super.onStart(); Watching.start(this) }  // or the link drops under this page
+    override fun onStop() { Watching.stop(); super.onStop() }
 
     override fun onDestroy() {
         rfb?.close()
@@ -267,7 +273,7 @@ class ScreenActivity : ComponentActivity() {
     private fun Tool(icon: ImageVector, label: String, on: Boolean = false, onClick: () -> Unit) = Box(
         Modifier.size(34.dp).clip(RoundedCornerShape(8.dp)).background(if (on) Color(0x33FF5A1F) else Color.Transparent)
             .clickable(onClickLabel = label) {
-            fb.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY); onClick()
+            Haptics.play(this@ScreenActivity, HapticFeedbackType.VirtualKey); onClick()
         },
         contentAlignment = Alignment.Center,
     ) { Icon(icon, label, tint = if (on) Color(0xFFFF7A45) else Color(0xFFECECEC), modifier = Modifier.size(19.dp)) }
@@ -358,7 +364,7 @@ class ScreenActivity : ComponentActivity() {
                 awaitEachGesture {
                     awaitFirstDown().consume()
                     down = true
-                    fb.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
+                    Haptics.play(this@ScreenActivity, HapticFeedbackType.VirtualKey)
                     fb.button(mask, true)
                     waitForUpOrCancellation()
                     down = false
@@ -392,7 +398,7 @@ class ScreenActivity : ComponentActivity() {
     private fun Key(label: String, on: Boolean = false, onClick: () -> Unit) = Text(
         label, color = if (on) Color(0xFF111111) else Color(0xFFECECEC), fontSize = 13.sp, fontWeight = FontWeight.W600,
         modifier = Modifier.clip(RoundedCornerShape(7.dp)).background(if (on) Color(0xFFFF5A1F) else Color(0xFF222428))
-            .clickable { fb.performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP); onClick() }
+            .clickable { Haptics.play(this@ScreenActivity, HapticFeedbackType.VirtualKey); onClick() }
             .padding(horizontal = 11.dp, vertical = 7.dp),
     )
 }
@@ -525,7 +531,7 @@ class FbView(private val act: ScreenActivity) : View(act) {
         override fun onSingleTapConfirmed(e: MotionEvent): Boolean { if (touchInput) click(e, 1); return true }
         override fun onDoubleTap(e: MotionEvent): Boolean { if (!touchInput) { zoom = 1f; invalidate() }; return true }
         override fun onLongPress(e: MotionEvent) {
-            if (touchInput) { performHapticFeedback(HAPTIC_FEEDBACK_ENABLED); click(e, 4) }
+            if (touchInput) { Haptics.play(act, HapticFeedbackType.LongPress); click(e, 4) }
         }
         override fun onScroll(e1: MotionEvent?, e2: MotionEvent, dx: Float, dy: Float): Boolean {
             if (e2.pointerCount > 1) return false

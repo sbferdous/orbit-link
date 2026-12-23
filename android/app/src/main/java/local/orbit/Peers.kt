@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -65,7 +66,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalHapticFeedback
 import org.json.JSONObject
 
 /** Another phone: through the laptop both are linked to, or paired with this one directly (`direct`, the core). */
@@ -197,7 +197,7 @@ fun OtherPhones(compact: Boolean = false) {
 @Composable
 private fun PeerChip(p: Peer, ring: () -> Unit, files: () -> Unit, text: () -> Unit, texts: () -> Unit) {
     var open by remember { mutableStateOf(false) }
-    val haptic = LocalHapticFeedback.current
+    val haptic = rememberHaptic()
     val shape = RoundedCornerShape(20.dp)
     Box {
         Row(
@@ -276,7 +276,7 @@ private fun PeerTexts(p: Peer, close: () -> Unit) = ModalBottomSheet(onDismissRe
         if (r.optBoolean("ok")) threads = r.optJSONArray("threads").objects() else why = r.optString("msg")
     }
     fun loadThread(t: JSONObject) = Peers.send(p, JSONObject().put("t", "sms_thread").put("thread", t.optLong("thread"))) { r ->
-        msgs = r.optJSONArray("messages").objects()
+        if (r.has("messages")) msgs = r.optJSONArray("messages").objects()  // a dropped link must not empty the thread
     }
     LaunchedEffect(p.id) { load() }
     Column(Modifier.padding(horizontal = 20.dp).padding(bottom = 24.dp).heightIn(min = 320.dp)) {
@@ -302,7 +302,9 @@ private fun PeerTexts(p: Peer, close: () -> Unit) = ModalBottomSheet(onDismissRe
                 }
             }
             else -> {
-                LazyColumn(Modifier.heightIn(max = 420.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                val end = rememberLazyListState()
+                LaunchedEffect(msgs) { if (msgs.isNotEmpty()) end.scrollToItem(msgs.lastIndex) }  // they come oldest first
+                LazyColumn(Modifier.heightIn(max = 420.dp), state = end, verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     items(msgs) { m ->
                         val out = m.optBoolean("out")
                         Box(Modifier.fillMaxWidth(), contentAlignment = if (out) Alignment.CenterEnd else Alignment.CenterStart) {

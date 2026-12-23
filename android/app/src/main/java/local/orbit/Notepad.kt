@@ -37,6 +37,8 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -51,7 +53,6 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextDecoration
@@ -158,7 +159,7 @@ private fun startOfDay(c: Calendar) = (c.clone() as Calendar).apply {
 @Composable
 private fun NoteEditor(start: JSONObject, online: Boolean, close: () -> Unit) {
     val ctx = LocalContext.current
-    val haptic = LocalHapticFeedback.current
+    val haptic = rememberHaptic()
     // the note as edited here; a save goes out 0.7 s after the last change, and once more on the way out
     var title by remember { mutableStateOf(start.optString("title")) }
     var text by remember { mutableStateOf(start.optString("text")) }
@@ -178,14 +179,13 @@ private fun NoteEditor(start: JSONObject, online: Boolean, close: () -> Unit) {
         if (online) save(current())
         changed = 0
     }
-    fun leave() {
-        if (changed > 0 && online) save(current())
-        close()
-    }
-    androidx.activity.compose.BackHandler(onBack = ::leave)
+    // however it is left (Back, the sheet swiped down, the phone turned), what was typed last is saved
+    val canSave by rememberUpdatedState(online)
+    DisposableEffect(Unit) { onDispose { if (changed > 0 && canSave) save(current()) } }
+    androidx.activity.compose.BackHandler(onBack = close)
     Column(Modifier.verticalScroll(rememberScrollState())) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = ::leave) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back to the notes") }
+            IconButton(onClick = close) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back to the notes") }
             Spacer(Modifier.weight(1f))
             IconButton(onClick = { pinned = !pinned; edited() }, enabled = online) {
                 Icon(Icons.Rounded.PushPin, if (pinned) "Unpin" else "Pin to the top", tint = if (pinned) Orbit.Violet else Orbit.Dim)
@@ -202,6 +202,7 @@ private fun NoteEditor(start: JSONObject, online: Boolean, close: () -> Unit) {
             }, enabled = online) { Icon(Icons.Rounded.NotificationsActive, "Remind me", tint = if (remind > 0) Orbit.Violet else Orbit.Dim) }
             val id = start.optString("id")
             if (start.has("time")) IconButton(onClick = {  // only a note the computer has kept can be deleted
+                changed = 0  // or leaving would bring it back
                 OrbitLink.send(JSONObject().put("t", "note_delete").put("id", id))
                 close()
             }, enabled = online) { Icon(Icons.Rounded.Delete, "Delete note", tint = Orbit.Dim) }

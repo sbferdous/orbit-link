@@ -36,7 +36,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.animation.core.Spring
@@ -65,7 +64,7 @@ fun LaptopDrawing(model: String, screenOn: Boolean, openScreen: () -> Unit) {
             r.optJSONObject("layout")?.let { layout = it }
         }
     }
-    val haptic = LocalHapticFeedback.current
+    val haptic = rememberHaptic()
     var was by remember { mutableStateOf(screenOn) } // buzz when the phone arrives, not every time Home opens
     LaunchedEffect(screenOn) { if (screenOn && !was) haptic.performHapticFeedback(HapticFeedbackType.ToggleOn); was = screenOn }
     val p by animateFloatAsState(if (screenOn) 1f else 0f, spring(dampingRatio = .62f, stiffness = Spring.StiffnessLow), label = "phone")
@@ -133,7 +132,7 @@ private fun OrbitLaptop(width: androidx.compose.ui.unit.Dp, wall: android.graphi
     val stats by OrbitLink.stats.collectAsState()
     val peers by OrbitLink.peers.collectAsState()
     val others by OrbitLink.computers.collectAsState()
-    val haptic = LocalHapticFeedback.current
+    val haptic = rememberHaptic()
     LaunchedEffect(Unit) { if (OrbitLink.ownWall.value == null) OrbitLink.loadOwnWall() }
     Laptop(width, wall, isPc(stats), Modifier
         .onGloballyPositioned { bounds = it.boundsInRoot() }
@@ -205,7 +204,7 @@ fun Bar(frac: Float, color: Color) = Box(Modifier.fillMaxWidth().height(4.dp).cl
 
 @Composable
 fun Pill(modifier: Modifier, icon: ImageVector, label: String, primary: Boolean = false, onClick: () -> Unit) {
-    val haptic = LocalHapticFeedback.current
+    val haptic = rememberHaptic()
     Row(
         modifier.height(38.dp).clip(RoundedCornerShape(11.dp)).background(if (primary) Orbit.Indigo else Orbit.SurfaceHigh)
             .clickable { haptic.performHapticFeedback(HapticFeedbackType.VirtualKey); onClick() }.padding(horizontal = 10.dp),

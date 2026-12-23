@@ -165,14 +165,15 @@ object PhoneControls {
     }
 
     /** Battery saver: switched at once with the one-time WRITE_SECURE_SETTINGS grant (as adb_wifi), otherwise its switch
-     *  opens on the phone. The next stats show what Android made of it. */
+     *  opens on the phone, and the reply says what's missing. The next stats show what Android made of it. */
     fun saver(on: Boolean): JSONObject {
         if (has("android.permission.WRITE_SECURE_SETTINGS") &&
             runCatching { Settings.Global.putInt(app.contentResolver, "low_power", if (on) 1 else 0) }.getOrDefault(false))
             return JSONObject().put("ok", true).put("on", on)
         val w = if (on) "on" else "off"
         return show(Intent(Settings.ACTION_BATTERY_SAVER_SETTINGS), "Turn battery saver $w", "Tap, then switch it $w",
-            "Switch it $w on the phone").asked()
+            "Switch it $w on the phone. To switch it from here, allow it once on the computer: " +
+                "Settings → Reconnect on its own → Allow").asked()
     }
 
     private const val NO_MEDIA = "Allow photos and videos for Orbit Link on the phone to see what can be cleared"
@@ -319,21 +320,35 @@ object PhoneControls {
 
     private fun has(p: String) = app.checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED
 
+    // the computer asks for the same thumbnails again and again (albums took half a second each time)
+    private val thumbs = object : android.util.LruCache<String, String>(4_000_000) {
+        override fun sizeOf(key: String, value: String) = value.length
+    }
+
+    /** A photo's thumbnail as base64 JPEG; `changed` (its modified time) makes an edited photo a new one. */
+    private fun thumb(uri: Uri, changed: Long, px: Int, quality: Int): String? {
+        val key = "$uri:$changed:$px"
+        return thumbs.get(key) ?: runCatching {
+            val bmp = app.contentResolver.loadThumbnail(uri, Size(px, px), null)
+            val bytes = java.io.ByteArrayOutputStream().also { bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, quality, it) }
+            Base64.encodeToString(bytes.toByteArray(), Base64.NO_WRAP)
+        }.getOrNull()?.also { thumbs.put(key, it) }
+    }
+
     /** The newest photos (camera, screenshots, downloads: the whole gallery) as small thumbnails. */
     fun gallery(n: Int, offset: Int = 0, album: String = ""): JSONObject {
         if (!has(PHOTOS)) return ok(false, "Allow photos in Orbit Link on the phone")
         val base = MediaStore.Images.Media.EXTERNAL_CONTENT_URI
         val out = JSONArray()
         app.contentResolver.query(base, arrayOf(MediaStore.Images.Media._ID, MediaStore.Images.Media.DISPLAY_NAME,
-            MediaStore.Images.Media.DATE_ADDED), if (album.isEmpty()) null else "${MediaStore.Images.Media.BUCKET_ID} = ?",
+            MediaStore.Images.Media.DATE_ADDED, MediaStore.Images.Media.DATE_MODIFIED), if (album.isEmpty()) null else "${MediaStore.Images.Media.BUCKET_ID} = ?",
             if (album.isEmpty()) null else arrayOf(album), "${MediaStore.Images.Media.DATE_ADDED} DESC")?.use { c ->
             if (offset > 0 && !c.moveToPosition(offset - 1)) return ok().put("photos", out) // past the last photo
             while (c.moveToNext() && out.length() < n.coerceIn(1, 24)) {
                 val uri = ContentUris.withAppendedId(base, c.getLong(0))
-                val thumb = runCatching { app.contentResolver.loadThumbnail(uri, Size(240, 240), null) }.getOrNull() ?: continue
-                val bytes = java.io.ByteArrayOutputStream().also { thumb.compress(android.graphics.Bitmap.CompressFormat.JPEG, 75, it) }
+                val small = thumb(uri, c.getLong(3), 240, 75) ?: continue
                 out.put(JSONObject().put("id", c.getLong(0)).put("name", c.getString(1)).put("time", c.getLong(2))
-                    .put("thumb", Base64.encodeToString(bytes.toByteArray(), Base64.NO_WRAP)))
+                    .put("thumb", small))
             }
         }
         return ok().put("photos", out)
@@ -342,24 +357,21 @@ object PhoneControls {
     /** Albums as the phone's gallery groups them (Camera, Screenshots, WhatsApp Images…), newest first. */
     fun albums(): JSONObject {
         if (!has(PHOTOS)) return ok(false, "Allow photos in Orbit Link on the phone")
-        data class Album(val name: String, val cover: Long, var count: Int)
+        data class Album(val name: String, val cover: Long, val changed: Long, var count: Int)
         val seen = LinkedHashMap<String, Album>()
         val base = MediaStore.Images.Media.EXTERNAL_CONTENT_URI
         app.contentResolver.query(base, arrayOf(MediaStore.Images.Media.BUCKET_ID, MediaStore.Images.Media.BUCKET_DISPLAY_NAME,
-            MediaStore.Images.Media._ID), null, null, "${MediaStore.Images.Media.DATE_ADDED} DESC")?.use { c ->
+            MediaStore.Images.Media._ID, MediaStore.Images.Media.DATE_MODIFIED), null, null,
+            "${MediaStore.Images.Media.DATE_ADDED} DESC")?.use { c ->
             while (c.moveToNext()) {
                 val id = c.getString(0) ?: continue
-                seen.getOrPut(id) { Album(c.getString(1) ?: "Other", c.getLong(2), 0) }.count++
+                seen.getOrPut(id) { Album(c.getString(1) ?: "Other", c.getLong(2), c.getLong(3), 0) }.count++
             }
         }
         val out = JSONArray()
         seen.entries.take(60).forEach { (id, a) ->
             // the newest photo in the album is its cover, as in the phone's own gallery
-            val cover = runCatching { app.contentResolver.loadThumbnail(ContentUris.withAppendedId(base, a.cover), Size(220, 220), null) }
-                .getOrNull()?.let { bmp ->
-                    java.io.ByteArrayOutputStream().also { bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 72, it) }
-                        .toByteArray().let { Base64.encodeToString(it, Base64.NO_WRAP) }
-                } ?: ""
+            val cover = thumb(ContentUris.withAppendedId(base, a.cover), a.changed, 220, 72) ?: ""
             out.put(JSONObject().put("id", id).put("name", a.name).put("count", a.count).put("cover", cover))
         }
         return ok().put("albums", out)

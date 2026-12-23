@@ -8,6 +8,9 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -36,7 +39,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
-import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
@@ -56,13 +59,12 @@ private fun button(b: String, a: String) = OrbitLink.send(JSONObject().put("t", 
 
 @Composable
 fun TouchpadScreen() {
-    val haptic = LocalHapticFeedback.current
+    val haptic = rememberHaptic()
     val ctx = androidx.compose.ui.platform.LocalContext.current
-    Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        PadModes("Touchpad") { if (it != "Touchpad") ctx.startActivity(android.content.Intent(ctx, PenActivity::class.java).putExtra("mode", it)) }
-        // ---- touch surface ----
+    // ---- touch surface ----
+    val surface: @Composable (Modifier) -> Unit = { m ->
         Box(
-            Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(Orbit.Radius * 1.5f)).background(Orbit.Surface)
+            m.clip(RoundedCornerShape(Orbit.Radius * 1.5f)).background(Orbit.Surface)
                 .border(1.dp, Orbit.Line, RoundedCornerShape(Orbit.Radius * 1.5f))
                 .pointerInput(Unit) {
                     awaitEachGesture {
@@ -119,7 +121,9 @@ fun TouchpadScreen() {
                     textAlign = androidx.compose.ui.text.style.TextAlign.Center)
             }
         }
-
+    }
+    // ---- mouse buttons and the keyboard ----
+    val controls: @Composable () -> Unit = {
         // ---- mouse buttons: hold to drag ----
         Row(Modifier.fillMaxWidth().height(56.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             for ((label, b) in listOf("Left" to "left", "Right" to "right")) {
@@ -165,10 +169,22 @@ fun TouchpadScreen() {
                 "Close tab" to { key("W", "ctrl") }, "Play/Pause" to { key("PLAYPAUSE") },
             )
             for ((label, fn) in keys) {
-                AssistChip(onClick = fn, label = { Text(label) }, shape = RoundedCornerShape(12.dp),
+                AssistChip(onClick = { haptic.performHapticFeedback(HapticFeedbackType.VirtualKey); fn() }, label = { Text(label) }, shape = RoundedCornerShape(12.dp),
                     colors = AssistChipDefaults.assistChipColors(containerColor = Orbit.Surface, labelColor = Orbit.Text),
                     border = null)
             }
         }
+    }
+    val modes: @Composable () -> Unit = {
+        PadModes("Touchpad") { if (it != "Touchpad") ctx.startActivity(android.content.Intent(ctx, PenActivity::class.java).putExtra("mode", it)) }
+    }
+    // a phone on its side has no height for both: the keys go beside the pad (screen height, so the keyboard coming up changes nothing)
+    if (LocalConfiguration.current.screenHeightDp < 500) Row(Modifier.fillMaxSize().padding(12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) { modes(); surface(Modifier.weight(1f).fillMaxWidth()) }
+        Column(Modifier.width(300.dp).fillMaxHeight().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) { controls() }
+    } else Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        modes()
+        surface(Modifier.weight(1f).fillMaxWidth())
+        controls()
     }
 }
