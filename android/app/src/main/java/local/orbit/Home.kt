@@ -728,7 +728,9 @@ private fun ControlsPanel(st: JSONObject, volumeHere: Boolean, short: Boolean) {
     fun load() = OrbitLink.request(JSONObject().put("t", "sound")) { r -> if (r.has("outputs")) { sound = r; micMuted = r.optJSONObject("mic")?.optBoolean("muted") == true } }
     LaunchedEffect(Unit) { while (true) { load(); delay(5000) } }
     val haptic = rememberHaptic()
-    val volume: @Composable (Modifier) -> Unit = { m -> Box(m) { androidx.compose.animation.AnimatedVisibility(volumeHere) { VolumeBar(st, false) } } }
+    val volume: @Composable (Modifier) -> Unit = { m ->  // hidden, it takes no room at all
+        androidx.compose.animation.AnimatedVisibility(volumeHere, m, enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) { VolumeBar(st, false) }
+    }
     val bright: @Composable (Modifier) -> Unit = { m ->
         if (!st.isNull("brightness")) WaveBar(Icons.Rounded.BrightnessMedium, "Brightness", st.optInt("brightness"), m, onChange = ::setBrightness)
     }
