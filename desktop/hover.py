@@ -103,7 +103,7 @@ class Layer(Gtk.Widget):
         motion.connect("leave", lambda *_: self.hover(st, False))
         card.add_controller(motion)
         focus = Gtk.EventControllerFocus()
-        focus.connect("enter", lambda *_: self.later(st, True, 0))
+        focus.connect("enter", lambda *_: card.get_root().get_focus_visible() and self.later(st, True, 0))
         focus.connect("leave", lambda *_: st["in"] or self.later(st, False, 0))
         card.add_controller(focus)
         click = Gtk.GestureClick()

@@ -183,6 +183,7 @@ class MainActivity : ComponentActivity() {
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus && getSharedPreferences("orbit", MODE_PRIVATE).getBoolean("clip_auto", true)) PhoneSide.offerClipboard()
+        if (hasFocus) OrbitLink.wallpaperChanged()  // sent only if it differs from the last one sent
     }
 
     override fun onStop() {

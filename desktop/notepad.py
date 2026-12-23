@@ -525,13 +525,13 @@ class Notepad(Gtk.Box):
         name = heading(n)
         if n.get("draft") and name == "Untitled":
             name = "New note"
-        top.append(Gtk.Label(label=name, xalign=0, hexpand=True, ellipsize=Pango.EllipsizeMode.END,
+        top.append(Gtk.Label(label=name, xalign=0, hexpand=True, ellipsize=Pango.EllipsizeMode.END, max_width_chars=1,
                              css_classes=["np-rtitle"] + (["done"] if n.get("done") else [])))
         top.append(Gtk.Label(label="" if n.get("draft") else ago(n.get("time"), now), css_classes=["when"]))
         box.append(top)
         snip = snippet(n)
         if snip:
-            box.append(Gtk.Label(label=snip, xalign=0, ellipsize=Pango.EllipsizeMode.END, lines=2, wrap=True,
+            box.append(Gtk.Label(label=snip, xalign=0, ellipsize=Pango.EllipsizeMode.END, lines=2, wrap=True, max_width_chars=1,
                                  wrap_mode=Pango.WrapMode.WORD_CHAR, css_classes=["np-snip"]))
         badges = Gtk.Box(spacing=12, margin_top=3)
         r = n.get("remind") or 0

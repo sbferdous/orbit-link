@@ -187,13 +187,11 @@ class Glide(Gtk.Box):
             self.still = 0
         return GLib.SOURCE_CONTINUE
 
-    def do_size_allocate(self, w, h, b):
-        Gtk.Box.do_size_allocate(self, w, h, b)
-        self.wake()
-
     def do_snapshot(self, snap):
         g = self.goal()
         if g:
+            if not self.tick:  # at rest: wherever the button is now (the row may have been resized since)
+                self.at = list(g[:2])
             x, w = self.at or g[:2]
             r = Gsk.RoundedRect()
             r.init_from_rect(rect(x, g[2], max(1, w), g[3]), self.radius)

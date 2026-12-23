@@ -64,6 +64,11 @@ object PhoneControls {
                 }
             }, main)
         }
+        runCatching {
+            @Suppress("DEPRECATION") app.registerReceiver(object : android.content.BroadcastReceiver() {
+                override fun onReceive(c: Context, i: Intent) = OrbitLink.wallpaperChanged()
+            }, IntentFilter(Intent.ACTION_WALLPAPER_CHANGED))
+        }
         // a new wallpaper changes its colours: send the picture to the laptop then, and only then
         runCatching {
             WallpaperManager.getInstance(app).addOnColorsChangedListener({ _, which ->
