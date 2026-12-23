@@ -100,9 +100,13 @@ def pipeline():
         return None
     if dec == "avdec_h264":
         dec += " thread-type=slice"  # its default, one thread per picture, holds back several pictures
-    return Gst.parse_launch("appsrc name=src is-live=true format=time do-timestamp=true "
-                            "caps=video/x-h264,stream-format=byte-stream,alignment=au ! h264parse ! "
-                            f"{dec} ! videoconvert ! gtk4paintablesink name=sink sync=false")
+    import h264
+    try:
+        return Gst.parse_launch("appsrc name=src is-live=true format=time do-timestamp=true "
+                                f"caps=video/x-h264,stream-format=byte-stream,alignment=au ! {h264.parser(Gst)}"
+                                f"{dec} ! videoconvert ! gtk4paintablesink name=sink sync=false")
+    except GLib.Error:  # a GStreamer without one of its basic parts: h264.decoder() may still do, or say what's missing
+        return None
 
 
 class Window(Adw.ApplicationWindow):

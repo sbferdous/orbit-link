@@ -47,4 +47,11 @@ try Fedora registry.fedoraproject.org/fedora:43 "dnf install -y -q --setopt=inst
 try Ubuntu ubuntu:24.04 "export DEBIAN_FRONTEND=noninteractive; { apt-get update -qq && apt-get install -y -qq --no-install-recommends /out/orbit-link_$V-1_all.deb; } >/tmp/i 2>&1 || { tail -20 /tmp/i; exit 1; }"
 try Arch docker.io/library/archlinux:latest "{ pacman -Syu --noconfirm -q && pacman -U --noconfirm /out/orbit-link-$V-1-any.pkg.tar.zst; } >/tmp/i 2>&1 || { tail -20 /tmp/i; exit 1; }"
 
+echo "== the phone's camera and screen, with the packages' recommended parts"
+video() { echo "$1:"; $NICE "$CT" run --rm -v "$OUT:/out:Z,ro" "$2" sh -euc "{ $3; } >/tmp/i 2>&1 || { tail -20 /tmp/i; exit 1; }
+    python3 -I -c 'import sys; sys.path.insert(0, \"/usr/share/orbit-link/desktop\"); import h264; h264.decoder(); print(\"a video decoder starts\")'"; }
+video Fedora registry.fedoraproject.org/fedora:43 "dnf install -y -q /out/orbit-link-$V-1.fc*.noarch.rpm"
+video Ubuntu ubuntu:24.04 "export DEBIAN_FRONTEND=noninteractive; apt-get update -qq; apt-get install -y -qq /out/orbit-link_$V-1_all.deb"
+video Arch docker.io/library/archlinux:latest "pacman -Syu --noconfirm -q; pacman -U --noconfirm /out/orbit-link-$V-1-any.pkg.tar.zst; pacman -S --noconfirm -q gst-libav gst-plugins-good"
+
 ls -1 "$OUT"

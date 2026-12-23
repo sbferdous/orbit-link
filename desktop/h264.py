@@ -58,6 +58,11 @@ class Decoder:
             self.d = None
 
 
+def parser(gst):
+    """The phone sends whole pictures, so ffmpeg's decoder does without a parser: Debian and Arch keep it in "plugins-bad"."""
+    return "h264parse ! " if gst.ElementFactory.find("h264parse") else ""
+
+
 class GstDecoder:
     """The same decode() with GStreamer, for a Linux without openh264."""
 
@@ -73,7 +78,7 @@ class GstDecoder:
         if not dec:
             raise OSError("no H.264 decoder")
         self.pipe = Gst.parse_launch("appsrc name=src is-live=true format=time do-timestamp=true caps=video/x-h264,stream-format=byte-stream,alignment=au"
-                                     f" ! h264parse ! {dec} ! videoconvert ! video/x-raw,format=I420 ! appsink name=sink sync=false max-buffers=3 drop=true")
+                                     f" ! {parser(Gst)}{dec} ! videoconvert ! video/x-raw,format=I420 ! appsink name=sink sync=false max-buffers=3 drop=true")
         self.src, self.sink = self.pipe.get_by_name("src"), self.pipe.get_by_name("sink")
         self.pipe.set_state(Gst.State.PLAYING)
 
