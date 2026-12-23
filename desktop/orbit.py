@@ -434,6 +434,8 @@ switch:checked slider { background: var(--o-on); }
 .minitile { background: alpha(var(--o-bg), 0.55); border-radius: 11px; padding: 9px 11px;
             box-shadow: inset 0 0 0 1px var(--o-line); }
 .pcard.media { padding: 0; }
+.short .pcard { padding: 10px 14px; }
+.short .pcard.media { padding: 0; }
 .minitile.pickup { padding: 10px 8px 10px 12px; }
 .lyric { font-size: 14px; font-weight: 600; color: var(--o-faint); }
 .lyric.now { font-size: 20px; font-weight: 700; letter-spacing: -0.4px; color: var(--o-ink); }
@@ -551,6 +553,9 @@ class Tint(Gtk.Widget):
             c0.alpha, c1.alpha = alpha * k, 0
             snap.append_radial_gradient(orbitmenu.rect(0, 0, w, h), orbitmenu.point(x, y), w * 0.75, h * 1.7, 0, 1,
                                         player.stops((0, c0), (1, c1)))
+
+
+RINGERS = {"normal": "ph-bell-symbolic", "vibrate": "ph-vibrate-symbolic", "silent": "ph-bell-slash-symbolic"}
 
 
 class Columns(Gtk.Widget):
@@ -913,9 +918,10 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
         view.add_top_bar(self.build_header())
         self.banner = Adw.Banner(title="Phone not connected. Open Orbit Link on the phone, on the same Wi-Fi")
         view.add_top_bar(self.banner)
-        view.set_content(self.stack)
+        # nothing is ever out of reach: a window smaller than a page (tiled, or a scaled-up laptop) scrolls to the rest
+        view.set_content(Gtk.ScrolledWindow(child=self.stack))
 
-        self.set_size_request(1000, 600)
+        self.set_size_request(900, 540)
         across, down = ("max-width: 1540px", "max-width: 1300px"), ("max-height: 880px", "max-height: 800px")
         rules = [(r, (i, 0)) for i, r in enumerate(across, 1)] + [(r, (0, i)) for i, r in enumerate(down, 1)]
         rules += [(f"{a} and {d}", (i, j)) for i, a in enumerate(across, 1) for j, d in enumerate(down, 1)]
@@ -1018,11 +1024,18 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
         self.caf_word.set_reveal_child(not tight)
         self.pill_label.set_visible(not tight)
         self.phone_pick.get_child().set_label("" if tight else "Phones")
+        for key, b in self.ringer.buttons.items():  # a narrow card: the three words fit only without their pictures
+            word = "Ring" if key == "normal" else key.title()
+            b.set_child(Gtk.Label(label=word) if tight > 1 else Adw.ButtonContent(icon_name=RINGERS[key], label=word))
         cur = self.stack.get_visible_child_name()
         for n, word in self.tab_names.items():
             word.set_reveal_child(n == cur or not self.tight)
         if short != self.short:
             self.short = short
+            (self.add_css_class if short > 1 else self.remove_css_class)("short")
+            for m in ("top", "bottom"):
+                getattr(self.md_body, f"set_margin_{m}")(9 if short > 1 else 16)
+            self.art.set_size_request(*(104, 104) if short > 1 else (124, 124))
             self.mock_w, self.mock_key = 208 if short else 250, None
             self.apply_design()
             self.load_wallpaper()
@@ -1038,7 +1051,7 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
             for lab in self.act_names:
                 lab.set_visible(short < 2)
             for slot in self.home_slots:
-                slot.set_size_request(-1, 138 if short > 1 else 150)
+                slot.set_size_request(-1, 124 if short > 1 else 150)
             for page in self.ly_pages:
                 page.lines[2].set_visible(short < 2)
 
@@ -1614,8 +1627,7 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
         self.link.request({"t": "saver", "on": on}, done)
 
     def sound_card(self):
-        self.ringer = self.segmented((("normal", "Ring", "ph-bell-symbolic"), ("vibrate", "Vibrate", "ph-vibrate-symbolic"),
-                                      ("silent", "Silent", "ph-bell-slash-symbolic")),
+        self.ringer = self.segmented([(k, "Ring" if k == "normal" else k.title(), icon) for k, icon in RINGERS.items()],
                                      lambda k: self.phone_set({"t": "ringer", "mode": k}, "ringer", k))
         self.ringer.set_margin_top(10)
         self.vols = {}
@@ -1735,7 +1747,7 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
     def media_card(self):
         self.md_tint = Tint()
         c = Gtk.Overlay(child=self.md_tint, css_classes=["pcard", "media"], overflow=Gtk.Overflow.HIDDEN)
-        body = Gtk.Box(spacing=18, margin_top=16, margin_bottom=16, margin_start=16, margin_end=18)
+        body = self.md_body = Gtk.Box(spacing=18, margin_top=16, margin_bottom=16, margin_start=16, margin_end=18)
         self.art = Wall(124, 124)
         art = Gtk.Box(css_classes=["artbox"], overflow=Gtk.Overflow.HIDDEN, valign=Gtk.Align.CENTER)
         art.append(self.art)
