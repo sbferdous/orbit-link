@@ -1311,6 +1311,7 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
         self.home_stack.add_named(page, "main")
         self.home_root, self.morph_src = page, {}
         self.morph = morph.Morph()  # draws a card growing into its page, and back
+        self.morph.ground = lambda snap: self.wash.paint_for(self.morph, snap)
         over = Gtk.Overlay(child=self.home_stack)
         over.add_overlay(self.morph)
         return over

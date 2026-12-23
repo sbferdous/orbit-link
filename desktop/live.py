@@ -119,6 +119,17 @@ class Wash(Gtk.Widget):
         return mix(self.bg(), self.now[0], .3) if self.now else self.bg()
 
     def do_snapshot(self, snap):
+        self.paint(snap)
+
+    def paint_for(self, widget, snap):
+        """The same picture, where `widget` stands in front of it (morph.py)."""
+        ok, b = widget.compute_bounds(self)
+        snap.save()
+        snap.translate(point(-b.get_x() if ok else 0, -b.get_y() if ok else 0))
+        self.paint(snap)
+        snap.restore()
+
+    def paint(self, snap):
         w, h, bg = self.get_width(), self.get_height(), self.bg()
         area = rect(0, 0, w, h)
         if not self.now or max(abs(x - y) for c in self.now for x, y in zip(c, bg)) < .004:

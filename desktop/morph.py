@@ -47,6 +47,7 @@ class Morph(Gtk.Widget):
     def __init__(self):
         super().__init__(can_target=False, visible=False)
         self.p, self.anim, self.parts = 0.0, None, None
+        self.ground = None  # ground(snap): draws what lies behind the whole window, when that isn't one flat colour
 
     def run(self, rect, colors, card, page, bg=None, opening=True, done=None):
         """rect: the card's (x, y, w, h) here, or a function giving it each frame (None: unknown); colors: (window, card, line) hex; card and page: what each
@@ -82,7 +83,7 @@ class Morph(Gtk.Widget):
         cx, cy, cw, ch = (where() if callable(where) else where) or (W * 0.3, H * 0.3, W * 0.4, H * 0.4)
         whole = rect(0, 0, W, H)
         if bg:  # opening: the home as it was, since the page itself is already underneath
-            snap.append_color(window, whole)
+            self.ground(snap) if self.ground else snap.append_color(window, whole)
             bg.snapshot(snap, W, H)
         snap.append_color(rgba("#000000", 0.32 * p), whole)
 
@@ -93,6 +94,10 @@ class Morph(Gtk.Widget):
         fill = tile.copy()  # the card's colour turns into the page's (the window's) as it fills
         fill.red, fill.green, fill.blue = (lerp(a, b, p) for a, b in
                                            zip((tile.red, tile.green, tile.blue), (window.red, window.green, window.blue)))
+        if self.ground:  # … or fades into the colours behind it
+            self.ground(snap)
+            fill = tile.copy()
+            fill.alpha = 1 - p
         snap.append_color(fill, rect(x, y, w, h))
         old, new = fades(p)
         for what, a, natural in ((card, old, cw), (page, new, W)):
