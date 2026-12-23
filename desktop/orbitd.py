@@ -559,6 +559,12 @@ def selftest():
     assert len(n["title"]) == 200 and len(n["actions"]) == 3 and n["clearable"]
     assert parse_pid_stat("42 (Web Content (x)) S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 99") == \
         ("Web Content (x)", "S", 23, 99)
+    hrs = battery_hours([(1000, 50.4, 2), (4000, 60, 1), (9000, 80, 2), (9100, 0, 0)], 10800, 4)
+    assert hrs == [None, [50, False], [60, True], [80, False]], hrs
+    sinks = parse_sinks("Audio\n ├─ Sinks:\n │      51. Cannon HD Audio HDMI 3 Output [vol: 1.00]\n │  *   54. Cannon HD Audio Speaker [vol: 1.25 MUTED]\n"
+                        " │  \n ├─ Sources:\n │  *   56. Cannon HD Audio Mic [vol: 1.00]\n")
+    assert sinks == [{"id": 51, "name": "HDMI 3 Output", "on": False}, {"id": 54, "name": "Speaker", "on": True}], sinks
+    assert parse_sinks("nothing") == [] and parse_sinks(" Sinks:\n │  *   7. USB Headset [vol: 0.4]\n Sources:")[0]["name"] == "USB Headset"
     assert parse_cpu_lines("cpu  1 2 3 4 5 6 7 8 0 0\ncpu0 1 1 1 1 1 1 1 1 0 0\n")["cpu"] == (9, 36)
     assert not kill_ok(1) and not kill_ok(os.getpid()) and kill_ok(os.getppid()) in (True, False)
     mon = Monitor()
@@ -876,10 +882,15 @@ class Laptop:
         ok, out = await exe("loginctl", "show-session", sid, "-p", "LockedHint", "--value")
         return ok and out.strip() == "yes"
 
-    async def volume(self):
-        ok, out = await exe("wpctl", "get-volume", "@DEFAULT_AUDIO_SINK@")
+    async def volume(self, what="@DEFAULT_AUDIO_SINK@"):
+        ok, out = await exe("wpctl", "get-volume", what)
         m = re.search(r"([\d.]+)", out) if ok else None
         return {"pct": round(float(m.group(1)) * 100) if m else None, "muted": "MUTED" in out}
+
+    async def sound(self):
+        """The microphone and where sound can come out, for the phone's Controls panel."""
+        mic, (ok, out) = await asyncio.gather(self.volume("@DEFAULT_AUDIO_SOURCE@"), exe("wpctl", "status"))
+        return {"mic": mic if mic["pct"] is not None else None, "outputs": parse_sinks(out) if ok else []}
 
     async def brightness(self):
         ok, out = await exe("brightnessctl", "-m")
@@ -1060,6 +1071,76 @@ class Laptop:
                 "battery": self.battery(), "uptime": int(float(open("/proc/uptime").read().split()[0])),
                 "insomnia": insomnia, "volume": volume, "locked": locked, "brightness": brightness, "monitors": monitors,
                 "media": media, "screen": screen[0]}
+
+
+# ---------------- the phone's Battery and Controls panels ----------------
+def battery_hours(hist, now, n=24):
+    """UPower's charge history [(time, pct, state)] -> n hourly bars, oldest first: [pct, was it charging], or None
+    before the first reading."""
+    hist, out = sorted(h for h in hist if h[1] > 0), []
+    for i in range(n):
+        end = now - (n - 1 - i) * 3600
+        past = [h for h in hist if h[0] <= end]
+        out.append([round(past[-1][1]), past[-1][2] == 1 or any(h[2] == 1 for h in past if h[0] > end - 3600)] if past else None)
+    return out
+
+
+def parse_sinks(text):
+    """`wpctl status` -> [{"id", "name", "on"}]: where sound can come out. Words all the names start with are dropped."""
+    part = text.split("Sinks:", 1)[-1].split("Sources:", 1)[0] if "Sinks:" in text else ""
+    found = re.findall(r"^[^\d*\n]*(\*?)\s*(\d+)\.\s+(.+?)\s*(?:\[vol:.*)?$", part, re.M)
+    names = [n.split() for _on, _id, n in found]
+    same = len(os.path.commonprefix(names)) if len(names) > 1 else 0
+    return [{"id": int(i), "name": " ".join(w[min(same, len(w) - 1):]), "on": bool(on)} for (on, i, _n), w in zip(found, names)]
+
+
+def system_props(name, path, iface, timeout=1000):
+    """All properties of a system D-Bus object, or {} when that service isn't here."""
+    from gi.repository import Gio, GLib
+    try:
+        return Gio.bus_get_sync(Gio.BusType.SYSTEM).call_sync(name, path, "org.freedesktop.DBus.Properties", "GetAll",
+                                                              GLib.Variant("(s)", (iface,)), None, Gio.DBusCallFlags.NONE,
+                                                              timeout, None).unpack()[0]
+    except GLib.Error:
+        return {}
+
+
+PROFILES = ("net.hadess.PowerProfiles", "/net/hadess/PowerProfiles", "net.hadess.PowerProfiles")
+
+
+def power_info(now):
+    """Asked only while the phone's Battery panel is open. The history is the one UPower keeps anyway."""
+    from gi.repository import Gio, GLib
+    out = {"battery": Laptop.battery(), "watts": 0, "left": 0, "hours": [], "mode": "", "modes": []}
+    name = next((os.path.basename(b) for b in sorted(glob.glob("/sys/class/power_supply/BAT*"))), "")
+    if name:
+        path, dev = f"/org/freedesktop/UPower/devices/battery_{name}", "org.freedesktop.UPower.Device"
+        b = system_props("org.freedesktop.UPower", path, dev)
+        out["watts"] = round(b.get("EnergyRate", 0), 1)
+        out["left"] = int(b.get("TimeToFull") or b.get("TimeToEmpty") or 0) // 60
+        try:
+            hist = Gio.bus_get_sync(Gio.BusType.SYSTEM).call_sync(
+                "org.freedesktop.UPower", path, dev, "GetHistory", GLib.Variant("(suu)", ("charge", 2 * 86400, 600)), None,
+                Gio.DBusCallFlags.NONE, 1000, None).unpack()[0]
+            out["hours"] = battery_hours(hist, now) if hist else []
+        except GLib.Error:
+            pass
+    p = system_props(*PROFILES)
+    out["mode"], out["modes"] = p.get("ActiveProfile", ""), [x.get("Profile", "") for x in p.get("Profiles", [])]
+    return out
+
+
+def set_power_mode(mode):
+    from gi.repository import Gio, GLib
+    if mode not in [x.get("Profile") for x in system_props(*PROFILES).get("Profiles", [])]:
+        return False
+    try:
+        Gio.bus_get_sync(Gio.BusType.SYSTEM).call_sync(PROFILES[0], PROFILES[1], "org.freedesktop.DBus.Properties", "Set",
+                                                       GLib.Variant("(ssv)", (PROFILES[2], "ActiveProfile", GLib.Variant("s", mode))),
+                                                       None, Gio.DBusCallFlags.NONE, 3000, None)
+        return True
+    except GLib.Error:
+        return False
 
 
 # ---------------- system monitor: what btop shows, read from /proc and /sys ----------------
@@ -2346,6 +2427,24 @@ class Server:
         elif t == "volume":
             v = max(0, min(150, int(m.get("v", 0))))
             ok, _ = await exe("wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", f"{v}%")
+            return {"t": "ack", "ok": ok}
+        elif t == "power_info":
+            return {"t": "power_info", "ok": True, **await asyncio.to_thread(power_info, time.time())}
+        elif t == "power_mode":
+            ok = await asyncio.to_thread(set_power_mode, str(m.get("mode", "")))
+            return {"t": "ack", "ok": ok, "msg": "" if ok else "The laptop couldn't change its power mode"}
+        elif t == "sound":
+            return {"t": "sound", "ok": True, **await self.laptop.sound()}
+        elif t == "mic":  # {v} sets its level, {mute} silences it or not
+            if "mute" in m:
+                ok, _ = await exe("wpctl", "set-mute", "@DEFAULT_AUDIO_SOURCE@", "1" if m["mute"] else "0")
+            else:
+                ok, _ = await exe("wpctl", "set-volume", "@DEFAULT_AUDIO_SOURCE@", f"{max(0, min(100, int(m.get('v', 0))))}%")
+            return {"t": "ack", "ok": ok}
+        elif t == "output":  # only one of the outputs the laptop itself listed
+            if m.get("sink") not in [x["id"] for x in (await self.laptop.sound())["outputs"]]:
+                return {"t": "ack", "ok": False, "msg": "That speaker isn't there any more"}
+            ok, _ = await exe("wpctl", "set-default", str(m["sink"]))
             return {"t": "ack", "ok": ok}
         elif t == "brightness":
             v = max(1, min(100, int(m.get("v", 50))))

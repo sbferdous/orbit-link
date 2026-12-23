@@ -46,6 +46,10 @@ def service():
     async def get_pen(_s):
         return pen
     o.Server.get_pen = get_pen
+
+    async def sound(_s):  # the test's service can't reach this laptop's sound, on purpose
+        return {"mic": {"pct": 40, "muted": False}, "outputs": []}
+    o.Laptop.sound = sound
     import corelink  # the core's questions ("Add …?") would pop up on this desktop: the test's owner says yes
     corelink.ask_owner = lambda *_a, **_k: True
     _, _, fp = o.ensure_cert()
@@ -563,6 +567,20 @@ def main():
             p.adb("shell", "am", "start", "-W", "-n", f"{p.PKG}/local.orbit.MainActivity")
             time.sleep(2)
             no_freeze_box()
+            # Home's panels, with this laptop's own answers (only read, nothing is switched)
+            sys.path.insert(0, os.path.join(ROOT, "desktop"))
+            import orbitd
+            power = orbitd.power_info(time.time())
+
+            def panel(name):
+                p.adb("shell", "input", "tap", *map(str, p.bounds(p.screen_text(), f'content-desc="{name}') or (0, 0)))
+                time.sleep(3)
+                return p.screen_text()
+            ui = panel(f'{power["battery"]["pct"]}%' if power["battery"] else "Power")
+            check("home: the Battery panel shows this laptop's history and power modes",
+                  ("Balanced" in ui or len(power["modes"]) < 2) and ("last 24 hours" in ui or not power["hours"]))
+            check("home: the System panel shows its processor", "CPU" in panel("System") and "RAM" in p.screen_text())
+            check("home: the Controls panel shows the microphone", "Microphone" in panel("Controls"))
             for word in ("Touchpad", "Pen"):  # the Touchpad tab, then its Pen mode
                 p.adb("shell", "input", "tap", *map(str, p.bounds(p.screen_text(), f'text="{word}"') or (0, 0)))
                 time.sleep(2.5)
@@ -652,7 +670,7 @@ def main():
         finally:
             svc.terminate()
             rest = svc.communicate()[0]
-            if len(results) < 49 or not all(results):
+            if len(results) < 52 or not all(results):
                 log.seek(0)
                 print("--- service\n" + rest[-3000:] + log.read()[-3000:])
                 print("--- phone's screen\n" + " | ".join(re.findall(r'text="([^"]+)"', p.screen_text())))

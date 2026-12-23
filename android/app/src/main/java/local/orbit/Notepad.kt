@@ -76,10 +76,10 @@ internal fun noteTitle(n: JSONObject) = n.optString("title").ifBlank { n.optStri
 private fun JSONArray?.items() = (0 until (this?.length() ?: 0)).mapNotNull { this!!.optJSONObject(it) }
 
 @Composable
-fun Notepad() {
+fun Notepad(start: String? = null) {
     val notes by OrbitLink.notes.collectAsState()
     val state by OrbitLink.state.collectAsState()
-    var open by remember { mutableStateOf<String?>(null) }  // the open note's id (a new one gets its id here)
+    var open by remember { mutableStateOf(start) }  // the open note's id (a new one gets its id here)
     val online = state == LinkState.Online
     open?.let { id ->
         NoteEditor(notes.firstOrNull { it.optString("id") == id } ?: JSONObject().put("id", id), online) { open = null }

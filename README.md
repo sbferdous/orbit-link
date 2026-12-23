@@ -98,13 +98,15 @@ Caffeine Mode keeps the laptop awake with the lid closed, can join the phone's h
 </tr>
 </table>
 
-- **Home:** the laptop with its wallpaper, battery and CPU, Caffeine Mode, media controls, volume and brightness.
+- **Home:** the laptop with its wallpaper and one panel you switch: battery (last 24 hours, power modes), system, music with
+  the song's words, controls (brightness, microphone, where sound comes out) and notes. A volume bar while something plays, and
+  a drawer of shortcuts you arrange yourself. Its background takes the music's or the wallpaper's colours, or stays plain.
 - **Touchpad and keyboard** for the laptop: tap to click, two fingers to scroll, Enter/Esc/Tab and arrow keys.
 - **Files:** send files, photos or whole folders to any folder on the laptop; browse the laptop's home folder and
   get files or folders onto the phone. Live progress and speed.
 - **Apps:** search the laptop's apps and open them **on the phone**, like a phone app (Mango): the app gets a screen
   of its own at the phone's size, and goes back to the laptop's screen when you close it. Or open them on the laptop.
-- **Monitor** (the gauge at the top): a btop-style view of the laptop's CPU cores, memory, network, disks and processes.
+- **Monitor** (tap the System panel on Home): a btop-style view of the laptop's CPU cores, memory, network, disks and processes.
 - **Commands:** your own buttons for the laptop (lock, sleep, screenshot, any shell command), with "ask before
   running" for the risky ones.
 - **Notes** shared with the laptop, and **Share → Orbit Link** sends files and text to the laptop.

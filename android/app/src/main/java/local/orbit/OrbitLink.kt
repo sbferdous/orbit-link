@@ -247,22 +247,7 @@ object OrbitLink {
     fun host(): String = prefs().getString("host", "") ?: ""
 
     /** Debug builds only (see MainActivity): pretend a laptop is connected, for screenshots. */
-    fun demo() {
-        laptopName.value = "ThinkPad"
-        stats.value = JSONObject().put("model", "ThinkPad T480").put("cpu", 7)
-            .put("battery", JSONObject().put("pct", 81).put("status", "Discharging"))
-            .put("volume", JSONObject().put("pct", 62).put("muted", false)).put("brightness", 70)
-            .put("mem", JSONObject().put("pct", 41))
-            .put("media", JSONObject().put("player", "demo").put("title", "Half Past Ten").put("artist", "The Sample Band")
-                .put("album", "Made Up").put("status", "Playing").put("len", 201000).put("pos", 13000))
-        peers.value = listOf(Peer("demo", "Pixel 8 (pretend)", 64, true))
-        commands.value = listOf("lock" to "Lock screen", "mute" to "Mute / unmute", "screenshot" to "Screenshot",
-            "term" to "Terminal", "sleep" to "Sleep").map { (id, name) ->
-            JSONObject().put("id", id).put("name", name).put("confirm", id == "sleep")
-                .put("icon", mapOf("mute" to "volume_off", "term" to "terminal", "sleep" to "bedtime")[id] ?: id)
-        }
-        state.value = LinkState.Online
-    }
+    fun demo() = Demo.start()
 
     fun forget() {
         disconnect()
@@ -520,6 +505,7 @@ object OrbitLink {
 
     // ---------- requests ----------
     fun send(m: JSONObject) {
+        if (Demo.on) return Demo.sent(m)
         ws?.send(m.toString())
     }
 
@@ -549,6 +535,7 @@ object OrbitLink {
     }
 
     fun request(m: JSONObject, cb: (JSONObject) -> Unit) {
+        if (Demo.on) { Demo.answer(m)?.let { r -> android.os.Handler(android.os.Looper.getMainLooper()).post { cb(r) } }; return }
         val id = ids.getAndIncrement()
         synchronized(pending) { pending[id] = cb }
         send(m.put("id", id))

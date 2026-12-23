@@ -72,6 +72,8 @@ Field details live in the handlers: `desktop/orbitd.py` (`Server.handler`, `Hub`
 | `pen` | The phone as a drawing tablet (no reply): `x`, `y` 0–32767 over the computer's screen, `p` pressure 0–1, `s` `hover`/`down`/`out`, `r` eraser end, `b` side button. The computer makes a uinput tablet ("Orbit Link pen") the first time; a pen that goes quiet for a second is lifted, so a dropped link never leaves a line drawing |
 | `board`, `board_ink`, `board_erase`, `board_undo`, `board_clear` | The whiteboard (below) |
 | `volume`, `brightness`, `media` | Computer volume, screen brightness, media players |
+| `power_info` / `power_mode` | Battery panel: `{battery, watts, left` (minutes to empty or full)`, hours` (24 bars `[percent, charging]` or null)`, mode, modes}`; `{mode}` switches the computer's power mode, only to one it listed |
+| `sound` / `mic` / `output` | Controls panel: `{mic: {pct, muted}, outputs: [{id, name, on}]}`; `mic {v}` or `{mute}`; `output {sink}` picks where sound comes out |
 | `apps`, `launch`, `appicon`, `icon` | List and open the computer's apps |
 | `commands`, `command_save`, `command_delete`, `run` | Your command buttons |
 | `stats`, `top`, `kill`, `monitor`, `subscribe`, `unsubscribe` | CPU/RAM monitor and processes (`subscribe` starts a stats stream every 2 s, while the phone app is on screen; `unsubscribe` stops it) |

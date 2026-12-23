@@ -97,6 +97,8 @@ import kotlin.math.sin
 object Lyrics {
     class Found(val synced: List<Pair<Long, String>>, val plain: String, val instrumental: Boolean)
 
+    var sample: Found? = null  // demo mode's made-up song
+
     private val http by lazy { okhttp3.OkHttpClient.Builder().callTimeout(java.time.Duration.ofSeconds(4)).build() }
     private const val UA = "Orbit Link (https://github.com/sbferdous/orbit-link)"
 
@@ -158,6 +160,56 @@ object Lyrics {
     }.getOrNull()
 }
 
+/** What's playing on the computer: where it is now (its own state, so only what reads it redraws) and its words. */
+class Song(val has: Boolean, val playing: Boolean, val len: Long, val now: androidx.compose.runtime.LongState,
+           val found: Lyrics.Found?, val looking: Boolean, val allowed: Boolean, val allow: (Boolean) -> Unit)
+
+@Composable
+fun rememberSong(m: JSONObject?): Song {
+    val ctx = LocalContext.current
+    val prefs = remember { ctx.getSharedPreferences("orbit", Context.MODE_PRIVATE) }
+    var allowed by remember { mutableStateOf(prefs.getBoolean("lyrics", false) || Lyrics.sample != null) }
+    val has = m != null && m.optString("title").isNotEmpty()
+    val playing = m?.optString("status") == "Playing"
+    val len = m?.optLong("len") ?: 0L
+    // where the song is now: the computer says where it was when it last sent, the phone counts on from there
+    val got = remember(m) { System.currentTimeMillis() }
+    val now = remember { mutableLongStateOf(0L) }
+    LaunchedEffect(m, playing) {
+        do {
+            now.longValue = ((m?.optLong("pos") ?: 0L) + if (playing) System.currentTimeMillis() - got else 0L).coerceIn(0L, maxOf(len, 0L))
+            kotlinx.coroutines.delay(100)
+        } while (playing)
+    }
+    var found by remember { mutableStateOf<Lyrics.Found?>(null) }
+    var looking by remember { mutableStateOf(false) }
+    val song = if (has) listOf(m!!.optString("artist"), m.optString("title"), m.optString("album")) else emptyList()
+    LaunchedEffect(song, allowed) {
+        found = Lyrics.sample
+        if (!allowed || song.isEmpty() || found != null) return@LaunchedEffect
+        looking = true
+        found = Lyrics.lookup(ctx, song[0], song[1], song[2], len)
+        looking = false
+    }
+    return Song(has, playing, len, now, found, looking, allowed) { allowed = it; prefs.edit().putBoolean("lyrics", it).apply() }
+}
+
+/** The computer's cover for what's playing. */
+@Composable
+fun rememberArt(m: JSONObject?): android.graphics.Bitmap? {
+    val id = m?.optString("art").orEmpty()
+    var art by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
+    LaunchedEffect(id) {
+        art = null
+        if (id.isNotEmpty()) OrbitLink.request(JSONObject().put("t", "lapart").put("id", id)) { r ->
+            val d = r.optString("data")
+            if (d.isNotEmpty()) art = android.util.Base64.decode(d, android.util.Base64.NO_WRAP)
+                .let { android.graphics.BitmapFactory.decodeByteArray(it, 0, it.size) }
+        }
+    }
+    return art
+}
+
 /** The computer's music, full screen: big cover, controls, the song's words in time, and moving bars.
  *  It grows out of the card it was opened from (from: where that card sits) and shrinks back into it. */
 @Composable
@@ -169,31 +221,11 @@ fun LaptopPlayer(m: JSONObject?, art: android.graphics.Bitmap?, from: Rect, act:
         // ours, not the system's pop and dimming: the dimming below follows the player as it grows
         (LocalView.current.parent as? DialogWindowProvider)?.window?.run { setWindowAnimations(0); setDimAmount(0f) }
         LaunchedEffect(Unit) { grow.animateTo(1f, spring(dampingRatio = 1f, stiffness = 380f)) }
-        val ctx = LocalContext.current
-        val prefs = remember { ctx.getSharedPreferences("orbit", Context.MODE_PRIVATE) }
-        var allowed by remember { mutableStateOf(prefs.getBoolean("lyrics", false)) }
-        val has = m != null && m.optString("title").isNotEmpty()
-        val playing = m?.optString("status") == "Playing"
-        val len = m?.optLong("len") ?: 0L
-        // where the song is now: the computer says where it was when it last sent, the phone counts on from there
-        val got = remember(m) { System.currentTimeMillis() }
-        var now by remember { mutableLongStateOf(0L) }
-        LaunchedEffect(m, playing) {
-            while (true) {
-                now = ((m?.optLong("pos") ?: 0L) + if (playing) System.currentTimeMillis() - got else 0L).coerceIn(0L, maxOf(len, 0L))
-                kotlinx.coroutines.delay(100)
-            }
-        }
-        var found by remember { mutableStateOf<Lyrics.Found?>(null) }
-        var looking by remember { mutableStateOf(false) }
+        val s = rememberSong(m)
+        val (has, playing, len) = Triple(s.has, s.playing, s.len)
+        val now = s.now.longValue
+        val (found, looking, allowed) = Triple(s.found, s.looking, s.allowed)
         val song = if (has) listOf(m!!.optString("artist"), m.optString("title"), m.optString("album")) else emptyList()
-        LaunchedEffect(song, allowed) {
-            found = null
-            if (!allowed || song.isEmpty()) return@LaunchedEffect
-            looking = true
-            found = Lyrics.lookup(ctx, song[0], song[1], song[2], len)
-            looking = false
-        }
         var origin by remember { mutableStateOf(Offset.Zero) }  // where this full-screen window starts on the screen
         Box(Modifier.fillMaxSize().drawBehind { drawRect(androidx.compose.ui.graphics.Color.Black, alpha = 0.4f * grow.value) }) {
         Column(Modifier.fillMaxSize().onGloballyPositioned { origin = it.positionOnScreen() }.graphicsLayer {
@@ -212,7 +244,7 @@ fun LaptopPlayer(m: JSONObject?, art: android.graphics.Bitmap?, from: Rect, act:
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = shut) { Icon(Icons.Rounded.KeyboardArrowDown, "Close the player") }
                 Text("On the computer", color = Orbit.Dim, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
-                IconButton(onClick = { allowed = !allowed; prefs.edit().putBoolean("lyrics", allowed).apply() }) {
+                IconButton(onClick = { s.allow(!allowed) }) {
                     Icon(Icons.Rounded.Lyrics, if (allowed) "Hide the words" else "Show the words", tint = if (allowed) Orbit.Violet else Orbit.Dim)
                 }
             }
@@ -237,7 +269,7 @@ fun LaptopPlayer(m: JSONObject?, art: android.graphics.Bitmap?, from: Rect, act:
                         Text("See the words as the song plays?", style = MaterialTheme.typography.titleMedium)
                         Text("Orbit asks lrclib.net for them, sending only the song's name, artist and album.",
                             color = Orbit.Dim, modifier = Modifier.padding(vertical = 8.dp))
-                        TextButton(onClick = { allowed = true; prefs.edit().putBoolean("lyrics", true).apply() }) { Text("Show the words") }
+                        TextButton(onClick = { s.allow(true) }) { Text("Show the words") }
                     }
                     f != null && f.synced.isNotEmpty() -> SyncedLines(f.synced, now) { ms -> act("seek", ms) }
                     f != null && f.plain.isNotBlank() -> Text(f.plain, color = Orbit.Text,

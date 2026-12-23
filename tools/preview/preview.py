@@ -383,7 +383,13 @@ def phone_pages(folder):
                 adb("shell", "input", "tap", *map(str, bounds(ui, 'text="Home"') or (0, 0)))
                 time.sleep(1.5)
                 ui = screen_text()
-            where = bounds(ui, f'content-desc="{page}"') if page in ("Settings", "Monitor") else bounds(ui, f'text="{page}"')
+            if page == "Monitor":  # Home's System panel opens it
+                adb("shell", "input", "tap", *map(str, bounds(ui, 'text="Home"') or (0, 0)))
+                time.sleep(1.5)
+                adb("shell", "input", "tap", *map(str, bounds(screen_text(), 'content-desc="System"') or (0, 0)))
+                time.sleep(2)
+                ui = screen_text()
+            where = bounds(ui, {"Settings": 'content-desc="Settings"', "Monitor": 'content-desc="Processor'}.get(page, f'text="{page}"'))
             if not where:
                 ok = False
                 continue
@@ -399,20 +405,17 @@ def phone_pages(folder):
                 time.sleep(1.5)
             with open(os.path.join(folder, f"phone-{mode}-{page.lower()}.png"), "wb") as f:
                 f.write(adb("exec-out", "screencap", "-p").stdout)
-            if page == "Home":  # further down: the other phones (a pretend one in demo mode)
-                adb("shell", "input", "swipe", "540", "1700", "540", "900", "300")
+            if page == "Home":  # and with the shortcuts drawer pulled up
+                adb("shell", "input", "tap", *map(str, bounds(screen_text(), 'content-desc="Shortcuts drawer"') or (0, 0)))
                 time.sleep(1.5)
                 with open(os.path.join(folder, f"phone-{mode}-home-more.png"), "wb") as f:
                     f.write(adb("exec-out", "screencap", "-p").stdout)
-                adb("shell", "input", "swipe", "540", "900", "540", "1900", "300")
+                adb("shell", "input", "keyevent", "KEYCODE_BACK")
                 time.sleep(1)
             top = adb("shell", "dumpsys", "activity", "activities", text=True).stdout
             if page == "Screen" and "ScreenActivity" not in top.split("topResumedActivity", 1)[-1][:200]:
                 os.remove(os.path.join(folder, f"phone-{mode}-screen.png"))  # it needs a real laptop: demo mode has none
                 continue
-            if page == "Monitor":  # the header's gauge toggles it: back to Home
-                adb("shell", "input", "tap", *map(str, where))
-                time.sleep(1)
             if page in ("Settings", "Screen"):
                 adb("shell", "input", "keyevent", "KEYCODE_BACK")
                 time.sleep(1)

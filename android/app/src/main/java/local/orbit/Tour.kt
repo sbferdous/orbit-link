@@ -52,13 +52,13 @@ private val SLIDES = listOf(
     Slide(Icons.Rounded.Mouse, "A touchpad and keyboard",
         "Touchpad turns this phone into the laptop's mouse and keyboard, from across the room."),
     Slide(Icons.Rounded.Speed, "What the laptop is doing",
-        "Monitor shows CPU and memory as they change, and the programs using them. Stop one with a tap."),
+        "The icons under the laptop on Home change the panel: battery, system, music, controls, notes. Tap System for the full monitor."),
     Slide(Icons.Rounded.Apps, "Laptop apps and your own buttons",
         "Open the laptop's apps from here. In Commands, make buttons for anything: a command, a website, an app."),
     Slide(Icons.Rounded.Coffee, "Caffeine Mode",
-        "Keep the laptop awake with the lid closed, and join this phone's hotspot when you take it out."),
+        "In Home's drawer of shortcuts: keep the laptop awake with the lid closed. Hold it to use this phone's hotspot too."),
     Slide(Icons.Rounded.Share, "Send anything",
-        "Share → Orbit Link sends files and links to the laptop. The note icon at the top holds notes both sides can edit."),
+        "Share → Orbit Link sends files and links to the laptop. Notes on Home can be edited on both sides."),
 )
 
 /** A swipeable look at what the app does: once after pairing, and from Settings → Feature tour. */

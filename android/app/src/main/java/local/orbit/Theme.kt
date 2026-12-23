@@ -64,6 +64,7 @@ private val LIGHT = Look(false, Color(0xFFE4E3DF), Color(0xFFEEEDE9), Color(0xFF
     Color(0xFF15803D), Color(0xFFD92D20), Color(0xFFE4E3DF), Color(0xFFD4D3CE), Color(0xFF1C1C1B),
     manrope, jbMono, 14.dp)
 val MODES = listOf("system", "light", "dark")
+val WASHES = listOf("music", "wallpaper", "plain")
 
 /** The active look. Names kept from the first palette so every screen follows the theme without edits. */
 object Orbit {
@@ -76,11 +77,16 @@ object Orbit {
 
     fun load(ctx: Context) {
         mode = prefs(ctx).getString("mode", "system")!!.takeIf { it in MODES } ?: "system"
+        wash = prefs(ctx).getString("wash", "music")!!.takeIf { it in WASHES } ?: "music"
         sysDark = (ctx.resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
             android.content.res.Configuration.UI_MODE_NIGHT_YES
     }
 
     fun setMode(ctx: Context, m: String) { mode = m; prefs(ctx).edit { putString("mode", m) } }
+
+    /** What colours Home's background: the music, the laptop's wallpaper, or nothing ("plain"). */
+    var wash by mutableStateOf("music")
+    fun setWash(ctx: Context, w: String) { wash = w; prefs(ctx).edit { putString("wash", w) } }
 
     val Indigo get() = look.accent        // filled accent (buttons, tracks, selected tab)
     val OnAccent get() = look.onAccent

@@ -28,7 +28,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.PhoneAndroid
@@ -41,10 +40,8 @@ import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.Mouse
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material.icons.automirrored.rounded.StickyNote2
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Call
-import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.SystemUpdate
@@ -56,16 +53,12 @@ import androidx.compose.material.icons.rounded.Sms
 import androidx.compose.material.icons.rounded.SignalCellularAlt
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.ContentPaste
-import androidx.compose.foundation.border
-import androidx.compose.ui.unit.sp
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.material.icons.rounded.Laptop
 import kotlin.math.roundToInt
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
@@ -223,10 +216,11 @@ fun OrbitApp() {
     LaunchedEffect(wantNotes) { if (wantNotes) { notesOpen = true; OrbitLink.openNotes.value = false } }
     val prefs = remember { ctx.getSharedPreferences("orbit", android.content.Context.MODE_PRIVATE) }
     var tour by remember { mutableStateOf(!prefs.getBoolean("toured", false)) }  // once, right after pairing
+    Box(Modifier.fillMaxSize().background(Orbit.Navy).wash(if (tab == 0) homeWash() else null))
     Scaffold(
-        containerColor = Orbit.Navy,
+        containerColor = Color.Transparent,
         snackbarHost = { SnackbarHost(snack) },
-        topBar = { Header(state, tab == MONITOR, { notesOpen = true }, { tab = if (tab == MONITOR) 0 else MONITOR }) { settings = true } },
+        topBar = { DeviceBar(state, { tab = 0 }) { settings = true } },
         bottomBar = {
             Column {
             androidx.compose.material3.HorizontalDivider(color = Orbit.Line)
@@ -266,46 +260,7 @@ fun OrbitApp() {
     OrbitMenuLayer()  // over everything, in root coordinates like the card it flies from
 }
 
-private const val MONITOR = 5  // not in the bottom bar: the header's gauge opens it
-
-@Composable
-private fun Header(state: LinkState, monitor: Boolean, onNotes: () -> Unit, onMonitor: () -> Unit, onSettings: () -> Unit) {
-    val notes by OrbitLink.notes.collectAsState()
-    val open = notes.count { !it.optBoolean("done") }
-    val name by OrbitLink.laptopName.collectAsState()
-    val stats by OrbitLink.stats.collectAsState()
-    Row(
-        Modifier.fillMaxWidth().statusBarsPadding().padding(start = 20.dp, end = 8.dp, top = 10.dp, bottom = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(Icons.Rounded.Laptop, null, tint = Orbit.Violet, modifier = Modifier.size(26.dp))
-        Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f)) {
-            Text("$name laptop".replace(" laptop laptop", " laptop"), style = MaterialTheme.typography.titleMedium,
-                maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-            val (dot, label) = when (state) {
-                LinkState.Online -> Orbit.Ok to "Connected · Wi-Fi"  // Caffeine Mode shows as the steaming cup
-                LinkState.Connecting -> Orbit.Dim to "Connecting…"
-                else -> Orbit.Bad to "Offline"
-            }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(7.dp).clip(CircleShape).background(dot))
-                Spacer(Modifier.width(6.dp))
-                Text(label, style = MaterialTheme.typography.labelMedium, color = Orbit.Dim, maxLines = 1)
-            }
-        }
-        stats?.let { CaffeineCup(it.optBoolean("insomnia")) }
-        IconButton(onClick = onNotes) {
-            androidx.compose.material3.BadgedBox(badge = {
-                if (open > 0) androidx.compose.material3.Badge(containerColor = Orbit.Indigo, contentColor = Orbit.OnAccent) { Text("$open") }
-            }) { Icon(Icons.AutoMirrored.Rounded.StickyNote2, "Notes shared with the laptop", tint = Orbit.Dim) }
-        }
-        IconButton(onClick = onMonitor) {
-            Icon(Icons.Rounded.Speed, "Monitor", tint = if (monitor) Orbit.Violet else Orbit.Dim)
-        }
-        IconButton(onClick = onSettings) { Icon(Icons.Rounded.Settings, "Settings", tint = Orbit.Dim) }
-    }
-}
+private const val MONITOR = 5  // not in the bottom bar: Home's System panel opens it
 
 @Composable
 private fun PairScreen() {
@@ -409,6 +364,8 @@ private fun SettingsSheet(openTour: () -> Unit, onDismiss: () -> Unit) {
             MyDevices(colors)
             Section("Look")
             ThemePicker()
+            Text("Home background", Modifier.padding(start = 16.dp, top = 14.dp, bottom = 8.dp), style = MaterialTheme.typography.titleSmall)
+            Choice(listOf("music" to "Music", "wallpaper" to "Wallpaper", "plain" to "Plain"), Orbit.wash) { Orbit.setWash(ctx, it) }
             Section("Touchpad")
             val speed by OrbitLink.pointerSpeed.collectAsState()
             Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -505,14 +462,21 @@ private fun Section(title: String) = Text(
 @Composable
 private fun ThemePicker() {
     val ctx = LocalContext.current
+    Choice(listOf("system" to "System", "light" to "Light", "dark" to "Dark"), Orbit.mode) { Orbit.setMode(ctx, it) }
+}
+
+/** One of a few, side by side. */
+@Composable
+private fun Choice(options: List<Pair<String, String>>, picked: String, pick: (String) -> Unit) {
+    val haptic = LocalHapticFeedback.current
     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp).clip(RoundedCornerShape(Orbit.Radius))
         .background(Orbit.SurfaceHigh).padding(4.dp)) {
-        listOf("system" to "System", "light" to "Light", "dark" to "Dark").forEach { (m, label) ->
-            val on = Orbit.mode == m
+        options.forEach { (id, label) ->
+            val on = picked == id
             Box(
                 Modifier.weight(1f).clip(RoundedCornerShape(Orbit.Radius - 4.dp))
                     .background(if (on) Orbit.Surface else androidx.compose.ui.graphics.Color.Transparent)
-                    .clickable { Orbit.setMode(ctx, m) }.padding(vertical = 10.dp),
+                    .clickable { if (!on) haptic.performHapticFeedback(HapticFeedbackType.SegmentTick); pick(id) }.padding(vertical = 10.dp),
                 contentAlignment = Alignment.Center,
             ) { Text(label, color = if (on) Orbit.Text else Orbit.Dim, style = MaterialTheme.typography.labelLarge) }
         }

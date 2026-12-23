@@ -61,10 +61,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.foundation.border
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -132,7 +129,7 @@ object Peers {
 }
 
 /** The other phones on this laptop, each with what you can do to it from here. Nothing shows with only one phone.
- *  `compact` (Home, one screen): a row of chips, each opening its actions. */
+ *  `compact` (the device bar): just the chips, each opening its actions. */
 @Composable
 fun OtherPhones(compact: Boolean = false) {
     val relayed by OrbitLink.peers.collectAsState()
@@ -155,7 +152,7 @@ fun OtherPhones(compact: Boolean = false) {
     }
     fun ring(p: Peer) = Peers.ask(p, JSONObject().put("t", "ring"), "${p.name} is ringing")
     fun files(p: Peer) { sendTo = p; pick.launch(arrayOf("*/*")) }
-    if (compact) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    if (compact) Row {
         for (p in peers) PeerChip(p, { ring(p) }, { files(p) }, { textTo = p }) { texts = p }
     } else Card(Modifier.fillMaxWidth()) {
         Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -196,7 +193,7 @@ fun OtherPhones(compact: Boolean = false) {
     texts?.let { p -> PeerTexts(p) { texts = null } }
 }
 
-/** One other phone on Home: its name and battery; tapped, what you can do to it. */
+/** One other phone in the device bar: its name and battery; tapped, what you can do to it. */
 @Composable
 private fun PeerChip(p: Peer, ring: () -> Unit, files: () -> Unit, text: () -> Unit, texts: () -> Unit) {
     var open by remember { mutableStateOf(false) }
@@ -204,7 +201,7 @@ private fun PeerChip(p: Peer, ring: () -> Unit, files: () -> Unit, text: () -> U
     val shape = RoundedCornerShape(20.dp)
     Box {
         Row(
-            Modifier.height(40.dp).clip(shape).background(Orbit.Surface).border(1.dp, Orbit.Line, shape)
+            Modifier.height(42.dp).clip(shape)
                 .clickable(onClickLabel = "What to do with ${p.name}") { haptic.performHapticFeedback(HapticFeedbackType.ContextClick); open = true }
                 .padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -217,8 +214,8 @@ private fun PeerChip(p: Peer, ring: () -> Unit, files: () -> Unit, text: () -> U
             if (p.battery >= 0) {
                 Spacer(Modifier.width(8.dp))
                 Icon(if (p.charging) Icons.Rounded.BatteryChargingFull else Icons.Rounded.BatteryStd, null,
-                    tint = if (p.battery < 20 && !p.charging) Orbit.Bad else Orbit.Dim, modifier = Modifier.size(14.dp))
-                Text("${p.battery}%", color = Orbit.Dim, style = MaterialTheme.typography.labelMedium)
+                    tint = if (p.battery < 20 && !p.charging) Orbit.Bad else Orbit.Text.copy(alpha = .66f), modifier = Modifier.size(14.dp))
+                Text("${p.battery}%", color = Orbit.Text.copy(alpha = .66f), style = MaterialTheme.typography.labelMedium)
             }
         }
         var following by remember(p.id) { mutableStateOf(PhoneNotifs.following(p.id)) }
