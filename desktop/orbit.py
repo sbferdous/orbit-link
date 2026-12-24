@@ -2549,7 +2549,7 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
                 box.remove(c)
         clips = self.ph.get("clips") or []
         if not clips:
-            self.clip_first.append(Gtk.Label(label="Things you copy on the phone or here show up here",
+            self.clip_first.append(Gtk.Label(label="Things you copy on the phone, or send from here, show up here",
                                              xalign=0, wrap=True, css_classes=["empty"]))
         for i, c in enumerate(clips[:7]):
             row = Gtk.Box(spacing=4)
@@ -3497,7 +3497,9 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
         idle.append(self.cam_hint)
         self.cam_stage.add_named(idle, "idle")
         self.cam_pic = Gtk.Picture(content_fit=Gtk.ContentFit.CONTAIN)
-        self.cam_stage.add_named(self.cam_pic, "live")
+        live = Gtk.Overlay(child=Gtk.Box())  # an overlay isn't measured: the picture's size must not push the panel beside it
+        live.add_overlay(self.cam_pic)
+        self.cam_stage.add_named(live, "live")
         left.append(self.cam_stage)
         bar = Gtk.Box(spacing=10, halign=Gtk.Align.CENTER)
         self.cam_btn = Gtk.Button(label="Start camera", css_classes=["pill", "suggested-action"])
@@ -3515,7 +3517,7 @@ class Window(guide.GuideMixin, Adw.ApplicationWindow):
         root.append(left)
 
         # right: picture settings and the virtual camera
-        side = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14, width_request=340)
+        side = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14, width_request=340, hexpand=False)
         pic = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, css_classes=["pcard"])
         ph = Gtk.Box(spacing=8, css_classes=["sechead"])
         ph.append(Gtk.Image(icon_name="ph-sliders-horizontal-symbolic"))

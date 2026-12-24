@@ -554,6 +554,13 @@ def main():
                 print("    no question on screen:", " | ".join(re.findall(r'text="([^"]+)"', p.screen_text()))[:300])
             check("screen: starts after Android's question", m.state("on"))
             check("screen: pictures arrive, complete one first", until(lambda: m.pictures) and m.pictures[0][2:7] == b"\0\0\0\1\x67")
+            p.adb("shell", "dumpsys battery unplug; settings put global stay_on_while_plugged_in 0")
+            was = p.adb("shell", "settings get system screen_off_timeout", text=True).stdout.strip()
+            p.adb("shell", "settings put system screen_off_timeout 10000")
+            time.sleep(25)
+            check("screen: the phone stays awake while it is shown",
+                  "mWakefulness=Awake" in p.adb("shell", "dumpsys power", text=True).stdout)
+            p.adb("shell", f"settings put system screen_off_timeout {was}; dumpsys battery reset")
             settings_page()
             before = p.screen_text()
             ready(m)

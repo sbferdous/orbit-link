@@ -25,6 +25,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.IBinder
+import android.os.PowerManager
 import android.os.Looper
 import android.util.DisplayMetrics
 import android.view.Display
@@ -181,6 +182,7 @@ class MirrorService : Service() {
     private var display: VirtualDisplay? = null
     private var codec: MediaCodec? = null
     private var shown = 0 to 0  // the real screen size being streamed
+    private var awake: PowerManager.WakeLock? = null
     private var why = ""
     private val thread = HandlerThread("mirror").apply { start() }
     private val work = Handler(thread.looper)
@@ -217,6 +219,10 @@ class MirrorService : Service() {
         if (p == null) why = "Android didn't allow the screen to be shared"
         if (p == null || !Mirror.wanted) { stopSelf(); return START_NOT_STICKY }
         projection = p
+        // a screen that times out turns the computer's picture black, then locks and ends the sharing
+        @Suppress("DEPRECATION")  // the only way to hold the screen on without a window of our own; dimmed is enough
+        awake = getSystemService(PowerManager::class.java)
+            .newWakeLock(PowerManager.SCREEN_DIM_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP, "orbit:mirror").apply { acquire() }
         p.registerCallback(object : MediaProjection.Callback() {
             override fun onStop() {  // the status bar chip, another app sharing, or (Android 15+) the phone locking
                 if (why.isEmpty()) why = "Screen sharing stopped on the phone. It also stops when the phone locks"
@@ -323,6 +329,7 @@ class MirrorService : Service() {
 
     override fun onDestroy() {
         self = null
+        awake?.release()
         getSystemService(DisplayManager::class.java).unregisterDisplayListener(rotated)
         Mirror.ended(why)
         if (!OrbitLink.foreground && !OrbitLink.keepAlive) OrbitLink.disconnect()  // only the sharing kept it open
