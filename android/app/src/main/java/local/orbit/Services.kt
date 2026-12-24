@@ -33,6 +33,9 @@ class LinkService : Service() {
     private val battery = object : BroadcastReceiver() {
         override fun onReceive(c: Context, i: Intent) = PhoneSide.pushPhone()
     }
+    private val woke = object : BroadcastReceiver() {  // while asleep the waits between tries stand still
+        override fun onReceive(c: Context, i: Intent) = OrbitLink.wake()
+    }
     private val net = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) { OrbitLink.connect(); Core.networkChanged(); PhotoBackup.kick() }
         override fun onLost(network: Network) { Core.networkChanged() }
@@ -47,6 +50,7 @@ class LinkService : Service() {
         OrbitLink.keepAlive = true
         OrbitLink.connect()
         registerReceiver(battery, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        registerReceiver(woke, IntentFilter(Intent.ACTION_SCREEN_ON).apply { addAction(Intent.ACTION_USER_PRESENT) })
         getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(net)
         scope.launch {
             OrbitLink.state.collect { s ->
@@ -73,6 +77,7 @@ class LinkService : Service() {
         OrbitLink.keepAlive = false
         if (!OrbitLink.foreground) OrbitLink.disconnect()
         unregisterReceiver(battery)
+        unregisterReceiver(woke)
         runCatching { getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(net) }
         scope.cancel()
         super.onDestroy()

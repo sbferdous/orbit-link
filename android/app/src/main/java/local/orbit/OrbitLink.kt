@@ -144,6 +144,9 @@ object OrbitLink {
         if (fg) connect() else if (!keepAlive && !Mirror.wanted) disconnect() // without the service: no connection while closed
     }
 
+    /** The phone was picked up: try at once, however long the wait between tries had grown. */
+    fun wake() { misses = 0; if (keepAlive) connect() }
+
     // ---------- TLS with a pinned certificate ----------
     /** TLS that trusts only the paired laptop's certificate (the second screen reuses it). */
 
